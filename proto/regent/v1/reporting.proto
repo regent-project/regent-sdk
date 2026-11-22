@@ -53,6 +53,16 @@ message ReporterInfo {
   // Revision of the expected state that was applied (e.g. Git commit sha);
   // empty if unknown.
   string source_revision = 4;
+  // Labels of the host, set in the agent's configuration (key → value).
+  map<string, string> labels = 5;
+  // Where the applied expected state comes from (e.g. a Git repository URL,
+  // its branch and the file's path in it); empty if unknown.
+  string source_repo = 6;
+  string source_branch = 7;
+  string source_path = 8;
+  // The expected state that was applied (`ExpectedState`, serde JSON);
+  // empty if not sent.
+  string expected_state_json = 9;
 }
 
 message ReportOutcomeRequest {

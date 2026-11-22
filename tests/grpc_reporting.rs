@@ -87,6 +87,9 @@ async fn report_outcome_reaches_the_collector() {
     );
     let mut reporter = proto::ReporterInfo::new();
     reporter.set_agent("test");
+    reporter.labels_mut().insert("env", "prod");
+    reporter.set_source_repo("https://git.example/infra.git");
+    reporter.set_expected_state_json(r#"{"Attributes":[]}"#);
     let mut request = proto::ReportOutcomeRequest::new();
     request.set_result(result.to_proto());
     request.set_reporter(reporter);
@@ -103,6 +106,13 @@ async fn report_outcome_reaches_the_collector() {
     assert_eq!(back.host_id(), "web-01");
     assert!(back.host_status().unwrap().is_already_compliant());
     assert_eq!(received[0].reporter().agent(), "test");
+    let reporter = received[0].reporter();
+    assert_eq!(
+        reporter.labels().get("env").map(|v| v.to_string()),
+        Some("prod".to_string())
+    );
+    assert_eq!(reporter.source_repo(), "https://git.example/infra.git");
+    assert_eq!(reporter.expected_state_json(), r#"{"Attributes":[]}"#);
 }
 
 #[tokio::test]
