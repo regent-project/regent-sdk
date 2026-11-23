@@ -1,11 +1,12 @@
-# Release v0.26.0
+# Release v0.26.1
 
 ## What's Changed
 
-### Protobuf (features `proto` / `grpc`)
+### Fixes
 
-- `ReporterInfo` (who produced an outcome, `Reporting.ReportOutcome`) gains, all
-  optional: `labels` (the host's labels, from the agent's configuration),
-  `source_repo`, `source_branch`, `source_path` (where the applied expected state
-  comes from) and `expected_state_json` (the applied `ExpectedState`, serde JSON).
-  Additive: older readers ignore them, older agents leave them empty.
+- `LineInFile`: a line starting with `-` (e.g. an iptables rule such as
+  `-A INPUT -m conntrack --ctstate INVALID -j DROP`) was passed to `grep` as an
+  option, so it was never found: the attribute was always reported not
+  compliant and each Reach appended the line again. A line or pattern holding
+  a single quote broke the command the same way. Lines and patterns are now
+  passed quoted, after `-e`, and the file after `--`. Same API.

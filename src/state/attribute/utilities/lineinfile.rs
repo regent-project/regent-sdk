@@ -50,6 +50,7 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use crate::error::RegentError;
+use crate::hosts::handlers::shell_quote;
 use crate::hosts::managed_host::InternalApiCallOutcome;
 use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
 use crate::hosts::properties::HostProperties;
@@ -728,7 +729,7 @@ async fn grep_lines<Handler: HostHandler>(
     let flag = if fixed { "-nF" } else { "-n" };
     let result = host_handler
         .run_command(
-            &format!("grep {} '{}' {}", flag, pattern, file_path),
+            &format!("grep {} -e {} -- {}", flag, shell_quote(pattern), file_path),
             &Privilege::None,
         )
         .await
@@ -759,7 +760,7 @@ async fn grep_exact_line<Handler: HostHandler>(
     }
     let result = host_handler
         .run_command(
-            &format!("grep -nxF '{}' {}", line, file_path),
+            &format!("grep -nxF -e {} -- {}", shell_quote(line), file_path),
             &Privilege::None,
         )
         .await
@@ -1582,6 +1583,51 @@ mod windows_edit_tests {
 mod tests {
     use super::*;
     use std::assert_matches;
+
+    // lines starting with `-` (iptables rules) or holding a quote are found
+    // by the shell commands too (grep read them as options / broke quoting)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grep_finds_lines_starting_with_a_dash_or_quoted() {
+        use crate::hosts::handlers::localhost::{LocalHostHandler, WhichUser};
+        let dir = std::env::temp_dir().join(format!("regent-grep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("rules");
+        std::fs::write(
+            &file,
+            "# rules\n-A INPUT -m conntrack --ctstate INVALID -j DROP\necho 'it''s'\n",
+        )
+        .unwrap();
+        let path = file.to_str().unwrap();
+        let mut handler = LocalHostHandler::from(WhichUser::CurrentUser);
+        let dash = "-A INPUT -m conntrack --ctstate INVALID -j DROP";
+        assert_eq!(
+            grep_exact_line(&mut handler, dash, path, &Access::Shell).await,
+            [2]
+        );
+        assert_eq!(
+            grep_exact_line(&mut handler, "echo 'it''s'", path, &Access::Shell).await,
+            [3]
+        );
+        assert!(
+            grep_exact_line(&mut handler, "-A INPUT", path, &Access::Shell)
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            grep_lines(&mut handler, "-A INPUT", path, true, &Access::Shell).await,
+            [2]
+        );
+        assert_eq!(
+            grep_lines(&mut handler, "^-A .*DROP$", path, false, &Access::Shell).await,
+            [2]
+        );
+        assert_eq!(
+            grep_lines(&mut handler, "'it'", path, true, &Access::Shell).await,
+            [3]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parsing_lineinfile_module_block_from_yaml_str() {
