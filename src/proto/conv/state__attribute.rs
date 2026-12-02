@@ -105,6 +105,9 @@ impl crate::proto::convert::IntoProtoValue for Remediation {
             Self::Alloy(a0) => {
                 m.set_alloy(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
             }
+            Self::Ansible(a0) => {
+                m.set_ansible(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
+            }
         }
         m
     }
@@ -272,6 +275,11 @@ impl Remediation {
                 crate::proto::convert::FromProtoValue::from_proto_value(x)?,
             ));
         }
+        if let ::std::option::Option::Some(x) = p.ansible_opt() {
+            return ::std::result::Result::Ok(Self::Ansible(
+                crate::proto::convert::FromProtoValue::from_proto_value(x)?,
+            ));
+        }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("Remediation"))
     }
 }
@@ -329,6 +337,7 @@ impl crate::proto::convert::ProtoSample for Remediation {
         out.push(Self::NodeExporter(crate::proto::convert::first_sample()));
         out.push(Self::OtelCollector(crate::proto::convert::first_sample()));
         out.push(Self::Alloy(crate::proto::convert::first_sample()));
+        out.push(Self::Ansible(crate::proto::convert::first_sample()));
         out
     }
 }

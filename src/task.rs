@@ -14,10 +14,10 @@
 //! - **Task-level idempotency**: Has this task already been executed, meaning has this host compliance already been checked/fixed by some other worker ? The idempotency key in [`RegentTask`] is a helper that allows external middleware to implement task-level idempotency. If the same task is delivered multiple times (due to network retries, message queue redelivery, etc.), external systems can use this key to deduplicate the task execution. Note: **The regent-sdk crate itself does not handle task idempotency** — it only provides the key. You must implement deduplication logic in your message queue, API gateway, or other middleware.
 //!
 
+use crate::engine::{self, EngineInfo, EngineKind, EngineSettings, EngineState, RunContext};
 use crate::hosts::live::{LiveMode, LiveSink};
 use crate::hosts::managed_host::run_span;
 use crate::secrets::SecretProvidersPool;
-use crate::state::DesiredState;
 use crate::state::compliance::ManagedHostStatus;
 use crate::{error::RegentError, hosts::managed_host::ManagedHostBuilder};
 
@@ -29,7 +29,8 @@ use serde::{Deserialize, Serialize};
 pub use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
-/// A unit of work for distributed configuration management.
+/// A unit of work for distributed configuration management: one host, one
+/// engine's desired state ([`EngineState`], see [`crate::engine`]), one mode.
 ///
 /// # Example
 /// ```no_run
@@ -49,16 +50,22 @@ use tracing::Instrument;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct RegentTask {
     managed_host_builder: ManagedHostBuilder,
-    desired_state: DesiredState,
+    state: EngineState,
     mode: Mode,
     idempotency_key: String,
     /// Live mode of the run (see [`crate::hosts::live`]); not serialized.
     #[serde(skip)]
     live: Option<LiveMode>,
+    /// Engine settings of the machine running the task; not serialized.
+    #[serde(skip)]
+    engine_settings: EngineSettings,
 }
 
 impl RegentTask {
-    /// Create a new `RegentTask` from a host builder, desired state, and mode.
+    /// Create a new `RegentTask` from a host builder, a desired state of any engine
+    /// (a [`DesiredState`](crate::DesiredState) for the embedded engine, an
+    /// [`AnsibleState`](crate::engine::ansible::AnsibleState), or an [`EngineState`]),
+    /// and a mode.
     /// Returns a new `RegentTask` with a randomly generated idempotency key for task-level idempotency.
     /// This allows external systems to detect and skip duplicate task deliveries.
     ///
@@ -81,16 +88,24 @@ impl RegentTask {
     /// ```
     pub fn from(
         managed_host_builder: ManagedHostBuilder,
-        desired_state: DesiredState,
+        state: impl Into<EngineState>,
         mode: Mode,
     ) -> Self {
         Self {
             managed_host_builder,
-            desired_state,
+            state: state.into(),
             mode,
             idempotency_key: random_key(),
             live: None,
+            engine_settings: EngineSettings::default(),
         }
+    }
+
+    /// Set the engine settings of the machine running the task (e.g. where the
+    /// Ansible engine keeps its content cache). Not part of the task's serialized
+    /// form: a worker receiving a task sets its own.
+    pub fn set_engine_settings(&mut self, settings: EngineSettings) {
+        self.engine_settings = settings;
     }
 
     /// Turn the live mode on for the runs of this task (see [`crate::hosts::live`]):
@@ -231,9 +246,13 @@ impl RegentTask {
         &self.managed_host_builder
     }
 
-    /// The desired state this task assesses or applies.
-    pub fn desired_state(&self) -> &DesiredState {
-        &self.desired_state
+    /// The desired state this task assesses or applies, for its engine.
+    pub fn state(&self) -> &EngineState {
+        &self.state
+    }
+
+    pub fn engine(&self) -> EngineKind {
+        self.state.kind()
     }
 
     /// Execute the task.
@@ -262,7 +281,8 @@ impl RegentTask {
     /// - [`Mode::Assess`]: stops at once (read-only);
     /// - [`Mode::Apply`]: **cooperative**, stops before the next attribute or
     ///   remediation action; the action in progress always completes, so the host is
-    ///   never left halfway through an action.
+    ///   never left halfway through an action. The Ansible engine is weaker: see
+    ///   [`crate::engine::ansible`].
     ///
     /// A cancelled run still returns a [`RegentTaskReport`], whose outcome is
     /// `Ok(status)` with [`ManagedHostStatus::is_cancelled`] true and the actions done
@@ -294,7 +314,7 @@ impl RegentTask {
         cancel: CancellationToken,
     ) -> RegentTaskReport {
         let started_at = Utc::now();
-        let outcome = self.execute(optional_secret_provider, &cancel).await;
+        let (engine, outcome) = self.execute(optional_secret_provider, &cancel).await;
 
         RegentTaskReport::from(
             self.idempotency_key.clone(),
@@ -304,13 +324,14 @@ impl RegentTask {
             Utc::now(),
             outcome,
         )
+        .with_engine(engine)
     }
 
     async fn execute(
         &self,
         optional_secret_provider: Option<SecretProvidersPool>,
         cancel: &CancellationToken,
-    ) -> Result<ManagedHostStatus, RegentError> {
+    ) -> (EngineInfo, Result<ManagedHostStatus, RegentError>) {
         // Every log line of the run carries the task's key as `run_id`
         let span = run_span(
             &self.idempotency_key,
@@ -323,6 +344,28 @@ impl RegentTask {
     }
 
     async fn execute_in_run(
+        &self,
+        optional_secret_provider: Option<SecretProvidersPool>,
+        cancel: &CancellationToken,
+    ) -> (EngineInfo, Result<ManagedHostStatus, RegentError>) {
+        let kind = self.state.kind();
+        let engine = match engine::check_available(kind, &self.engine_settings).await {
+            Ok(info) => info,
+            Err(error) => {
+                let unknown = EngineInfo {
+                    kind,
+                    version: String::new(),
+                };
+                return (unknown, Err(error));
+            }
+        };
+        let outcome = self
+            .execute_with_engine(optional_secret_provider, cancel)
+            .await;
+        (engine, outcome)
+    }
+
+    async fn execute_with_engine(
         &self,
         optional_secret_provider: Option<SecretProvidersPool>,
         cancel: &CancellationToken,
@@ -347,18 +390,22 @@ impl RegentTask {
             managed_host = prepare => managed_host?,
         };
 
-        match self.mode {
-            Mode::Assess => {
-                managed_host
-                    .assess_in_run(&self.desired_state, true, cancel, &self.idempotency_key)
-                    .await
-            }
-            Mode::Apply => {
-                managed_host
-                    .apply_in_run(&self.desired_state, cancel, &self.idempotency_key)
-                    .await
-            }
-        }
+        // The host lock (D4) surrounds the whole run, whatever the engine: shared to
+        // assess, exclusive to apply
+        let Some(mut host_lock) = managed_host.lock_for_run(self.mode, cancel).await? else {
+            return Ok(ManagedHostStatus::cancelled(Vec::new()));
+        };
+        let mut ctx = RunContext {
+            host: &mut managed_host,
+            builder: &self.managed_host_builder,
+            lock: &mut host_lock,
+            settings: &self.engine_settings,
+            cancel,
+            run_id: &self.idempotency_key,
+        };
+        let result = engine::run(&mut ctx, &self.state, self.mode).await;
+        host_lock.release().await;
+        result
     }
 }
 
@@ -419,6 +466,10 @@ pub struct RegentTaskReport {
     finished_at: DateTime<Utc>,
     /// The compliance status of the host, or the error that made the task fail.
     outcome: Result<ManagedHostStatus, RegentError>,
+    /// The engine that ran the task (`None` in reports of regent-sdk < 0.28.0,
+    /// which only had the embedded engine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    engine: Option<EngineInfo>,
 }
 
 impl RegentTaskReport {
@@ -439,7 +490,20 @@ impl RegentTaskReport {
             started_at,
             finished_at,
             outcome,
+            engine: None,
         }
+    }
+
+    /// Set the engine that ran the task (done by [`RegentTask::run`]).
+    pub fn with_engine(mut self, engine: EngineInfo) -> Self {
+        self.engine = Some(engine);
+        self
+    }
+
+    /// The engine that ran the task; `None` for reports made by regent-sdk before
+    /// 0.28.0 (embedded engine only) or built without [`Self::with_engine`].
+    pub fn engine(&self) -> Option<&EngineInfo> {
+        self.engine.as_ref()
     }
 
     /// When the task started (before connecting to the host).
@@ -499,6 +563,7 @@ impl RegentTaskReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::DesiredState;
     use crate::state::compliance::ManagedHostStatus;
 
     fn sample_task() -> RegentTask {
@@ -526,6 +591,32 @@ mod tests {
         assert!(result.task_ran_to_completion());
         assert!(result.host_status().unwrap().is_cancelled());
         assert!(result.host_status().unwrap().changes().is_empty());
+        assert_eq!(result.engine(), Some(&EngineInfo::embedded()));
+    }
+
+    #[cfg(not(feature = "ansible"))]
+    #[tokio::test]
+    async fn engine_not_compiled_in_gives_an_error_report() {
+        let host_builder = ManagedHostBuilder::new(
+            "server-01",
+            "localhost",
+            Some(crate::hosts::transports::Connection::Localhost(
+                crate::hosts::transports::TargetUser::current_user(),
+            )),
+        );
+        let state: EngineState = serde_json::from_str(
+            r#"{"Ansible": {"Source": {"Repo": "https://example.com/a.git", "Revision": "abc"}, "Stack": []}}"#,
+        )
+        .unwrap();
+        let mut task = RegentTask::from(host_builder, state, Mode::Assess);
+        assert_eq!(task.engine(), EngineKind::Ansible);
+
+        let report = task.run(None).await;
+        assert!(matches!(
+            report.error(),
+            Some(RegentError::EngineUnavailable(_))
+        ));
+        assert_eq!(report.engine().unwrap().kind, EngineKind::Ansible);
     }
 
     #[test]
@@ -537,6 +628,8 @@ mod tests {
         assert_eq!(task.idempotency_key(), "fixed-key");
         assert_eq!(task.host_id(), "server-01");
         assert_eq!(task.mode(), Mode::Apply);
+        assert_eq!(task.engine(), EngineKind::Embedded);
+        assert!(raw.contains(r#""state":{"Embedded":"#));
     }
 
     #[test]

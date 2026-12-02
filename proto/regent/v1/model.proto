@@ -98,6 +98,17 @@ message AlloyOperation {
   Become become_ = 2;
 }
 
+// crate::engine::ansible::AnsibleTaskOperation
+message AnsibleTaskOperation {
+  optional string role = 1;
+  string task = 2;
+  string module = 3;
+  optional string args = 4;
+  StepStatus status = 5;
+  optional string diff = 6;
+  optional string message = 7;
+}
+
 // crate::state::attribute::gpu::apple_mps::AppleMpsInternalOperation
 message AppleMpsInternalOperation {
   oneof variant_kind {
@@ -525,6 +536,20 @@ message DriverDistro {
   }
 }
 
+// crate::engine::EngineInfo
+message EngineInfo {
+  EngineKind kind = 1;
+  string version = 2;
+}
+
+// crate::engine::EngineKind
+message EngineKind {
+  oneof variant_kind {
+    Unit embedded = 1;
+    Unit ansible = 2;
+  }
+}
+
 // crate::state::attribute::container::enroot::EnrootImage
 message EnrootImage {
   oneof variant_kind {
@@ -731,6 +756,7 @@ message HostStatus {
     Unit failed = 3;
     Unit remediated = 4;
     Unit cancelled = 5;
+    Unit partially_assessed = 6;
   }
 }
 
@@ -952,6 +978,8 @@ message LiveEvent {
     LiveEvent_CommandStarted command_started = 5;
     LiveEvent_Output output = 6;
     LiveEvent_CommandFinished command_finished = 7;
+    LiveEvent_StepStarted step_started = 10;
+    LiveEvent_StepFinished step_finished = 11;
     Unit cancelled = 8;
     LiveEvent_Dropped dropped = 9;
   }
@@ -1000,6 +1028,20 @@ message LiveEvent_CommandFinished {
   optional int64 return_code = 2;
 }
 
+// crate::hosts::live::LiveEvent::StepStarted
+message LiveEvent_StepStarted {
+  uint64 index = 1;
+  string name = 2;
+}
+
+// crate::hosts::live::LiveEvent::StepFinished
+message LiveEvent_StepFinished {
+  uint64 index = 1;
+  StepStatus status = 2;
+  Remediation change = 3;
+  InternalOperationOutcome outcome = 4;
+}
+
 // crate::hosts::live::LiveEvent::Dropped
 message LiveEvent_Dropped {
   uint64 updates = 1;
@@ -1019,6 +1061,7 @@ message LiveUpdate {
 message ManagedHostStatus {
   HostStatus state = 1;
   ListOf_Change changes = 2;
+  repeated string unchecked = 3;
 }
 
 // crate::state::attribute::container::container_spec::MemorySize
@@ -1483,6 +1526,9 @@ message RegentError {
     string incompatible_host = 26;
     string host_busy = 27;
     string host_lock_unavailable = 28;
+    string engine_unavailable = 29;
+    string engine_unsupported = 30;
+    string content_unavailable = 31;
   }
 }
 
@@ -1497,6 +1543,7 @@ message RegentTaskReport {
     ManagedHostStatus outcome_ok = 6;
     RegentError outcome_err = 7;
   }
+  EngineInfo engine = 8;
 }
 
 // crate::state::attribute::observability::ReleaseArch
@@ -1542,6 +1589,7 @@ message Remediation {
     NodeExporterOperation node_exporter = 30;
     OtelCollectorOperation otel_collector = 31;
     AlloyOperation alloy = 32;
+    AnsibleTaskOperation ansible = 33;
   }
 }
 
@@ -1615,6 +1663,20 @@ message ServiceUnitId {
   ServiceEngine engine = 1;
   string name = 2;
   UnitScope scope = 3;
+}
+
+// crate::engine::StepStatus
+message StepStatus {
+  oneof variant_kind {
+    Unit ok = 1;
+    Unit changed = 2;
+    Unit would_change = 3;
+    Unit failed = 4;
+    Unit failed_ignored = 5;
+    Unit skipped = 6;
+    Unit skipped_in_check = 7;
+    Unit unreachable = 8;
+  }
 }
 
 // crate::state::attribute::system::storage::StorageInternalOperation

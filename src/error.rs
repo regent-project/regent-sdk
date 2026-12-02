@@ -40,6 +40,11 @@ use thiserror::Error;
 /// - `TimeOutReached`: Operation timed out
 /// - `HostBusy`: The host lock could not be acquired in time (another operation runs on the host)
 /// - `HostLockUnavailable`: The host lock could not be taken at all (e.g. `flock` missing)
+/// - `EngineUnavailable`: The task's automation engine cannot run here (feature not
+///   compiled in, program missing, unsupported version)
+/// - `EngineUnsupported`: The engine cannot handle this host (e.g. Ansible over SSHOQ)
+/// - `ContentUnavailable`: The engine's content could not be prepared (Git checkout,
+///   Ansible collections, Galaxy rules)
 ///
 #[derive(Debug, Error, Clone, Serialize, Deserialize)]
 pub enum RegentError {
@@ -124,6 +129,15 @@ pub enum RegentError {
 
     #[error("Host lock unavailable: '{0}'")]
     HostLockUnavailable(String),
+
+    #[error("Automation engine unavailable: '{0}'")]
+    EngineUnavailable(String),
+
+    #[error("Automation engine unsupported: '{0}'")]
+    EngineUnsupported(String),
+
+    #[error("Content unavailable: '{0}'")]
+    ContentUnavailable(String),
 }
 
 #[cfg(feature = "proto")]

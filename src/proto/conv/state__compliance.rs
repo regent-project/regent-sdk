@@ -27,6 +27,9 @@ impl crate::proto::convert::IntoProtoValue for ManagedHostStatus {
                 w
             });
         }
+        for x0 in (&self.unchecked).iter() {
+            m.unchecked_mut().push(::std::clone::Clone::clone(x0));
+        }
         m
     }
 }
@@ -51,6 +54,13 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for ManagedHostStatus {
                 ),
                 ::std::option::Option::None => ::std::option::Option::None,
             },
+            unchecked: p
+                .unchecked()
+                .iter()
+                .map(|x0| -> ::std::result::Result<_, crate::proto::ProtoError> {
+                    ::std::result::Result::Ok(crate::proto::convert::string_from(x0)?)
+                })
+                .collect::<::std::result::Result<_, crate::proto::ProtoError>>()?,
         })
     }
 }
@@ -63,11 +73,13 @@ impl crate::proto::convert::ProtoSample for ManagedHostStatus {
                 state: crate::proto::convert::first_sample(),
                 changes: ::std::option::Option::Some(::std::vec![
                     crate::proto::convert::first_sample()
-                ])
+                ]),
+                unchecked: ::std::vec![::std::string::String::from("sample")]
             },
             Self {
                 state: crate::proto::convert::first_sample(),
-                changes: ::std::option::Option::None
+                changes: ::std::option::Option::None,
+                unchecked: ::std::vec::Vec::new()
             }
         ]
     }
@@ -91,6 +103,7 @@ impl crate::proto::convert::IntoProtoValue for HostStatus {
             Self::Failed => m.set_failed(crate::proto::Unit::new()),
             Self::Remediated => m.set_remediated(crate::proto::Unit::new()),
             Self::Cancelled => m.set_cancelled(crate::proto::Unit::new()),
+            Self::PartiallyAssessed => m.set_partially_assessed(crate::proto::Unit::new()),
         }
         m
     }
@@ -115,6 +128,9 @@ impl HostStatus {
         if p.has_cancelled() {
             return ::std::result::Result::Ok(Self::Cancelled);
         }
+        if p.has_partially_assessed() {
+            return ::std::result::Result::Ok(Self::PartiallyAssessed);
+        }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("HostStatus"))
     }
 }
@@ -135,6 +151,7 @@ impl crate::proto::convert::ProtoSample for HostStatus {
         out.push(Self::Failed);
         out.push(Self::Remediated);
         out.push(Self::Cancelled);
+        out.push(Self::PartiallyAssessed);
         out
     }
 }

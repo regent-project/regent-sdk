@@ -17,6 +17,7 @@ use tokio::time::Instant;
 use tokio::time::{sleep, timeout as tokio_timeout};
 use tracing::{debug, error, info};
 
+use crate::engine::ansible::AnsibleTaskOperation;
 use crate::error::RegentError;
 
 /// Timeout configuration for an attribute
@@ -843,15 +844,31 @@ impl AttributeDetail {
                 let mut changes: Vec<(Remediation, InternalOperationOutcome)> = Vec::new();
 
                 for remediation_ref in remediations.iter() {
-                    let (remediation, internal_operation_outcome) =
-                        match remediation_ref {
-                            Remediation::None(message) => {
-                                return Err(RegentError::InternalLogicError(format!(
-                                    "Remediation::None({}) : get rid of this",
-                                    message
-                                )));
+                    let (remediation, internal_operation_outcome) = match remediation_ref {
+                        Remediation::None(message) => {
+                            return Err(RegentError::InternalLogicError(format!(
+                                "Remediation::None({}) : get rid of this",
+                                message
+                            )));
+                        }
+                        Remediation::Ansible(_) => {
+                            return Err(RegentError::InternalLogicError(String::from(
+                                "an Ansible task is not applied on its own",
+                            )));
+                        }
+                        Remediation::Pacman(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
                             }
-                            Remediation::Pacman(attribute_operation) => match attribute_operation
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::Apt(attribute_operation) => {
+                            match attribute_operation
                                 .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
@@ -861,34 +878,10 @@ impl AttributeDetail {
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            },
-                            Remediation::Apt(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
                             }
-                            Remediation::AptRepo(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::YumDnf(attribute_operation) => match attribute_operation
+                        }
+                        Remediation::AptRepo(attribute_operation) => {
+                            match attribute_operation
                                 .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
@@ -898,8 +891,43 @@ impl AttributeDetail {
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            },
-                            Remediation::DnfRepo(attribute_operation) => match attribute_operation
+                            }
+                        }
+                        Remediation::YumDnf(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::DnfRepo(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::Dns(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::LineInFile(attribute_operation) => {
+                            match attribute_operation
                                 .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
@@ -909,8 +937,10 @@ impl AttributeDetail {
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            },
-                            Remediation::Dns(attribute_operation) => match attribute_operation
+                            }
+                        }
+                        Remediation::Debug(attribute_operation) => {
+                            match attribute_operation
                                 .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
@@ -920,112 +950,10 @@ impl AttributeDetail {
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            },
-                            Remediation::LineInFile(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
                             }
-                            Remediation::Debug(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Ping(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Service(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Command(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::User(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Group(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Cron(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Hostname(attribute_operation) => match attribute_operation
+                        }
+                        Remediation::Ping(attribute_operation) => {
+                            match attribute_operation
                                 .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
@@ -1035,8 +963,10 @@ impl AttributeDetail {
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            },
-                            Remediation::Iptables(attribute_operation) => match attribute_operation
+                            }
+                        }
+                        Remediation::Service(attribute_operation) => {
+                            match attribute_operation
                                 .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
@@ -1046,34 +976,10 @@ impl AttributeDetail {
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            },
-                            Remediation::Ollama(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
                             }
-                            Remediation::Onnx(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Template(attribute_operation) => match attribute_operation
+                        }
+                        Remediation::Command(attribute_operation) => {
+                            match attribute_operation
                                 .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
@@ -1083,86 +989,10 @@ impl AttributeDetail {
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            },
-                            Remediation::Docker(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
                             }
-                            Remediation::Podman(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Apptainer(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::Enroot(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::NvidiaDriver(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::NvidiaContainerToolkit(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
-                                }
-                            }
-                            Remediation::AppleMps(attribute_operation) => match attribute_operation
+                        }
+                        Remediation::User(attribute_operation) => {
+                            match attribute_operation
                                 .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
@@ -1172,73 +1002,244 @@ impl AttributeDetail {
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            },
-                            Remediation::Storage(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
+                            }
+                        }
+                        Remediation::Group(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
                                 }
                             }
-                            Remediation::FluentBit(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
+                        }
+                        Remediation::Cron(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
                                 }
                             }
-                            Remediation::NodeExporter(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
+                        }
+                        Remediation::Hostname(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::Iptables(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::Ollama(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
                                 }
                             }
-                            Remediation::OtelCollector(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
+                        }
+                        Remediation::Onnx(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
                                 }
                             }
-                            Remediation::Alloy(attribute_operation) => {
-                                match attribute_operation
-                                    .call(transport, host_facts, optional_secret_provider)
-                                    .await
-                                {
-                                    Ok(internal_operation_outcome) => {
-                                        (remediation_ref.clone(), internal_operation_outcome)
-                                    }
-                                    Err(details) => {
-                                        return Err(details);
-                                    }
+                        }
+                        Remediation::Template(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::Docker(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
                                 }
                             }
-                        };
+                        }
+                        Remediation::Podman(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::Apptainer(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::Enroot(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::NvidiaDriver(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::NvidiaContainerToolkit(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::AppleMps(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::Storage(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::FluentBit(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::NodeExporter(attribute_operation) => match attribute_operation
+                            .call(transport, host_facts, optional_secret_provider)
+                            .await
+                        {
+                            Ok(internal_operation_outcome) => {
+                                (remediation_ref.clone(), internal_operation_outcome)
+                            }
+                            Err(details) => {
+                                return Err(details);
+                            }
+                        },
+                        Remediation::OtelCollector(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::Alloy(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                    };
 
                     changes.push((remediation, internal_operation_outcome.clone()));
 
@@ -1339,6 +1340,9 @@ pub enum Remediation {
     NodeExporter(NodeExporterOperation),
     OtelCollector(OtelCollectorOperation),
     Alloy(AlloyOperation),
+    /// An Ansible task (Ansible engine, see [`crate::engine::ansible`]): reported
+    /// only, never applied on its own.
+    Ansible(AnsibleTaskOperation),
 }
 
 impl std::fmt::Debug for Remediation {
@@ -1376,6 +1380,7 @@ impl std::fmt::Debug for Remediation {
             Remediation::NodeExporter(operation) => write!(f, "{}", operation.display()),
             Remediation::OtelCollector(operation) => write!(f, "{}", operation.display()),
             Remediation::Alloy(operation) => write!(f, "{}", operation.display()),
+            Remediation::Ansible(operation) => write!(f, "{}", operation.display()),
         }
     }
 }
@@ -1573,6 +1578,9 @@ impl Remediation {
                     .call(transport, host_facts, optional_secret_provider)
                     .await
             }
+            Remediation::Ansible(_) => Err(RegentError::InternalLogicError(String::from(
+                "an Ansible task is not applied on its own",
+            ))),
         }
     }
 
@@ -1610,6 +1618,7 @@ impl Remediation {
             Remediation::NodeExporter(operation) => operation.display(),
             Remediation::OtelCollector(operation) => operation.display(),
             Remediation::Alloy(operation) => operation.display(),
+            Remediation::Ansible(operation) => operation.display(),
         }
     }
 }

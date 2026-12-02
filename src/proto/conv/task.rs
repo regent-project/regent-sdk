@@ -29,6 +29,9 @@ impl crate::proto::convert::IntoProtoValue for RegentTaskReport {
                 m.set_outcome_err(crate::proto::convert::IntoProtoValue::into_proto_value(x0))
             }
         }
+        if let ::std::option::Option::Some(x0) = &self.engine {
+            m.set_engine(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+        }
         m
     }
 }
@@ -66,6 +69,12 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for RegentTaskReport {
                     "RegentTaskReport.outcome",
                 ));
             },
+            engine: match p.engine_opt() {
+                ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                    crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                ),
+                ::std::option::Option::None => ::std::option::Option::None,
+            },
         })
     }
 }
@@ -80,7 +89,8 @@ impl crate::proto::convert::ProtoSample for RegentTaskReport {
                 mode: crate::proto::convert::first_sample(),
                 started_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 finished_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
-                outcome: ::std::result::Result::Ok(crate::proto::convert::first_sample())
+                outcome: ::std::result::Result::Ok(crate::proto::convert::first_sample()),
+                engine: ::std::option::Option::Some(crate::proto::convert::first_sample())
             },
             Self {
                 idempotency_key: ::std::string::String::from("sample"),
@@ -88,7 +98,8 @@ impl crate::proto::convert::ProtoSample for RegentTaskReport {
                 mode: crate::proto::convert::first_sample(),
                 started_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 finished_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
-                outcome: ::std::result::Result::Err(crate::proto::convert::first_sample())
+                outcome: ::std::result::Result::Err(crate::proto::convert::first_sample()),
+                engine: ::std::option::Option::None
             }
         ]
     }

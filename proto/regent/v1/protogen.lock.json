@@ -99,6 +99,19 @@
       },
       "retired": {}
     },
+    "AnsibleTaskOperation": {
+      "repr": "message",
+      "fields": {
+        "args": 4,
+        "diff": 6,
+        "message": 7,
+        "module": 3,
+        "role": 1,
+        "status": 5,
+        "task": 2
+      },
+      "retired": {}
+    },
     "AppleMpsInternalOperation": {
       "repr": "oneof",
       "fields": {
@@ -619,6 +632,22 @@
       },
       "retired": {}
     },
+    "EngineInfo": {
+      "repr": "message",
+      "fields": {
+        "kind": 1,
+        "version": 2
+      },
+      "retired": {}
+    },
+    "EngineKind": {
+      "repr": "oneof",
+      "fields": {
+        "ansible": 2,
+        "embedded": 1
+      },
+      "retired": {}
+    },
     "EnrootImage": {
       "repr": "oneof",
       "fields": {
@@ -886,6 +915,7 @@
         "compliant": 1,
         "failed": 3,
         "non_compliant": 2,
+        "partially_assessed": 6,
         "remediated": 4
       },
       "retired": {}
@@ -1149,7 +1179,9 @@
         "dropped": 9,
         "output": 6,
         "remediation_finished": 4,
-        "remediation_started": 3
+        "remediation_started": 3,
+        "step_finished": 11,
+        "step_started": 10
       },
       "retired": {}
     },
@@ -1217,6 +1249,24 @@
       },
       "retired": {}
     },
+    "LiveEvent_StepFinished": {
+      "repr": "message",
+      "fields": {
+        "change": 3,
+        "index": 1,
+        "outcome": 4,
+        "status": 2
+      },
+      "retired": {}
+    },
+    "LiveEvent_StepStarted": {
+      "repr": "message",
+      "fields": {
+        "index": 1,
+        "name": 2
+      },
+      "retired": {}
+    },
     "LiveUpdate": {
       "repr": "message",
       "fields": {
@@ -1233,7 +1283,8 @@
       "repr": "message",
       "fields": {
         "changes": 2,
-        "state": 1
+        "state": 1,
+        "unchecked": 3
       },
       "retired": {}
     },
@@ -1759,6 +1810,9 @@
       "fields": {
         "any_other_error": 17,
         "attribute_error": 23,
+        "content_unavailable": 31,
+        "engine_unavailable": 29,
+        "engine_unsupported": 30,
         "failed_dry_run_evaluation": 8,
         "failed_initialization": 5,
         "failed_task_dry_run": 7,
@@ -1791,6 +1845,7 @@
     "RegentTaskReport": {
       "repr": "message",
       "fields": {
+        "engine": 8,
         "finished_at": 5,
         "host_id": 2,
         "idempotency_key": 1,
@@ -1813,6 +1868,7 @@
       "repr": "oneof",
       "fields": {
         "alloy": 32,
+        "ansible": 33,
         "apple_mps": 27,
         "apptainer": 23,
         "apt": 3,
@@ -1929,6 +1985,20 @@
         "engine": 1,
         "name": 2,
         "scope": 3
+      },
+      "retired": {}
+    },
+    "StepStatus": {
+      "repr": "oneof",
+      "fields": {
+        "changed": 2,
+        "failed": 4,
+        "failed_ignored": 5,
+        "ok": 1,
+        "skipped": 6,
+        "skipped_in_check": 7,
+        "unreachable": 8,
+        "would_change": 3
       },
       "retired": {}
     },

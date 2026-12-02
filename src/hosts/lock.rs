@@ -144,6 +144,28 @@ impl HostLock {
         }
     }
 
+    /// Completes when the lock is lost: its remote holder ended (e.g. the
+    /// connection holding it died). Never completes for a local or disabled lock,
+    /// which cannot be lost while held. Cancel-safe.
+    #[allow(dead_code)]
+    pub(crate) async fn lost(&mut self) {
+        match &mut self.inner {
+            None | Some(HostLockInner::LocalHost(_)) => std::future::pending().await,
+            Some(HostLockInner::Ssh2(channel)) => loop {
+                match channel.wait().await {
+                    None
+                    | Some(russh::ChannelMsg::ExitStatus { exit_status: _ })
+                    | Some(russh::ChannelMsg::Eof)
+                    | Some(russh::ChannelMsg::Close) => return,
+                    Some(_) => {}
+                }
+            },
+            Some(HostLockInner::Sshoq(session)) => {
+                let _ = session.wait().await;
+            }
+        }
+    }
+
     /// Release the lock.
     pub async fn release(mut self) {
         if let Some(inner) = self.inner.take() {

@@ -64,6 +64,29 @@ impl Redaction {
         Self { values }
     }
 
+    /// The same, also hiding `extra` values (secrets resolved outside the cache).
+    #[allow(dead_code)]
+    pub(crate) fn with_values(mut self, extra: impl IntoIterator<Item = String>) -> Self {
+        for value in extra {
+            let value = value.trim_end_matches(['\r', '\n']).to_string();
+            if value.contains('\n') {
+                for line in value.split('\n') {
+                    let line = line.trim_end_matches('\r');
+                    if !line.trim().is_empty() {
+                        self.values.push(line.to_string());
+                    }
+                }
+            }
+            if !value.is_empty() {
+                self.values.push(value);
+            }
+        }
+        self.values
+            .sort_by_key(|value| std::cmp::Reverse(value.len()));
+        self.values.dedup();
+        self
+    }
+
     /// `text` with every secret value replaced by [`REDACTED`].
     pub(crate) fn apply(&self, text: &str) -> String {
         let mut text = text.to_string();

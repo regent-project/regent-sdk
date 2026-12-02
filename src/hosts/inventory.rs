@@ -463,6 +463,9 @@ impl ConnectedInventory {
                                 HostStatus::Cancelled => {
                                     warn!("Cancelled");
                                 }
+                                HostStatus::PartiallyAssessed => {
+                                    warn!("Partially assessed");
+                                }
                             }
                             Ok((managed_host, managed_host_status))
                         }

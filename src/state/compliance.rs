@@ -7,6 +7,9 @@ use crate::{hosts::managed_host::InternalOperationOutcome, state::attribute::Rem
 pub struct ManagedHostStatus {
     pub state: HostStatus,
     changes: Option<Vec<Change>>,
+    /// Steps an assessment could not check (see [`HostStatus::PartiallyAssessed`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unchecked: Vec<String>,
 }
 
 impl ManagedHostStatus {
@@ -14,7 +17,25 @@ impl ManagedHostStatus {
         Self {
             state: HostStatus::Compliant,
             changes: None,
+            unchecked: Vec::new(),
         }
+    }
+
+    /// An assessment found nothing to change but could not check every step
+    /// (`unchecked`, e.g. Ansible tasks check mode skips); never compliant.
+    pub fn partially_assessed(unchecked: Vec<String>) -> Self {
+        Self {
+            state: HostStatus::PartiallyAssessed,
+            changes: None,
+            unchecked,
+        }
+    }
+
+    /// Add the steps the run could not check (e.g. a non-compliant Ansible
+    /// assessment that also skipped tasks in check mode).
+    pub fn with_unchecked(mut self, unchecked: Vec<String>) -> Self {
+        self.unchecked = unchecked;
+        self
     }
 
     pub fn non_compliant(remediations: Vec<Remediation>) -> Self {
@@ -26,6 +47,7 @@ impl ManagedHostStatus {
                     .map(|remediation| Change::from(remediation, None))
                     .collect(),
             ),
+            unchecked: Vec::new(),
         }
     }
 
@@ -33,6 +55,7 @@ impl ManagedHostStatus {
         Self {
             state: HostStatus::Remediated,
             changes: Some(actions),
+            unchecked: Vec::new(),
         }
     }
 
@@ -40,6 +63,7 @@ impl ManagedHostStatus {
         Self {
             state: HostStatus::Failed,
             changes: Some(actions),
+            unchecked: Vec::new(),
         }
     }
 
@@ -53,6 +77,7 @@ impl ManagedHostStatus {
         Self {
             state: HostStatus::Cancelled,
             changes: Some(actions),
+            unchecked: Vec::new(),
         }
     }
 
@@ -75,6 +100,15 @@ impl ManagedHostStatus {
     /// The run was cancelled before completion; see [`ManagedHostStatus::cancelled`].
     pub fn is_cancelled(&self) -> bool {
         matches!(self.state, HostStatus::Cancelled)
+    }
+
+    pub fn is_partially_assessed(&self) -> bool {
+        matches!(self.state, HostStatus::PartiallyAssessed)
+    }
+
+    /// The steps the run could not check (names), empty for the embedded engine.
+    pub fn unchecked(&self) -> &[String] {
+        &self.unchecked
     }
 
     pub fn all_remediations(&self) -> Vec<Remediation> {
@@ -130,6 +164,11 @@ pub enum HostStatus {
     Remediated,
     /// The run was stopped through its cancellation token before completing.
     Cancelled,
+    /// An assessment found nothing to change, but some steps could not be
+    /// checked (listed in [`ManagedHostStatus::unchecked`]): e.g. Ansible's check
+    /// mode skips `command` / `shell` tasks. Never compliant; ranks between
+    /// `Compliant` and `NonCompliant`. The embedded engine never reports it.
+    PartiallyAssessed,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -140,6 +179,16 @@ pub struct Change {
 }
 
 impl Change {
+    /// The remediation (or would-be remediation, for an assessment).
+    pub fn remediation(&self) -> &Remediation {
+        &self.remediation
+    }
+
+    /// Its result; `None` when it was not tried (assessment).
+    pub fn result(&self) -> Option<&InternalOperationOutcome> {
+        self.result.as_ref()
+    }
+
     pub fn from(remediation: Remediation, result: Option<InternalOperationOutcome>) -> Self {
         Self {
             remediation,

@@ -20,8 +20,19 @@
 //! - **Task Distribution**: Workload can be sent through the wire (serialized/deserialized) using the [`RegentTask`](https://docs.rs/regent-sdk/latest/regent_sdk/task/struct.RegentTask.html) type. Build a RegentTask, send it to someone else to be executed then get back the outcome. Lots of possibilities here !
 //! - **Templating Support**: Variable substitution using [Tera](https://docs.rs/tera/latest/tera/) templates
 //!
+//! ## Automation engines
+//!
+//! A [`RegentTask`] runs one engine's desired state (module
+//! [`engine`]): regent-sdk's own attributes (the **embedded** engine, displayed as
+//! "Regent") or **Ansible** roles and vars. Every engine reports through the same
+//! [`RegentTaskReport`](task::RegentTaskReport).
+//!
 //! ## Available crate features
 //!
+//! - `embedded` (default): run regent-sdk's attributes in tasks (the embedded engine)
+//! - `ansible`: run Ansible tasks (`ansible-playbook` from the machine running the
+//!   task; ansible-core installed there). Every engine's types are compiled whatever
+//!   the features, only running needs them
 //! - `aws-secretsmanager`: dynamically retrieve secrets from AWS Secrets Manager
 //! - `gcp-secretmanager`: dynamically retrieve secrets from Google Cloud Secret Manager
 //! - `windows`: Enable Windows support (not every attribute will be compatible, see [Usage](#usage))
@@ -101,6 +112,7 @@
 //! - **[`attribute::observability`]**: Telemetry agents (Fluent Bit, Prometheus Node Exporter, OpenTelemetry Collector, Grafana Alloy)
 //!
 
+pub mod engine;
 pub mod error;
 pub mod hosts;
 #[cfg(feature = "logging")]
@@ -116,6 +128,7 @@ pub mod task;
 /// Version of this regent-sdk crate (e.g. for agents reporting which SDK produced an outcome).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub use engine::{EngineInfo, EngineKind, EngineSettings, EngineState};
 pub use error::RegentError;
 pub use hosts::inventory::Inventory;
 pub use hosts::live::{LiveEvent, LiveSink, LiveUpdate, RunLog};

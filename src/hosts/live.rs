@@ -31,10 +31,11 @@
 //! | `run_id` | one run of one host: the task's idempotency key for a [`RegentTask`](crate::RegentTask), a random id otherwise |
 //! | `host_id`, `mode` | the host, `assess` / `apply` |
 //! | `seq` | position of the event in the run (from 1): the exact order, even when timestamps tie |
-//! | `event` | `attribute_started`, `attribute_assessed`, `remediation_started`, `remediation_finished`, `command_started`, `output`, `command_finished`, `cancelled` |
+//! | `event` | `attribute_started`, `attribute_assessed`, `remediation_started`, `remediation_finished`, `command_started`, `output`, `command_finished`, `step_started`, `step_finished`, `cancelled` |
 //! | `attribute_index`, `attribute` | the attribute being handled (index from 0, name) |
 //! | `exec_id` | the command (from 1 within the run), on `command_*` and `output` |
-//! | `command`, `stream`, `line`, `return_code`, `verdict`, `remediations`, `remediation`, `outcome`, `details`, `error` | the content of the event |
+//! | `step_index`, `step` | the step being handled (engines without attributes, e.g. an Ansible task: index from 0, `role : task`) |
+//! | `command`, `stream`, `line`, `return_code`, `verdict`, `remediations`, `remediation`, `outcome`, `details`, `error`, `status` | the content of the event |
 //!
 //! Example query rebuilding one run in Loki:
 //!
@@ -95,6 +96,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
+pub use crate::engine::StepStatus;
 use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
@@ -215,6 +217,21 @@ pub enum LiveEvent {
         exec_id: u64,
         /// Its exit code.
         return_code: Option<i64>,
+    },
+    /// A step of an engine without attributes starts (e.g. an Ansible task).
+    StepStarted {
+        /// Position of the step in the run (from 0).
+        index: usize,
+        /// Its name (Ansible: `role : task`).
+        name: String,
+    },
+    StepFinished {
+        index: usize,
+        status: StepStatus,
+        /// What it changed or would change, or what failed (secrets redacted).
+        change: Option<Remediation>,
+        /// Its outcome (apply; details redacted).
+        outcome: Option<InternalOperationOutcome>,
     },
     /// The run was cancelled (cancellation).
     Cancelled,
@@ -424,6 +441,16 @@ impl LiveUpdate {
             LiveEvent::RemediationFinished { outcome, .. } => format!("{outcome:?}").len(),
             LiveEvent::CommandStarted { command, .. } => command.len(),
             LiveEvent::Output { line, .. } => line.len(),
+            LiveEvent::StepStarted { index: _, name } => name.len(),
+            LiveEvent::StepFinished {
+                index: _,
+                status: _,
+                change,
+                outcome,
+            } => {
+                change.as_ref().map_or(0, |c| format!("{c:?}").len())
+                    + outcome.as_ref().map_or(0, |o| format!("{o:?}").len())
+            }
             LiveEvent::CommandFinished { .. }
             | LiveEvent::Cancelled
             | LiveEvent::Dropped { .. } => 0,
@@ -449,6 +476,8 @@ pub(crate) struct LiveContext {
     next_exec_id: AtomicU64,
     /// The attribute being handled (set by `AttributeStarted`).
     attribute: Mutex<Option<(usize, String)>>,
+    /// The step being handled (set by `StepStarted`).
+    step: Mutex<Option<(usize, String)>>,
     /// The latest snapshot of the run's secrets (to redact typed values in logs).
     redaction: Mutex<Redaction>,
 }
@@ -470,6 +499,7 @@ impl LiveContext {
             seq: AtomicU64::new(1),
             next_exec_id: AtomicU64::new(1),
             attribute: Mutex::new(None),
+            step: Mutex::new(None),
             redaction: Mutex::new(Redaction::default()),
         }
     }
@@ -481,12 +511,21 @@ impl LiveContext {
         redaction
     }
 
+    /// A new command id of the run (for engines reporting their own commands).
+    #[allow(dead_code)]
+    pub(crate) fn next_exec_id(&self) -> u64 {
+        self.next_exec_id.fetch_add(1, Ordering::Relaxed)
+    }
+
     /// Report an event (its text must already be redacted).
     pub(crate) fn emit(&self, event: LiveEvent) {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         if let LiveEvent::AttributeStarted { index, name } = &event {
             *self.attribute.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((*index, name.clone()));
+        }
+        if let LiveEvent::StepStarted { index, name } = &event {
+            *self.step.lock().unwrap_or_else(|e| e.into_inner()) = Some((*index, name.clone()));
         }
         self.log(seq, &event);
         if let Some(sink) = &self.sink {
@@ -510,6 +549,27 @@ impl LiveContext {
             .clone();
         let attribute_index = attribute.as_ref().map(|(index, _)| *index as u64);
         let attribute = attribute.as_ref().map(|(_, name)| name.as_str());
+        let current_step = self.step.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let (step_index, step) = match event {
+            LiveEvent::StepStarted { index, name } => (Some(*index), Some(name.as_str())),
+            LiveEvent::StepFinished {
+                index,
+                status: _,
+                change: _,
+                outcome: _,
+            } => (
+                Some(*index),
+                current_step
+                    .as_ref()
+                    .filter(|(started, _)| started == index)
+                    .map(|(_, name)| name.as_str()),
+            ),
+            _ => (
+                current_step.as_ref().map(|(index, _)| *index),
+                current_step.as_ref().map(|(_, name)| name.as_str()),
+            ),
+        };
+        let step_index = step_index.map(|index| index as u64);
         let run_id = self.run_id.as_str();
         let host_id = self.host_id.as_str();
         let mode = self.mode.as_str();
@@ -519,7 +579,7 @@ impl LiveContext {
             ($macro:ident, $target:literal, $event:literal, $message:literal $(, $($field:tt)*)?) => {
                 $macro!(
                     target: $target,
-                    run_id, host_id, mode, seq, attribute_index, attribute,
+                    run_id, host_id, mode, seq, attribute_index, attribute, step_index, step,
                     event = $event,
                     $($($field)*,)?
                     $message
@@ -648,6 +708,46 @@ impl LiveContext {
                 exec_id = *exec_id,
                 return_code = *return_code
             ),
+            LiveEvent::StepStarted { index: _, name: _ } => {
+                live!(info, "regent_sdk::live", "step_started", "step started")
+            }
+            LiveEvent::StepFinished {
+                index: _,
+                status,
+                change,
+                outcome,
+            } => {
+                let redaction = self.redaction.lock().unwrap_or_else(|e| e.into_inner());
+                let change = change.as_ref().map(|change| redaction.debug(change));
+                let details = match outcome {
+                    Some(InternalOperationOutcome::Success(details)) => details.clone(),
+                    Some(InternalOperationOutcome::AllowedFailure(details))
+                    | Some(InternalOperationOutcome::Failure(details)) => Some(details.clone()),
+                    None => None,
+                };
+                let details = details.map(|details| redaction.apply(&details));
+                drop(redaction);
+                match status {
+                    StepStatus::Failed | StepStatus::Unreachable => live!(
+                        warn,
+                        "regent_sdk::live",
+                        "step_finished",
+                        "step finished",
+                        status = status.as_str(),
+                        remediation = change.as_deref(),
+                        details = details.as_deref()
+                    ),
+                    _ => live!(
+                        info,
+                        "regent_sdk::live",
+                        "step_finished",
+                        "step finished",
+                        status = status.as_str(),
+                        remediation = change.as_deref(),
+                        details = details.as_deref()
+                    ),
+                }
+            }
             LiveEvent::Cancelled => live!(warn, "regent_sdk::live", "cancelled", "run cancelled"),
             LiveEvent::Dropped { .. } => {}
         }

@@ -146,6 +146,31 @@ impl crate::proto::convert::IntoProtoValue for LiveEvent {
                 }
                 m.set_command_finished(c);
             }
+            Self::StepStarted { index, name } => {
+                let mut c = crate::proto::LiveEvent_StepStarted::new();
+                c.set_index((*(index) as u64));
+                c.set_name(::std::clone::Clone::clone(name));
+                m.set_step_started(c);
+            }
+            Self::StepFinished {
+                index,
+                status,
+                change,
+                outcome,
+            } => {
+                let mut c = crate::proto::LiveEvent_StepFinished::new();
+                c.set_index((*(index) as u64));
+                c.set_status(crate::proto::convert::IntoProtoValue::into_proto_value(
+                    status,
+                ));
+                if let ::std::option::Option::Some(x0) = change {
+                    c.set_change(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+                }
+                if let ::std::option::Option::Some(x0) = outcome {
+                    c.set_outcome(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+                }
+                m.set_step_finished(c);
+            }
             Self::Cancelled => m.set_cancelled(crate::proto::Unit::new()),
             Self::Dropped { updates } => {
                 let mut c = crate::proto::LiveEvent_Dropped::new();
@@ -236,6 +261,35 @@ impl LiveEvent {
                 },
             });
         }
+        if let ::std::option::Option::Some(c) = p.step_started_opt() {
+            return ::std::result::Result::Ok(Self::StepStarted {
+                index: crate::proto::convert::narrow(c.index(), "LiveEvent_StepStarted.index")?,
+                name: crate::proto::convert::string_from(c.name())?,
+            });
+        }
+        if let ::std::option::Option::Some(c) = p.step_finished_opt() {
+            return ::std::result::Result::Ok(Self::StepFinished {
+                index: crate::proto::convert::narrow(c.index(), "LiveEvent_StepFinished.index")?,
+                status: crate::proto::convert::FromProtoValue::from_proto_value(
+                    crate::proto::convert::required(
+                        c.status_opt(),
+                        "LiveEvent_StepFinished.status",
+                    )?,
+                )?,
+                change: match c.change_opt() {
+                    ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                        crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                    ),
+                    ::std::option::Option::None => ::std::option::Option::None,
+                },
+                outcome: match c.outcome_opt() {
+                    ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                        crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                    ),
+                    ::std::option::Option::None => ::std::option::Option::None,
+                },
+            });
+        }
         if p.has_cancelled() {
             return ::std::result::Result::Ok(Self::Cancelled);
         }
@@ -287,6 +341,16 @@ impl crate::proto::convert::ProtoSample for LiveEvent {
         out.push(Self::CommandFinished {
             exec_id: 7,
             return_code: ::std::option::Option::Some(7),
+        });
+        out.push(Self::StepStarted {
+            index: 7,
+            name: ::std::string::String::from("sample"),
+        });
+        out.push(Self::StepFinished {
+            index: 7,
+            status: crate::proto::convert::first_sample(),
+            change: ::std::option::Option::Some(crate::proto::convert::first_sample()),
+            outcome: ::std::option::Option::Some(crate::proto::convert::first_sample()),
         });
         out.push(Self::Cancelled);
         out.push(Self::Dropped { updates: 7 });

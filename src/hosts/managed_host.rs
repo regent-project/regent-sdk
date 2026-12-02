@@ -704,7 +704,7 @@ impl ManagedHost {
     }
 
     // Redacts the secrets of the current run (call once secret caching is enabled)
-    fn redactor(&self) -> Redactor {
+    pub(crate) fn redactor(&self) -> Redactor {
         Redactor::new(
             self.secret_providers
                 .as_ref()
@@ -713,7 +713,12 @@ impl ManagedHost {
     }
 
     // The live view of one run, if the live mode is on
-    fn live_context(&self, run_id: &str, mode: Mode, redactor: &Redactor) -> Option<LiveContext> {
+    pub(crate) fn live_context(
+        &self,
+        run_id: &str,
+        mode: Mode,
+        redactor: &Redactor,
+    ) -> Option<LiveContext> {
         self.live
             .as_ref()
             .map(|live| LiveContext::new(live, run_id, &self.id, mode, redactor.clone()))
@@ -727,6 +732,39 @@ impl ManagedHost {
             Some(settings) => self.handler.acquire_host_lock(settings, mode).await,
             None => Ok(HostLock::disabled()),
         }
+    }
+
+    /// The host lock of a whole task run (any engine): shared for an assessment,
+    /// exclusive for an apply. `Ok(None)` if `cancel` fired while waiting.
+    pub(crate) async fn lock_for_run(
+        &mut self,
+        mode: Mode,
+        cancel: &CancellationToken,
+    ) -> Result<Option<HostLock>, RegentError> {
+        if !self.is_connected().await {
+            return Err(RegentError::NotConnectedToHost);
+        }
+        let lock_mode = match mode {
+            Mode::Assess => HostLockMode::Shared,
+            Mode::Apply => HostLockMode::Exclusive,
+        };
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Ok(None),
+            lock = self.acquire_host_lock(lock_mode) => lock.map(Some),
+        }
+    }
+
+    /// The network endpoint (`address[:port]`).
+    #[allow(dead_code)]
+    pub(crate) fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// The secret providers of the host's runs.
+    #[allow(dead_code)]
+    pub(crate) fn secret_providers(&self) -> Option<&SecretProvidersPool> {
+        self.secret_providers.as_ref()
     }
 
     /// Get the unique identifier for this managed host.
@@ -948,7 +986,7 @@ impl ManagedHost {
         result
     }
 
-    async fn assess_compliance_locked(
+    pub(crate) async fn assess_compliance_locked(
         &mut self,
         desired_state: &DesiredState,
         logging: bool,
@@ -1180,7 +1218,7 @@ impl ManagedHost {
         result
     }
 
-    async fn apply_desired_state_locked(
+    pub(crate) async fn apply_desired_state_locked(
         &mut self,
         desired_state: &DesiredState,
         cancel: &CancellationToken,

@@ -75,6 +75,11 @@ impl crate::proto::convert::IntoProtoValue for RegentError {
             Self::HostLockUnavailable(a0) => {
                 m.set_host_lock_unavailable(::std::clone::Clone::clone(a0))
             }
+            Self::EngineUnavailable(a0) => m.set_engine_unavailable(::std::clone::Clone::clone(a0)),
+            Self::EngineUnsupported(a0) => m.set_engine_unsupported(::std::clone::Clone::clone(a0)),
+            Self::ContentUnavailable(a0) => {
+                m.set_content_unavailable(::std::clone::Clone::clone(a0))
+            }
         }
         m
     }
@@ -216,6 +221,21 @@ impl RegentError {
                 crate::proto::convert::string_from(x)?,
             ));
         }
+        if let ::std::option::Option::Some(x) = p.engine_unavailable_opt() {
+            return ::std::result::Result::Ok(Self::EngineUnavailable(
+                crate::proto::convert::string_from(x)?,
+            ));
+        }
+        if let ::std::option::Option::Some(x) = p.engine_unsupported_opt() {
+            return ::std::result::Result::Ok(Self::EngineUnsupported(
+                crate::proto::convert::string_from(x)?,
+            ));
+        }
+        if let ::std::option::Option::Some(x) = p.content_unavailable_opt() {
+            return ::std::result::Result::Ok(Self::ContentUnavailable(
+                crate::proto::convert::string_from(x)?,
+            ));
+        }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("RegentError"))
     }
 }
@@ -301,6 +321,15 @@ impl crate::proto::convert::ProtoSample for RegentError {
         )));
         out.push(Self::HostBusy(::std::string::String::from("sample")));
         out.push(Self::HostLockUnavailable(::std::string::String::from(
+            "sample",
+        )));
+        out.push(Self::EngineUnavailable(::std::string::String::from(
+            "sample",
+        )));
+        out.push(Self::EngineUnsupported(::std::string::String::from(
+            "sample",
+        )));
+        out.push(Self::ContentUnavailable(::std::string::String::from(
             "sample",
         )));
         out
