@@ -1,6 +1,6 @@
 //! Enroot service attribute
 //!
-//! This module provides the `EnrootExpectedState` type for running an
+//! This module provides the `EnrootDesiredState` type for running an
 //! [Enroot](https://github.com/NVIDIA/enroot) container as a long-running service, such as an
 //! inference server.
 //!
@@ -12,8 +12,8 @@
 //! (`enroot start`) of a **systemd service unit** (`regent-enroot-<name>.service`), which brings
 //! the restart policy, the start at boot and the logs (`journalctl -u regent-enroot-<name>`).
 //!
-//! **System or user unit:** the attribute's `Privilege` decides. When it runs commands as root
-//! (`!WithSudo`, or connected as root), a system unit is installed in `/etc/systemd/system` and
+//! **System or user unit:** the attribute's `Become` decides. When it runs commands as root
+//! (`!Sudo`, or connected as root), a system unit is installed in `/etc/systemd/system` and
 //! the containers of root are used. Otherwise (`!None` as a regular user), a user unit is
 //! installed in `~/.config/systemd/user`, the containers of the user are used, and lingering is
 //! enabled for the user so that the service runs without an open session and starts at boot.
@@ -63,12 +63,12 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::container::container_spec::ContainerCommand;
-//! use regent_sdk::state::attribute::container::enroot::{EnrootExpectedState, EnrootServiceConfig};
-//! use regent_sdk::state::expected_state::Parameter;
+//! use regent_sdk::state::attribute::container::enroot::{EnrootDesiredState, EnrootServiceConfig};
+//! use regent_sdk::state::desired_state::Parameter;
 //! use regent_sdk::secrets::SecretReference;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn inference_server() -> Result<ExpectedState, RegentError> {
+//! fn inference_server() -> Result<DesiredState, RegentError> {
 //!     let config = EnrootServiceConfig::from_imported_image(
 //!         "docker://vllm/vllm-openai:v0.6.3".parse()?,
 //!         "/opt/images/vllm-0.6.3.sqsh".parse()?,
@@ -83,10 +83,10 @@
 //!         Parameter::Secret(SecretReference::from("hf_token", Some("files".to_string()))),
 //!     );
 //!
-//!     let vllm = EnrootExpectedState::running("vllm".parse()?, config);
+//!     let vllm = EnrootDesiredState::running("vllm".parse()?, config);
 //!
-//!     Ok(ExpectedState::new()
-//!         .with_attribute(Attribute::enroot(vllm, Privilege::None, None))
+//!     Ok(DesiredState::new()
+//!         .with_attribute(Attribute::enroot(vllm, Become::None, None))
 //!         .build())
 //! }
 //! ```
@@ -96,7 +96,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: vLLM inference server must be running
-//!     Privilege: !None              # user unit of the connected user; !WithSudo for a system unit
+//!     Become: !None              # user unit of the connected user; !Sudo for a system unit
 //!     Detail: !Enroot
 //!       Name: vllm
 //!       State: !Running             # !Running | !Stopped (same configuration) | Absent
@@ -126,25 +126,25 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Old inference server must be removed
-//!     Privilege: !None
+//!     Become: !None
 //!     Detail: !Enroot
 //!       Name: legacy-llm
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
-use crate::state::expected_state::Parameter;
+use crate::state::desired_state::Parameter;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -167,7 +167,7 @@ const GPU_DRIVER_CAPABILITIES: &str = "compute,utility";
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct EnrootExpectedState {
+pub struct EnrootDesiredState {
     /// The unit is `regent-enroot-<name>.service`
     name: ContainerName,
     state: EnrootServiceState,
@@ -182,7 +182,7 @@ pub enum EnrootServiceState {
     Absent,
 }
 
-impl EnrootExpectedState {
+impl EnrootDesiredState {
     pub fn running(name: ContainerName, config: EnrootServiceConfig) -> Self {
         Self {
             name,
@@ -618,13 +618,13 @@ fn is_listed(output: &str, name: &ContainerName) -> bool {
     output.lines().any(|line| line.trim() == name.as_str())
 }
 
-impl Timeout for EnrootExpectedState {
+impl Timeout for EnrootDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(120)
     }
 }
 
-impl Check for EnrootExpectedState {
+impl Check for EnrootDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         // Values are validated when their type is built, only the checks between fields remain
         // (the Rust API builder can't run them)
@@ -636,57 +636,54 @@ impl Check for EnrootExpectedState {
         }
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_enroot_host_compatibility(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_enroot_host_compatibility(host_facts)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for EnrootExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for EnrootDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let (scope, home) = super::service_unit::detect_scope(host_handler, privilege).await?;
+        let (scope, home) = super::service_unit::detect_scope(transport, r#become).await?;
         let id = ServiceUnitId::new(ServiceEngine::Enroot, self.name.clone(), scope);
-        let enroot_path = resolve_executable(host_handler, "enroot", privilege).await?;
+        let enroot_path = resolve_executable(transport, "enroot", r#become).await?;
 
         let mut remediations: Vec<Remediation> = Vec::new();
-        let mut push = |api_call: EnrootInternalApiCall| {
-            remediations.push(Remediation::Enroot(EnrootApiCall::from(
-                api_call,
-                privilege.clone(),
+        let mut push = |operation: EnrootInternalOperation| {
+            remediations.push(Remediation::Enroot(EnrootOperation::from(
+                operation,
+                r#become.clone(),
             )));
         };
 
         let (config, should_run) = match &self.state {
             EnrootServiceState::Absent => {
-                let observed = observe_service(host_handler, &id, false, privilege).await?;
+                let observed = observe_service(transport, &id, false, r#become).await?;
                 if needs_removal(&observed) {
-                    push(EnrootInternalApiCall::Service {
+                    push(EnrootInternalOperation::Service {
                         unit: id.clone(),
                         action: ServiceUnitAction::Remove,
                     });
                 }
                 // Without enroot, there is no container to remove
                 let is_container_present = match &enroot_path {
-                    Some(_) => is_container_listed(host_handler, &self.name, privilege).await?,
+                    Some(_) => is_container_listed(transport, &self.name, r#become).await?,
                     None => false,
                 };
                 let marker =
-                    read_optional_file(host_handler, &marker_path(&id), "image marker", privilege)
+                    read_optional_file(transport, &marker_path(&id), "image marker", r#become)
                         .await?;
                 if is_container_present || marker.is_some() {
-                    push(EnrootInternalApiCall::RemoveContainer {
+                    push(EnrootInternalOperation::RemoveContainer {
                         unit: id,
                         is_container_present,
                     });
@@ -705,7 +702,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for EnrootExpectedState {
 
         let image_path = config.image.path();
         let mut is_image_imported = false;
-        if !file_exists(host_handler, image_path, privilege).await? {
+        if !file_exists(transport, image_path, r#become).await? {
             match &config.image {
                 EnrootImage::Local(path) => {
                     return Ok(AttributeComplianceAssessment::NonCompliantFatal(format!(
@@ -714,26 +711,25 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for EnrootExpectedState {
                     )));
                 }
                 EnrootImage::Imported(imported) => {
-                    push(EnrootInternalApiCall::Import(imported.clone()));
+                    push(EnrootInternalOperation::Import(imported.clone()));
                     is_image_imported = true;
                 }
             }
         }
 
-        let is_container_present = is_container_listed(host_handler, &self.name, privilege).await?;
+        let is_container_present = is_container_listed(transport, &self.name, r#become).await?;
         let reasons = if is_image_imported {
             vec![format!("image {} will be imported", image_path)]
         } else {
-            let identity = image_identity(host_handler, image_path, privilege).await?;
+            let identity = image_identity(transport, image_path, r#become).await?;
             let marker =
-                read_optional_file(host_handler, &marker_path(&id), "image marker", privilege)
-                    .await?;
+                read_optional_file(transport, &marker_path(&id), "image marker", r#become).await?;
             recreation_reasons(marker.as_deref(), image_path, &identity)
         };
 
         let container_changed = match (is_container_present, reasons.is_empty()) {
             (false, _) => {
-                push(EnrootInternalApiCall::CreateContainer {
+                push(EnrootInternalOperation::CreateContainer {
                     unit: id.clone(),
                     image: image_path.clone(),
                     reasons: Vec::new(),
@@ -741,7 +737,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for EnrootExpectedState {
                 true
             }
             (true, false) => {
-                push(EnrootInternalApiCall::CreateContainer {
+                push(EnrootInternalOperation::CreateContainer {
                     unit: id.clone(),
                     image: image_path.clone(),
                     reasons,
@@ -755,7 +751,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for EnrootExpectedState {
             UnitScope::System if !home.is_empty() => Some(home),
             _ => None,
         };
-        let observed = observe_service(host_handler, &id, should_run, privilege).await?;
+        let observed = observe_service(transport, &id, should_run, r#become).await?;
         let expected_unit = config.unit_content(&id, &enroot_path, &home);
         let expected_env = config.env_content(optional_secret_provider).await?;
 
@@ -767,14 +763,14 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for EnrootExpectedState {
             container_changed,
         ) {
             push(match step {
-                ServiceStep::WriteFiles(reasons) => EnrootInternalApiCall::WriteServiceFiles {
+                ServiceStep::WriteFiles(reasons) => EnrootInternalOperation::WriteServiceFiles {
                     unit: id.clone(),
                     config: config.clone(),
                     enroot_path: enroot_path.clone(),
                     home: home.clone(),
                     reasons,
                 },
-                ServiceStep::Action(action) => EnrootInternalApiCall::Service {
+                ServiceStep::Action(action) => EnrootInternalOperation::Service {
                     unit: id.clone(),
                     action,
                 },
@@ -801,13 +797,13 @@ fn marker_path(id: &ServiceUnitId) -> String {
     id.regent_file("image")
 }
 
-async fn is_container_listed<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn is_container_listed<Handler: Transport>(
+    transport: &mut Handler,
     name: &ContainerName,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<bool, RegentError> {
-    let result = host_handler
-        .run_command("enroot list", privilege)
+    let result = transport
+        .run_command("enroot list", r#become)
         .await
         .map_err(|e| {
             RegentError::FailedDryRunEvaluation(format!("Unable to list containers: {:?}", e))
@@ -821,15 +817,15 @@ async fn is_container_listed<Handler: HostHandler>(
     Ok(is_listed(&result.stdout, name))
 }
 
-async fn image_identity<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn image_identity<Handler: Transport>(
+    transport: &mut Handler,
     image: &AbsolutePath,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<String, RegentError> {
-    let result = host_handler
+    let result = transport
         .run_command(
             &format!("stat -c '%s %Y' {}", shell_quote(image.as_str())),
-            privilege,
+            r#become,
         )
         .await
         .map_err(|e| {
@@ -842,7 +838,7 @@ async fn image_identity<Handler: HostHandler>(
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum EnrootInternalApiCall {
+pub enum EnrootInternalOperation {
     Import(EnrootImportedImage),
     /// Create the container (removing it first if `reasons` is not empty: stop its service,
     /// remove it) and record its image in the marker
@@ -869,18 +865,18 @@ pub enum EnrootInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct EnrootApiCall {
-    pub api_call: EnrootInternalApiCall,
-    privilege: Privilege,
+pub struct EnrootOperation {
+    pub operation: EnrootInternalOperation,
+    r#become: Become,
 }
 
-impl EnrootApiCall {
+impl EnrootOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            EnrootInternalApiCall::Import(imported) => {
+        match &self.operation {
+            EnrootInternalOperation::Import(imported) => {
                 format!("Import image {} into {}", imported.source, imported.path)
             }
-            EnrootInternalApiCall::CreateContainer {
+            EnrootInternalOperation::CreateContainer {
                 unit,
                 image,
                 reasons,
@@ -896,74 +892,71 @@ impl EnrootApiCall {
                     )
                 }
             }
-            EnrootInternalApiCall::RemoveContainer { unit, .. } => {
+            EnrootInternalOperation::RemoveContainer { unit, .. } => {
                 format!("Remove container {}", unit.name())
             }
-            EnrootInternalApiCall::WriteServiceFiles { unit, reasons, .. } => format!(
+            EnrootInternalOperation::WriteServiceFiles { unit, reasons, .. } => format!(
                 "Write {} and its environment file ({})",
                 unit,
                 reasons.join("; ")
             ),
-            EnrootInternalApiCall::Service { unit, action } => action.display(unit),
+            EnrootInternalOperation::Service { unit, action } => action.display(unit),
         }
     }
 
-    fn from(api_call: EnrootInternalApiCall, privilege: Privilege) -> EnrootApiCall {
-        EnrootApiCall {
-            api_call,
-            privilege,
+    fn from(operation: EnrootInternalOperation, r#become: Become) -> EnrootOperation {
+        EnrootOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Timeout for EnrootApiCall {
+impl Timeout for EnrootOperation {
     fn default_timeout(&self) -> Duration {
-        match &self.api_call {
+        match &self.operation {
             // Images of inference servers weigh several GB
-            EnrootInternalApiCall::Import(_) => Duration::from_secs(3600),
+            EnrootInternalOperation::Import(_) => Duration::from_secs(3600),
             // Unpacking the image
-            EnrootInternalApiCall::CreateContainer { .. } => Duration::from_secs(900),
+            EnrootInternalOperation::CreateContainer { .. } => Duration::from_secs(900),
             _ => Duration::from_secs(180),
         }
     }
 }
 
-impl Check for EnrootApiCall {
+impl Check for EnrootOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_enroot_host_compatibility(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_enroot_host_compatibility(host_facts)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for EnrootApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for EnrootOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let command = match &self.api_call {
-            EnrootInternalApiCall::Import(imported) => import_command(imported),
-            EnrootInternalApiCall::CreateContainer {
+        let command = match &self.operation {
+            EnrootInternalOperation::Import(imported) => import_command(imported),
+            EnrootInternalOperation::CreateContainer {
                 unit,
                 image,
                 reasons,
             } => create_command(unit, image, !reasons.is_empty()),
-            EnrootInternalApiCall::RemoveContainer {
+            EnrootInternalOperation::RemoveContainer {
                 unit,
                 is_container_present,
             } => remove_command(unit, *is_container_present),
-            EnrootInternalApiCall::WriteServiceFiles {
+            EnrootInternalOperation::WriteServiceFiles {
                 unit,
                 config,
                 enroot_path,
@@ -972,19 +965,19 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for EnrootApiCall {
             } => {
                 let env = config.env_content(optional_secret_provider).await?;
                 return write_files(
-                    host_handler,
+                    transport,
                     unit,
                     &config.unit_content(unit, enroot_path, home),
                     &env,
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await;
             }
-            EnrootInternalApiCall::Service { unit, action } => {
-                return run_action(host_handler, unit, *action, &self.privilege).await;
+            EnrootInternalOperation::Service { unit, action } => {
+                return run_action(transport, unit, *action, &self.r#become).await;
             }
         };
-        run_remediation(host_handler, &command, &self.privilege, true).await
+        run_remediation(transport, &command, &self.r#become, true).await
     }
 }
 
@@ -1035,8 +1028,8 @@ fn remove_command(id: &ServiceUnitId, is_container_present: bool) -> String {
     }
 }
 
-fn check_enroot_host_compatibility(host_properties: &HostProperties) -> Result<(), RegentError> {
-    match host_properties.os_kind() {
+fn check_enroot_host_compatibility(host_facts: &HostFacts) -> Result<(), RegentError> {
+    match host_facts.os_kind() {
         OsKind::Linux(_) => Ok(()),
         incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
             "Host is {:?} but Enroot services are only supported on Linux",
@@ -1080,10 +1073,10 @@ State: !Running
     }
 
     fn full_config() -> EnrootServiceConfig {
-        let state: EnrootExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: EnrootDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         match state.state {
             EnrootServiceState::Running(config) => *config,
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
@@ -1126,7 +1119,7 @@ State: !Running
     Image: !Local /opt/images/llm.sqsh
     Gpus: All
 ";
-        let states: Vec<EnrootExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let states: Vec<EnrootDesiredState> = yaml_serde::from_str(raw).unwrap();
         assert_eq!(states[0].state, EnrootServiceState::Absent);
         match &states[1].state {
             EnrootServiceState::Stopped(config) => {
@@ -1134,23 +1127,23 @@ State: !Running
                 assert_eq!(config.restart_policy, UnitRestartPolicy::OnFailure);
                 assert!(!config.root && !config.read_write);
             }
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
         match &states[2].state {
             EnrootServiceState::Running(config) => {
                 assert_eq!(config.gpus, Some(GpuSelection::All))
             }
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
     #[test]
     fn serialization_round_trip_preserves_state() {
         // Templating (Attribute::consider_context) relies on a JSON round trip
-        let state: EnrootExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: EnrootDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
-            serde_json::from_str::<EnrootExpectedState>(&json).unwrap(),
+            serde_json::from_str::<EnrootDesiredState>(&json).unwrap(),
             state
         );
     }
@@ -1210,7 +1203,7 @@ State: !Running
             (&format!("{}  Privileged: true\n", base), "unknown field"),
         ];
         for (raw, reason) in rejected {
-            let error = yaml_serde::from_str::<EnrootExpectedState>(raw)
+            let error = yaml_serde::from_str::<EnrootDesiredState>(raw)
                 .expect_err(&format!("should be rejected: {}", raw))
                 .to_string();
             assert!(
@@ -1223,13 +1216,13 @@ State: !Running
 
         // GPU variables are allowed without Gpus, and checked for the Rust API
         assert!(
-            yaml_serde::from_str::<EnrootExpectedState>(&format!(
+            yaml_serde::from_str::<EnrootDesiredState>(&format!(
                 "{}  Env:\n    NVIDIA_VISIBLE_DEVICES: '0'\n",
                 base
             ))
             .is_ok()
         );
-        let built = EnrootExpectedState::running(
+        let built = EnrootDesiredState::running(
             "llm".parse().unwrap(),
             EnrootServiceConfig::new(EnrootImage::Local("/opt/llm.sqsh".parse().unwrap()))
                 .with_gpus(GpuSelection::All)
@@ -1374,15 +1367,15 @@ NVIDIA_DRIVER_CAPABILITIES=\"compute,utility\"
 
     #[test]
     fn remediations_never_show_secret_values() {
-        let call = EnrootApiCall::from(
-            EnrootInternalApiCall::WriteServiceFiles {
+        let call = EnrootOperation::from(
+            EnrootInternalOperation::WriteServiceFiles {
                 unit: id(UnitScope::User),
                 config: Box::new(full_config()),
                 enroot_path: "/usr/bin/enroot".to_string(),
                 home: None,
                 reasons: vec!["environment file differs".to_string()],
             },
-            Privilege::None,
+            Become::None,
         );
         assert_eq!(
             call.display(),

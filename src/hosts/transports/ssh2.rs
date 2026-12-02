@@ -17,28 +17,28 @@ use tracing::{debug, error, info, trace, warn};
 
 use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
-use crate::hosts::handlers::HostHandler;
-use crate::hosts::handlers::final_command;
-use crate::hosts::handlers::localhost::WhichUser;
 use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{self, HostLock, HostLockMode, HostLockSettings, RemoteLockProgress};
+use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
-use crate::hosts::privilege::Privilege;
+use crate::hosts::transports::Transport;
+use crate::hosts::transports::final_command;
+use crate::hosts::transports::localhost::WhichUser;
 // use crate::secrets::SecretProvider;
-use crate::hosts::handlers::shell_quote;
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretReference;
 
 // #[derive(Clone)]
-// pub struct Ssh2HostHandler {
+// pub struct Ssh2Transport {
 //     auth: Ssh2AuthMethod,
 //     session: Handle<Ssh2Client>,
 // }
 
 /// SSH host handler: authentication + host key verification policy (`None`:
 /// the server's key is not verified), then the session once connected.
-pub enum Ssh2HostHandler {
+pub enum Ssh2Transport {
     NotConnected(Ssh2AuthMethod, Option<Ssh2HostKey>),
     Connected(Ssh2AuthMethod, Option<Ssh2HostKey>, Handle<Ssh2Client>),
 }
@@ -110,30 +110,30 @@ impl Handler for Ssh2Client {
     }
 }
 
-impl Clone for Ssh2HostHandler {
+impl Clone for Ssh2Transport {
     fn clone(&self) -> Self {
         match self {
-            Ssh2HostHandler::NotConnected(auth, host_key) => {
-                Ssh2HostHandler::NotConnected(auth.clone(), host_key.clone())
+            Ssh2Transport::NotConnected(auth, host_key) => {
+                Ssh2Transport::NotConnected(auth.clone(), host_key.clone())
             }
-            Ssh2HostHandler::Connected(auth, host_key, _) => {
+            Ssh2Transport::Connected(auth, host_key, _) => {
                 // When cloning a connected handler, return a new NotConnected handler
                 // The caller will need to reconnect
-                Ssh2HostHandler::NotConnected(auth.clone(), host_key.clone())
+                Ssh2Transport::NotConnected(auth.clone(), host_key.clone())
             }
         }
     }
 }
 
-impl std::fmt::Debug for Ssh2HostHandler {
+impl std::fmt::Debug for Ssh2Transport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Ssh2HostHandler::NotConnected(auth, host_key) => f
+            Ssh2Transport::NotConnected(auth, host_key) => f
                 .debug_tuple("NotConnected")
                 .field(auth)
                 .field(host_key)
                 .finish(),
-            Ssh2HostHandler::Connected(auth, host_key, _) => f
+            Ssh2Transport::Connected(auth, host_key, _) => f
                 .debug_tuple("Connected")
                 .field(auth)
                 .field(host_key)
@@ -143,7 +143,7 @@ impl std::fmt::Debug for Ssh2HostHandler {
     }
 }
 
-impl HostHandler for Ssh2HostHandler {
+impl Transport for Ssh2Transport {
     async fn connect(&mut self, endpoint: &str) -> Result<(), RegentError> {
         // Check whether a session is already enabled or not (init() might have already been called
         // on this host)
@@ -189,8 +189,9 @@ impl HostHandler for Ssh2HostHandler {
 
         // Connect using russh, verifying the server key per policy
         let host_key = match self {
-            Ssh2HostHandler::NotConnected(_, host_key)
-            | Ssh2HostHandler::Connected(_, host_key, _) => host_key.clone(),
+            Ssh2Transport::NotConnected(_, host_key) | Ssh2Transport::Connected(_, host_key, _) => {
+                host_key.clone()
+            }
         };
         let client_handler = Ssh2Client {
             host_key,
@@ -219,7 +220,7 @@ impl HostHandler for Ssh2HostHandler {
         };
 
         // Authenticate based on the auth method
-        if let Ssh2HostHandler::NotConnected(auth_method, host_key) = self {
+        if let Ssh2Transport::NotConnected(auth_method, host_key) = self {
             match auth_method {
                 Ssh2AuthMethod::UsernamePassword(credentials) => {
                     match handle
@@ -228,7 +229,7 @@ impl HostHandler for Ssh2HostHandler {
                     {
                         Ok(auth_result) => match auth_result {
                             AuthResult::Success => {
-                                *self = Ssh2HostHandler::Connected(
+                                *self = Ssh2Transport::Connected(
                                     auth_method.clone(),
                                     host_key.clone(),
                                     handle,
@@ -271,7 +272,7 @@ impl HostHandler for Ssh2HostHandler {
                         {
                             Ok(auth_result) => match auth_result {
                                 AuthResult::Success => {
-                                    *self = Ssh2HostHandler::Connected(
+                                    *self = Ssh2Transport::Connected(
                                         auth_method.clone(),
                                         host_key.clone(),
                                         handle,
@@ -310,13 +311,12 @@ impl HostHandler for Ssh2HostHandler {
 
     async fn is_connected(&mut self) -> bool {
         match self {
-            Ssh2HostHandler::NotConnected(..) => false,
-            Ssh2HostHandler::Connected(auth_method, host_key, session) => {
+            Ssh2Transport::NotConnected(..) => false,
+            Ssh2Transport::Connected(auth_method, host_key, session) => {
                 match session.send_ping().await {
                     Ok(()) => true,
                     Err(_error_details) => {
-                        *self =
-                            Ssh2HostHandler::NotConnected(auth_method.clone(), host_key.clone());
+                        *self = Ssh2Transport::NotConnected(auth_method.clone(), host_key.clone());
                         false
                     }
                 }
@@ -326,15 +326,14 @@ impl HostHandler for Ssh2HostHandler {
 
     async fn disconnect(&mut self) -> Result<(), RegentError> {
         match self {
-            Ssh2HostHandler::NotConnected(..) => Ok(()),
-            Ssh2HostHandler::Connected(auth_method, host_key, session) => {
+            Ssh2Transport::NotConnected(..) => Ok(()),
+            Ssh2Transport::Connected(auth_method, host_key, session) => {
                 match session
                     .disconnect(Disconnect::ByApplication, "regent", "English")
                     .await
                 {
                     Ok(()) => {
-                        *self =
-                            Ssh2HostHandler::NotConnected(auth_method.clone(), host_key.clone());
+                        *self = Ssh2Transport::NotConnected(auth_method.clone(), host_key.clone());
                         Ok(())
                     }
                     Err(error_details) => Err(RegentError::ProblemWithHostConnection(format!(
@@ -349,12 +348,10 @@ impl HostHandler for Ssh2HostHandler {
     async fn is_this_command_available(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<bool, RegentError> {
         let check_cmd_content = format!("command -v {}", shell_quote(command));
-        let check_cmd_result = self
-            .run_command(check_cmd_content.as_str(), privilege)
-            .await;
+        let check_cmd_result = self.run_command(check_cmd_content.as_str(), r#become).await;
 
         match check_cmd_result {
             Ok(cmd_result) => {
@@ -373,27 +370,27 @@ impl HostHandler for Ssh2HostHandler {
     async fn run_command(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<CommandResult, RegentError> {
-        self.run_command_observed(command, privilege, &mut |_, _| {})
+        self.run_command_observed(command, r#become, &mut |_, _| {})
             .await
     }
 
     async fn run_command_observed(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
         on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
     ) -> Result<CommandResult, RegentError> {
         match self {
-            Ssh2HostHandler::NotConnected(..) => {
+            Ssh2Transport::NotConnected(..) => {
                 return Err(RegentError::NotConnectedToHost);
             }
-            Ssh2HostHandler::Connected(auth_method, _, session_handle) => {
+            Ssh2Transport::Connected(auth_method, _, session_handle) => {
                 match session_handle.channel_open_session().await {
                     Ok(mut channel) => {
                         let effective_user = which_user_for_auth_method(auth_method);
-                        let final_command = final_command(command, privilege, &effective_user);
+                        let final_command = final_command(command, r#become, &effective_user);
 
                         if let Err(details) = channel.exec(true, final_command).await {
                             return Err(RegentError::FailureToRunCommand(format!("{:?}", details)));
@@ -450,10 +447,10 @@ impl HostHandler for Ssh2HostHandler {
         on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
     ) -> Result<CommandResult, RegentError> {
         match self {
-            Ssh2HostHandler::NotConnected(..) => {
+            Ssh2Transport::NotConnected(..) => {
                 return Err(RegentError::NotConnectedToHost);
             }
-            Ssh2HostHandler::Connected(_auth_method, _, session_handle) => {
+            Ssh2Transport::Connected(_auth_method, _, session_handle) => {
                 match session_handle.channel_open_session().await {
                     Ok(mut channel) => {
                         let final_command = format!("cmd /C {}", command);
@@ -503,10 +500,10 @@ impl HostHandler for Ssh2HostHandler {
 
     async fn get_file(&mut self, path: PathBuf) -> Result<Vec<u8>, RegentError> {
         match self {
-            Ssh2HostHandler::NotConnected(..) => {
+            Ssh2Transport::NotConnected(..) => {
                 return Err(RegentError::NotConnectedToHost);
             }
-            Ssh2HostHandler::Connected(_auth_method, _, session_handle) => {
+            Ssh2Transport::Connected(_auth_method, _, session_handle) => {
                 match session_handle.channel_open_session().await {
                     Ok(mut channel) => {
                         // 1. SCP request in "source" mode (-f)
@@ -656,8 +653,8 @@ impl HostHandler for Ssh2HostHandler {
         mode: HostLockMode,
     ) -> Result<HostLock, RegentError> {
         match self {
-            Ssh2HostHandler::NotConnected(..) => Err(RegentError::NotConnectedToHost),
-            Ssh2HostHandler::Connected(_auth_method, _, session_handle) => {
+            Ssh2Transport::NotConnected(..) => Err(RegentError::NotConnectedToHost),
+            Ssh2Transport::Connected(_auth_method, _, session_handle) => {
                 let mut channel = match session_handle.channel_open_session().await {
                     Ok(channel) => channel,
                     Err(e) => {
@@ -717,10 +714,10 @@ impl HostHandler for Ssh2HostHandler {
     }
 }
 
-// impl Ssh2HostHandler {
-//     pub fn from(auth: Ssh2AuthMethod) -> Result<Ssh2HostHandler, RegentError> {
+// impl Ssh2Transport {
+//     pub fn from(auth: Ssh2AuthMethod) -> Result<Ssh2Transport, RegentError> {
 //         match Session::new() {
-//             Ok(session) => Ok(Ssh2HostHandler { auth, session }),
+//             Ok(session) => Ok(Ssh2Transport { auth, session }),
 //             Err(details) => Err(RegentError::ProblemWithHostConnection(format!(
 //                 "Failed to create new SSH2 session : {:?}",
 //                 details
@@ -731,26 +728,26 @@ impl HostHandler for Ssh2HostHandler {
 //     pub fn username_password(
 //         username: &str,
 //         password: &str,
-//     ) -> Result<Ssh2HostHandler, RegentError> {
-//         match Ssh2HostHandler::from(Ssh2AuthMethod::UsernamePassword(Credentials::from(
+//     ) -> Result<Ssh2Transport, RegentError> {
+//         match Ssh2Transport::from(Ssh2AuthMethod::UsernamePassword(Credentials::from(
 //             username, password,
 //         ))) {
-//             Ok(ssh2_host_handler) => Ok(ssh2_host_handler),
+//             Ok(ssh2_transport) => Ok(ssh2_transport),
 //             Err(details) => Err(RegentError::ProblemWithHostConnection(format!(
-//                 "Failed to create new Ssh2HostHandler : {:?}",
+//                 "Failed to create new Ssh2Transport : {:?}",
 //                 details
 //             ))),
 //         }
 //     }
 
-//     pub fn key(username: &str, key: String) -> Result<Ssh2HostHandler, RegentError> {
-//         match Ssh2HostHandler::from(Ssh2AuthMethod::Key(LoginKey::from(
+//     pub fn key(username: &str, key: String) -> Result<Ssh2Transport, RegentError> {
+//         match Ssh2Transport::from(Ssh2AuthMethod::Key(LoginKey::from(
 //             username.to_string(),
 //             key,
 //         ))) {
-//             Ok(ssh2_host_handler) => Ok(ssh2_host_handler),
+//             Ok(ssh2_transport) => Ok(ssh2_transport),
 //             Err(details) => Err(RegentError::ProblemWithHostConnection(format!(
-//                 "Failed to create new Ssh2HostHandler : {:?}",
+//                 "Failed to create new Ssh2Transport : {:?}",
 //                 details
 //             ))),
 //         }

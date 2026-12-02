@@ -1,6 +1,6 @@
 //! Protobuf mirror of regent-sdk's outcome types (feature `proto`).
 //!
-//! The serde layout of [`RegentTaskResult`](crate::task::RegentTaskResult) changes
+//! The serde layout of [`RegentTaskReport`](crate::task::RegentTaskReport) changes
 //! between regent-sdk versions, so a producer and a consumer built on different
 //! versions cannot exchange it as JSON. Its protobuf form can: field numbers never
 //! change (see `proto/regent/v1/protogen.lock.json`), and a reader keeps the fields
@@ -10,9 +10,9 @@
 //! - Schema: `proto/regent/v1/model.proto` (generated from the Rust types by
 //!   `tools/protogen`; never edit it by hand) and `proto/regent/v1/reporting.proto`
 //!   (hand-written service, feature `grpc`).
-//! - Messages: the types re-exported from this module (`regent_sdk::proto::RegentTaskResult`, …).
-//! - Conversions: [`RegentTaskResult::to_proto`](crate::task::RegentTaskResult::to_proto),
-//!   [`RegentTaskResult::from_proto`](crate::task::RegentTaskResult::from_proto) and their
+//! - Messages: the types re-exported from this module (`regent_sdk::proto::RegentTaskReport`, …).
+//! - Conversions: [`RegentTaskReport::to_proto`](crate::task::RegentTaskReport::to_proto),
+//!   [`RegentTaskReport::from_proto`](crate::task::RegentTaskReport::from_proto) and their
 //!   `_bytes` variants.
 //!
 //! Converting a message into Rust types drops what this version does not know: a
@@ -23,11 +23,11 @@
 //! # Example
 //!
 //! ```no_run
-//! # fn example(result: regent_sdk::task::RegentTaskResult) -> Result<(), regent_sdk::proto::ProtoError> {
-//! use regent_sdk::task::RegentTaskResult;
+//! # fn example(result: regent_sdk::task::RegentTaskReport) -> Result<(), regent_sdk::proto::ProtoError> {
+//! use regent_sdk::task::RegentTaskReport;
 //!
 //! let bytes = result.to_proto_bytes()?;            // e.g. published on a message queue
-//! let back = RegentTaskResult::from_proto_bytes(&bytes)?;
+//! let back = RegentTaskReport::from_proto_bytes(&bytes)?;
 //! assert_eq!(back.idempotency_key(), result.idempotency_key());
 //! # Ok(())
 //! # }
@@ -116,8 +116,8 @@ macro_rules! proto_root {
 }
 
 proto_root!(
-    crate::task::RegentTaskResult,
-    RegentTaskResult,
+    crate::task::RegentTaskReport,
+    RegentTaskReport,
     "a task result"
 );
 proto_root!(crate::hosts::live::LiveUpdate, LiveUpdate, "a live update");
@@ -128,15 +128,15 @@ mod tests {
     use super::*;
     use crate::error::RegentError;
     use crate::state::compliance::ManagedHostStatus;
-    use crate::task::Job;
+    use crate::task::Mode;
     use chrono::Utc;
 
-    fn sample(outcome: Result<ManagedHostStatus, RegentError>) -> crate::task::RegentTaskResult {
+    fn sample(outcome: Result<ManagedHostStatus, RegentError>) -> crate::task::RegentTaskReport {
         let started_at = Utc::now();
-        crate::task::RegentTaskResult::from(
+        crate::task::RegentTaskReport::from(
             "key-1".to_string(),
             "web-01".to_string(),
-            Job::Reach,
+            Mode::Apply,
             started_at,
             started_at + chrono::Duration::milliseconds(1500),
             outcome,
@@ -146,12 +146,12 @@ mod tests {
     #[test]
     fn task_result_roundtrips_through_bytes() {
         for result in [
-            sample(Ok(ManagedHostStatus::already_compliant())),
-            sample(Ok(ManagedHostStatus::aborted(Vec::new()))),
+            sample(Ok(ManagedHostStatus::compliant())),
+            sample(Ok(ManagedHostStatus::cancelled(Vec::new()))),
             sample(Err(RegentError::HostBusy("held".to_string()))),
         ] {
             let bytes = result.to_proto_bytes().unwrap();
-            let back = crate::task::RegentTaskResult::from_proto_bytes(&bytes).unwrap();
+            let back = crate::task::RegentTaskReport::from_proto_bytes(&bytes).unwrap();
             assert_eq!(
                 serde_json::to_value(&result).unwrap(),
                 serde_json::to_value(&back).unwrap()
@@ -165,7 +165,7 @@ mod tests {
         let update = |seq, event| LiveUpdate {
             run_id: "key-1".into(),
             host_id: "web-01".into(),
-            job: Job::Reach,
+            mode: Mode::Apply,
             seq,
             at: Utc::now(),
             event,
@@ -201,7 +201,7 @@ mod tests {
                     return_code: Some(0),
                 },
             ),
-            (5, LiveEvent::Aborted),
+            (5, LiveEvent::Cancelled),
         ] {
             let one = update(seq, event);
             let back = LiveUpdate::from_proto_bytes(&one.to_proto_bytes().unwrap()).unwrap();
@@ -216,16 +216,16 @@ mod tests {
 
     #[test]
     fn unknown_fields_survive_reserialization() {
-        let mut bytes = sample(Ok(ManagedHostStatus::already_compliant()))
+        let mut bytes = sample(Ok(ManagedHostStatus::compliant()))
             .to_proto_bytes()
             .unwrap();
         // field 999 (length-delimited "newer"), as a newer regent-sdk could add
         bytes.extend_from_slice(&[0xba, 0x3e, 5, b'n', b'e', b'w', b'e', b'r']);
-        let message = RegentTaskResult::parse(&bytes).unwrap();
+        let message = RegentTaskReport::parse(&bytes).unwrap();
         let reserialized = message.serialize().unwrap();
         assert!(reserialized.windows(5).any(|w| w == b"newer"));
         // and the known part still converts
-        assert!(crate::task::RegentTaskResult::from_proto(&message).is_ok());
+        assert!(crate::task::RegentTaskReport::from_proto(&message).is_ok());
     }
 
     #[test]
@@ -233,21 +233,21 @@ mod tests {
         let mut message = sample(Err(RegentError::HostBusy("held".to_string()))).to_proto();
         // an error message with no known variant set, as sent by a newer regent-sdk
         message.set_outcome_err(super::RegentError::new());
-        let back = crate::task::RegentTaskResult::from_proto(&message).unwrap();
+        let back = crate::task::RegentTaskReport::from_proto(&message).unwrap();
         assert!(matches!(back.error(), Some(RegentError::AnyOtherError(_))));
     }
 
     #[test]
     fn unknown_remediation_falls_back() {
-        let mut action = super::Action::new();
+        let mut action = super::Change::new();
         action.set_remediation(super::Remediation::new());
-        let mut actions = super::ListOf_Action::new();
+        let mut actions = super::ListOf_Change::new();
         actions.items_mut().push(action);
-        let mut status = ManagedHostStatus::already_compliant().into_proto_value();
-        status.set_actions_taken(actions);
-        let mut message = sample(Ok(ManagedHostStatus::already_compliant())).to_proto();
+        let mut status = ManagedHostStatus::compliant().into_proto_value();
+        status.set_changes(actions);
+        let mut message = sample(Ok(ManagedHostStatus::compliant())).to_proto();
         message.set_outcome_ok(status);
-        let back = crate::task::RegentTaskResult::from_proto(&message).unwrap();
+        let back = crate::task::RegentTaskReport::from_proto(&message).unwrap();
         let json = serde_json::to_string(back.host_status().unwrap()).unwrap();
         assert!(
             json.contains("unknown remediation from a newer regent-sdk"),

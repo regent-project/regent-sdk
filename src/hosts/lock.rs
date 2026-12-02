@@ -4,7 +4,7 @@
 //! remote runner over SSH/SSHOQ, a local agent such as regops):
 //!
 //! - assessments take a **shared** lock: any number of them may run in parallel;
-//! - remediations ([`ManagedHost::reach_compliance`]) take an **exclusive** lock for their
+//! - remediations ([`ManagedHost::apply_desired_state`]) take an **exclusive** lock for their
 //!   whole run: no other remediation and no assessment meanwhile, since the host is
 //!   in a transitional state.
 //!
@@ -17,7 +17,7 @@
 //!
 //! Remote hosts need util-linux's `flock(1)`.
 //!
-//! [`ManagedHost::reach_compliance`]: crate::hosts::managed_host::ManagedHost::reach_compliance
+//! [`ManagedHost::apply_desired_state`]: crate::hosts::managed_host::ManagedHost::apply_desired_state
 
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -25,7 +25,7 @@ use std::time::Duration;
 use tracing::{debug, error, info, trace, warn};
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
+use crate::hosts::transports::shell_quote;
 
 /// Default location of the lock directory. `/dev/shm` is world-writable on every
 /// Linux host, so any user can create it.

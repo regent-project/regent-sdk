@@ -17,9 +17,9 @@ impl crate::proto::convert::IntoProtoValue for ManagedHostStatus {
         m.set_state(crate::proto::convert::IntoProtoValue::into_proto_value(
             &self.state,
         ));
-        if let ::std::option::Option::Some(x0) = &self.actions_taken {
-            m.set_actions_taken({
-                let mut w = crate::proto::ListOf_Action::new();
+        if let ::std::option::Option::Some(x0) = &self.changes {
+            m.set_changes({
+                let mut w = crate::proto::ListOf_Change::new();
                 for x1 in (x0).iter() {
                     w.items_mut()
                         .push(crate::proto::convert::IntoProtoValue::into_proto_value(x1));
@@ -38,7 +38,7 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for ManagedHostStatus {
             state: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(p.state_opt(), "ManagedHostStatus.state")?,
             )?,
-            actions_taken: match p.actions_taken_opt() {
+            changes: match p.changes_opt() {
                 ::std::option::Option::Some(x0) => ::std::option::Option::Some(
                     (x0).items()
                         .iter()
@@ -61,13 +61,13 @@ impl crate::proto::convert::ProtoSample for ManagedHostStatus {
         ::std::vec![
             Self {
                 state: crate::proto::convert::first_sample(),
-                actions_taken: ::std::option::Option::Some(::std::vec![
+                changes: ::std::option::Option::Some(::std::vec![
                     crate::proto::convert::first_sample()
                 ])
             },
             Self {
                 state: crate::proto::convert::first_sample(),
-                actions_taken: ::std::option::Option::None
+                changes: ::std::option::Option::None
             }
         ]
     }
@@ -86,13 +86,11 @@ impl crate::proto::convert::IntoProtoValue for HostStatus {
     fn into_proto_value(&self) -> Self::Out {
         let mut m = crate::proto::HostStatus::new();
         match self {
-            Self::AlreadyCompliant => m.set_already_compliant(crate::proto::Unit::new()),
-            Self::NotCompliant => m.set_not_compliant(crate::proto::Unit::new()),
-            Self::ReachComplianceFailed => m.set_reach_compliance_failed(crate::proto::Unit::new()),
-            Self::ReachComplianceSuccess => {
-                m.set_reach_compliance_success(crate::proto::Unit::new())
-            }
-            Self::Aborted => m.set_aborted(crate::proto::Unit::new()),
+            Self::Compliant => m.set_compliant(crate::proto::Unit::new()),
+            Self::NonCompliant => m.set_non_compliant(crate::proto::Unit::new()),
+            Self::Failed => m.set_failed(crate::proto::Unit::new()),
+            Self::Remediated => m.set_remediated(crate::proto::Unit::new()),
+            Self::Cancelled => m.set_cancelled(crate::proto::Unit::new()),
         }
         m
     }
@@ -102,20 +100,20 @@ impl HostStatus {
     fn protogen_decode(
         p: ::protobuf::View<'_, crate::proto::HostStatus>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
-        if p.has_already_compliant() {
-            return ::std::result::Result::Ok(Self::AlreadyCompliant);
+        if p.has_compliant() {
+            return ::std::result::Result::Ok(Self::Compliant);
         }
-        if p.has_not_compliant() {
-            return ::std::result::Result::Ok(Self::NotCompliant);
+        if p.has_non_compliant() {
+            return ::std::result::Result::Ok(Self::NonCompliant);
         }
-        if p.has_reach_compliance_failed() {
-            return ::std::result::Result::Ok(Self::ReachComplianceFailed);
+        if p.has_failed() {
+            return ::std::result::Result::Ok(Self::Failed);
         }
-        if p.has_reach_compliance_success() {
-            return ::std::result::Result::Ok(Self::ReachComplianceSuccess);
+        if p.has_remediated() {
+            return ::std::result::Result::Ok(Self::Remediated);
         }
-        if p.has_aborted() {
-            return ::std::result::Result::Ok(Self::Aborted);
+        if p.has_cancelled() {
+            return ::std::result::Result::Ok(Self::Cancelled);
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("HostStatus"))
     }
@@ -132,11 +130,11 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for HostStatus {
 impl crate::proto::convert::ProtoSample for HostStatus {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
-        out.push(Self::AlreadyCompliant);
-        out.push(Self::NotCompliant);
-        out.push(Self::ReachComplianceFailed);
-        out.push(Self::ReachComplianceSuccess);
-        out.push(Self::Aborted);
+        out.push(Self::Compliant);
+        out.push(Self::NonCompliant);
+        out.push(Self::Failed);
+        out.push(Self::Remediated);
+        out.push(Self::Cancelled);
         out
     }
 }
@@ -149,28 +147,28 @@ fn proto_roundtrip_host_status() {
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for Action {
-    type Out = crate::proto::Action;
+impl crate::proto::convert::IntoProtoValue for Change {
+    type Out = crate::proto::Change;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::Action::new();
+        let mut m = crate::proto::Change::new();
         m.set_remediation(crate::proto::convert::IntoProtoValue::into_proto_value(
             &self.remediation,
         ));
-        if let ::std::option::Option::Some(x0) = &self.action_result {
-            m.set_action_result(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+        if let ::std::option::Option::Some(x0) = &self.result {
+            m.set_result(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
         }
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for Action {
-    type In = ::protobuf::View<'a, crate::proto::Action>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for Change {
+    type In = ::protobuf::View<'a, crate::proto::Change>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
             remediation: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.remediation_opt(), "Action.remediation")?,
+                crate::proto::convert::required(p.remediation_opt(), "Change.remediation")?,
             )?,
-            action_result: match p.action_result_opt() {
+            result: match p.result_opt() {
                 ::std::option::Option::Some(x0) => ::std::option::Option::Some(
                     crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
                 ),
@@ -181,16 +179,16 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for Action {
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for Action {
+impl crate::proto::convert::ProtoSample for Change {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
                 remediation: crate::proto::convert::first_sample(),
-                action_result: ::std::option::Option::Some(crate::proto::convert::first_sample())
+                result: ::std::option::Option::Some(crate::proto::convert::first_sample())
             },
             Self {
                 remediation: crate::proto::convert::first_sample(),
-                action_result: ::std::option::Option::None
+                result: ::std::option::Option::None
             }
         ]
     }
@@ -198,8 +196,8 @@ impl crate::proto::convert::ProtoSample for Action {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_action() {
-    for sample in <Action as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_change() {
+    for sample in <Change as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

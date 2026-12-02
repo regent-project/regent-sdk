@@ -10,23 +10,23 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for DebugApiCall {
-    type Out = crate::proto::DebugApiCall;
+impl crate::proto::convert::IntoProtoValue for DebugOperation {
+    type Out = crate::proto::DebugOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::DebugApiCall::new();
+        let mut m = crate::proto::DebugOperation::new();
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for DebugApiCall {
-    type In = ::protobuf::View<'a, crate::proto::DebugApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for DebugOperation {
+    type In = ::protobuf::View<'a, crate::proto::DebugOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {})
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for DebugApiCall {
+impl crate::proto::convert::ProtoSample for DebugOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![Self {}, Self {}]
     }
@@ -34,8 +34,8 @@ impl crate::proto::convert::ProtoSample for DebugApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_debug_api_call() {
-    for sample in <DebugApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_debug_operation() {
+    for sample in <DebugOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

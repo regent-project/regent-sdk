@@ -10,61 +10,61 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for StorageApiCall {
-    type Out = crate::proto::StorageApiCall;
+impl crate::proto::convert::IntoProtoValue for StorageOperation {
+    type Out = crate::proto::StorageOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::StorageApiCall::new();
+        let mut m = crate::proto::StorageOperation::new();
         m.set_target(crate::proto::convert::IntoProtoValue::into_proto_value(
             &self.target,
         ));
         m.set_threshold(crate::proto::convert::IntoProtoValue::into_proto_value(
             &self.threshold,
         ));
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for StorageApiCall {
-    type In = ::protobuf::View<'a, crate::proto::StorageApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for StorageOperation {
+    type In = ::protobuf::View<'a, crate::proto::StorageOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
             target: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.target_opt(), "StorageApiCall.target")?,
+                crate::proto::convert::required(p.target_opt(), "StorageOperation.target")?,
             )?,
             threshold: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.threshold_opt(), "StorageApiCall.threshold")?,
+                crate::proto::convert::required(p.threshold_opt(), "StorageOperation.threshold")?,
             )?,
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "StorageApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "StorageOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "StorageApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "StorageOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for StorageApiCall {
+impl crate::proto::convert::ProtoSample for StorageOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
                 target: crate::proto::convert::first_sample(),
                 threshold: crate::proto::convert::first_sample(),
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
                 target: crate::proto::convert::first_sample(),
                 threshold: crate::proto::convert::first_sample(),
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -72,8 +72,8 @@ impl crate::proto::convert::ProtoSample for StorageApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_storage_api_call() {
-    for sample in <StorageApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_storage_operation() {
+    for sample in <StorageOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
@@ -199,10 +199,10 @@ fn proto_roundtrip_threshold() {
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for StorageModuleInternalApiCall {
-    type Out = crate::proto::StorageModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for StorageInternalOperation {
+    type Out = crate::proto::StorageInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::StorageModuleInternalApiCall::new();
+        let mut m = crate::proto::StorageInternalOperation::new();
         for x0 in (&self.cleanup).iter() {
             m.cleanup_mut().push(::std::clone::Clone::clone(x0));
         }
@@ -210,8 +210,8 @@ impl crate::proto::convert::IntoProtoValue for StorageModuleInternalApiCall {
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for StorageModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::StorageModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for StorageInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::StorageInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
             cleanup: p
@@ -226,7 +226,7 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for StorageModuleInternalApiC
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for StorageModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for StorageInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
@@ -241,9 +241,8 @@ impl crate::proto::convert::ProtoSample for StorageModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_storage_module_internal_api_call() {
-    for sample in
-        <StorageModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+fn proto_roundtrip_storage_internal_operation() {
+    for sample in <StorageInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

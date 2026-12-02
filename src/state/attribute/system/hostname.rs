@@ -1,6 +1,6 @@
 //! Hostname management attribute
 //!
-//! This module provides the `HostnameExpectedState` type for setting and managing
+//! This module provides the `HostnameDesiredState` type for setting and managing
 //! the system hostname.
 //!
 //! **Compatible OS:**
@@ -12,17 +12,17 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::system::hostname::HostnameExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::system::hostname::HostnameDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Set hostname using systemd method
-//! let hostname = HostnameExpectedState::via_systemd("myserver.example.com");
+//! let hostname = HostnameDesiredState::via_systemd("myserver.example.com");
 //!
 //! // Or let the method be picked from the host's properties
-//! let auto_hostname = HostnameExpectedState::named("myserver.example.com");
+//! let auto_hostname = HostnameDesiredState::named("myserver.example.com");
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::hostname(hostname, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::hostname(hostname, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -31,22 +31,22 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Hostname must be myserver.example.com
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Hostname
 //!       Name: myserver.example.com
 //!       Method: !Systemd
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -68,21 +68,21 @@ pub enum HostnameMethod {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct HostnameExpectedState {
+pub struct HostnameDesiredState {
     name: String,
     /// Method to use for setting the hostname (defaults to auto-detection)
     method: Option<HostnameMethod>,
 }
 
-impl Timeout for HostnameExpectedState {
+impl Timeout for HostnameDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(5)
     }
 }
 
-impl HostnameExpectedState {
-    pub fn new(hostname: &str, method: Option<HostnameMethod>) -> HostnameExpectedState {
-        HostnameExpectedState {
+impl HostnameDesiredState {
+    pub fn new(hostname: &str, method: Option<HostnameMethod>) -> HostnameDesiredState {
+        HostnameDesiredState {
             name: hostname.to_string(),
             method,
         }
@@ -90,45 +90,42 @@ impl HostnameExpectedState {
 
     /// Set the hostname with the default method of the host's OS
     /// (systemd on Linux, generic on macOS and FreeBSD, Windows on Windows)
-    pub fn named(hostname: &str) -> HostnameExpectedState {
+    pub fn named(hostname: &str) -> HostnameDesiredState {
         Self::new(hostname, None)
     }
 
     /// Set the hostname with `hostnamectl set-hostname` (systemd)
-    pub fn via_systemd(hostname: &str) -> HostnameExpectedState {
+    pub fn via_systemd(hostname: &str) -> HostnameDesiredState {
         Self::new(hostname, Some(HostnameMethod::Systemd))
     }
 
     /// Set the hostname with the `hostname` command and `/etc/hostname` (non-systemd systems)
-    pub fn via_generic(hostname: &str) -> HostnameExpectedState {
+    pub fn via_generic(hostname: &str) -> HostnameDesiredState {
         Self::new(hostname, Some(HostnameMethod::Generic))
     }
 
     /// Set the hostname with the Windows hostname command
     #[cfg(feature = "windows")]
-    pub fn via_windows(hostname: &str) -> HostnameExpectedState {
+    pub fn via_windows(hostname: &str) -> HostnameDesiredState {
         Self::new(hostname, Some(HostnameMethod::Windows))
     }
 }
 
-impl Check for HostnameExpectedState {
+impl Check for HostnameDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         if self.name.is_empty() {
-            return Err(RegentError::IncoherentExpectedState(
+            return Err(RegentError::IncoherentDesiredState(
                 "Hostname cannot be empty.".to_string(),
             ));
         } else if let Err(details) = is_valid_hostname(&self.name) {
-            return Err(RegentError::IncoherentExpectedState(details));
+            return Err(RegentError::IncoherentDesiredState(details));
         }
 
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) | OsKind::MacOs(_) | OsKind::FreeBsd(_) => Ok(()),
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => Ok(()),
@@ -140,15 +137,15 @@ impl Check for HostnameExpectedState {
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for HostnameExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for HostnameDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
@@ -159,8 +156,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for HostnameExpectedState {
             )));
         }
 
-        // Determine the effective OS kind - assume Linux if HostProperties is None
-        let os_kind = host_properties
+        // Determine the effective OS kind - assume Linux if HostFacts is None
+        let os_kind = host_facts
             .as_ref()
             .map(|props| props.os_kind())
             .unwrap_or(&OsKind::Linux(LinuxSpecifics {
@@ -170,7 +167,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for HostnameExpectedState {
 
         let current_hostname = match os_kind {
             #[cfg(feature = "windows")]
-            OsKind::Windows(_) => match host_handler.run_windows_command("hostname").await {
+            OsKind::Windows(_) => match transport.run_windows_command("hostname").await {
                 Ok(result) => {
                     if result.return_code != 0 {
                         return Err(RegentError::FailedDryRunEvaluation(
@@ -187,8 +184,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for HostnameExpectedState {
                 }
             },
             OsKind::Linux(_) | OsKind::MacOs(_) | OsKind::FreeBsd(_) => {
-                match host_handler
-                    .run_command("cat /etc/hostname", &Privilege::None)
+                match transport
+                    .run_command("cat /etc/hostname", &Become::None)
                     .await
                 {
                     Ok(result) => {
@@ -240,12 +237,12 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for HostnameExpectedState {
         };
 
         Ok(AttributeComplianceAssessment::NonCompliant(
-            RemediationsList::from(vec![Remediation::Hostname(HostnameApiCall::from(
-                HostnameModuleInternalApiCall::SetHostname {
+            RemediationsList::from(vec![Remediation::Hostname(HostnameOperation::from(
+                HostnameInternalOperation::SetHostname {
                     name: self.name.clone(),
                     method,
                 },
-                privilege.clone(),
+                r#become.clone(),
             ))])
             .unwrap(),
         ))
@@ -254,17 +251,17 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for HostnameExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum HostnameModuleInternalApiCall {
+pub enum HostnameInternalOperation {
     SetHostname {
         name: String,
         method: HostnameMethod,
     },
 }
 
-impl std::fmt::Display for HostnameModuleInternalApiCall {
+impl std::fmt::Display for HostnameInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HostnameModuleInternalApiCall::SetHostname { name, .. } => {
+            HostnameInternalOperation::SetHostname { name, .. } => {
                 write!(f, "set hostname to {}", name)
             }
         }
@@ -272,38 +269,35 @@ impl std::fmt::Display for HostnameModuleInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HostnameApiCall {
-    pub api_call: HostnameModuleInternalApiCall,
-    privilege: Privilege,
+pub struct HostnameOperation {
+    pub operation: HostnameInternalOperation,
+    r#become: Become,
 }
 
-impl HostnameApiCall {
+impl HostnameOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            HostnameModuleInternalApiCall::SetHostname { name, .. } => {
+        match &self.operation {
+            HostnameInternalOperation::SetHostname { name, .. } => {
                 format!("Set hostname to {}", name)
             }
         }
     }
 
-    fn from(api_call: HostnameModuleInternalApiCall, privilege: Privilege) -> HostnameApiCall {
-        HostnameApiCall {
-            api_call,
-            privilege,
+    fn from(operation: HostnameInternalOperation, r#become: Become) -> HostnameOperation {
+        HostnameOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for HostnameApiCall {
+impl Check for HostnameOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) | OsKind::MacOs(_) | OsKind::FreeBsd(_) => Ok(()),
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => Ok(()),
@@ -315,19 +309,19 @@ impl Check for HostnameApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for HostnameApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for HostnameOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        // Determine the effective OS kind - assume Linux if HostProperties is None
-        let os_kind = host_properties
+        // Determine the effective OS kind - assume Linux if HostFacts is None
+        let os_kind = host_facts
             .as_ref()
             .map(|props| props.os_kind())
             .unwrap_or(&OsKind::Linux(LinuxSpecifics {
@@ -338,8 +332,8 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for HostnameApiCall {
         match os_kind {
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => {
-                let (name, method) = match &self.api_call {
-                    HostnameModuleInternalApiCall::SetHostname { name, method } => (name, method),
+                let (name, method) = match &self.operation {
+                    HostnameInternalOperation::SetHostname { name, method } => (name, method),
                 };
 
                 let cmd = match method {
@@ -350,28 +344,28 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for HostnameApiCall {
                     }
                 };
 
-                let cmd_result = host_handler.run_windows_command(&cmd).await;
+                let cmd_result = transport.run_windows_command(&cmd).await;
 
                 match cmd_result {
                     Ok(result) => {
                         if result.return_code == 0 {
-                            Ok(InternalApiCallOutcome::Success(None))
+                            Ok(InternalOperationOutcome::Success(None))
                         } else {
-                            Ok(InternalApiCallOutcome::Failure(format!(
+                            Ok(InternalOperationOutcome::Failure(format!(
                                 "RC: {}, STDOUT: {}, STDERR: {}",
                                 result.return_code, result.stdout, result.stderr
                             )))
                         }
                     }
-                    Err(e) => Ok(InternalApiCallOutcome::Failure(format!(
+                    Err(e) => Ok(InternalOperationOutcome::Failure(format!(
                         "Command execution failed: {:?}",
                         e
                     ))),
                 }
             }
             OsKind::Linux(_) | OsKind::MacOs(_) | OsKind::FreeBsd(_) => {
-                let (name, method) = match &self.api_call {
-                    HostnameModuleInternalApiCall::SetHostname { name, method } => (name, method),
+                let (name, method) = match &self.operation {
+                    HostnameInternalOperation::SetHostname { name, method } => (name, method),
                 };
 
                 // Build Unix hostname command
@@ -388,20 +382,20 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for HostnameApiCall {
                 };
 
                 // Execute Unix command
-                let cmd_result = host_handler.run_command(&cmd, &self.privilege).await;
+                let cmd_result = transport.run_command(&cmd, &self.r#become).await;
 
                 match cmd_result {
                     Ok(result) => {
                         if result.return_code == 0 {
-                            Ok(InternalApiCallOutcome::Success(None))
+                            Ok(InternalOperationOutcome::Success(None))
                         } else {
-                            Ok(InternalApiCallOutcome::Failure(format!(
+                            Ok(InternalOperationOutcome::Failure(format!(
                                 "RC: {}, STDOUT: {}, STDERR: {}",
                                 result.return_code, result.stdout, result.stderr
                             )))
                         }
                     }
-                    Err(e) => Ok(InternalApiCallOutcome::Failure(format!(
+                    Err(e) => Ok(InternalOperationOutcome::Failure(format!(
                         "Command execution failed: {:?}",
                         e
                     ))),
@@ -471,27 +465,27 @@ mod tests {
   Method: !Generic
         ";
 
-        let _attributes: Vec<HostnameExpectedState> = yaml_serde::from_str(raw_attributes).unwrap();
+        let _attributes: Vec<HostnameDesiredState> = yaml_serde::from_str(raw_attributes).unwrap();
     }
 
     #[test]
     fn method_constructors_match_explicit_form() {
         assert_eq!(
-            HostnameExpectedState::named("myserver"),
-            HostnameExpectedState::new("myserver", None)
+            HostnameDesiredState::named("myserver"),
+            HostnameDesiredState::new("myserver", None)
         );
         assert_eq!(
-            HostnameExpectedState::via_systemd("myserver"),
-            HostnameExpectedState::new("myserver", Some(HostnameMethod::Systemd))
+            HostnameDesiredState::via_systemd("myserver"),
+            HostnameDesiredState::new("myserver", Some(HostnameMethod::Systemd))
         );
         assert_eq!(
-            HostnameExpectedState::via_generic("myserver"),
-            HostnameExpectedState::new("myserver", Some(HostnameMethod::Generic))
+            HostnameDesiredState::via_generic("myserver"),
+            HostnameDesiredState::new("myserver", Some(HostnameMethod::Generic))
         );
         #[cfg(feature = "windows")]
         assert_eq!(
-            HostnameExpectedState::via_windows("myserver"),
-            HostnameExpectedState::new("myserver", Some(HostnameMethod::Windows))
+            HostnameDesiredState::via_windows("myserver"),
+            HostnameDesiredState::new("myserver", Some(HostnameMethod::Windows))
         );
     }
 

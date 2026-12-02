@@ -1,4 +1,4 @@
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
 use tracing::{error, info, warn};
@@ -14,7 +14,7 @@ async fn main() {
     let host_description = r#"---
 Id: srv-inference
 Endpoint: <host-address>
-HostConnectionMethod: !Ssh2
+Connection: !Ssh2
   AuthMethod: !Key
     Username: inference
     Key:
@@ -33,10 +33,10 @@ HostConnectionMethod: !Ssh2
     // Metrics: Node Exporter, with a textfile directory where the inference jobs drop *.prom files
     // Logs: Fluent Bit forwards the journal to Loki
     // Traces: the OpenTelemetry Collector receives the OTLP spans of the inference server
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: Node Exporter exposes the host metrics
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !NodeExporter
       State: Present
       Version: '1.12.1'
@@ -44,13 +44,13 @@ Attributes:
       DisabledCollectors: [wifi]
       TextfileDirectory: /var/lib/node_exporter/textfile
   - Name: Node Exporter runs
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Service
       Name: node_exporter
       State: Started
       Enabled: true
   - Name: Prometheus can scrape the Node Exporter
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Iptables
       State: Present
       Action:
@@ -65,7 +65,7 @@ Attributes:
               DestPort: 9100
         Target: Accept
   - Name: Fluent Bit ships the journal to Loki
-    Privilege: !WithSudo
+    Become: !Sudo
     Timeout: 15m
     Detail: !FluentBit
       State: Present
@@ -86,15 +86,15 @@ Attributes:
                 match: 'journal.*'
                 host: loki.example.com
                 port: 3100
-                labels: job=fluentbit, host=srv-inference
+                labels: mode=fluentbit, host=srv-inference
   - Name: Fluent Bit runs
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Service
       Name: fluent-bit
       State: Started
       Enabled: true
   - Name: The OpenTelemetry Collector forwards the inference traces
-    Privilege: !WithSudo
+    Become: !Sudo
     Timeout: 15m
     Detail: !OtelCollector
       State: Present
@@ -120,18 +120,18 @@ Attributes:
               processors: [batch]
               exporters: [otlphttp]
   - Name: The OpenTelemetry Collector runs
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Service
       Name: otelcol-contrib
       State: Started
       Enabled: true
 "#;
 
-    let expected_state = ExpectedState::from_raw_yaml(expected_state_description).unwrap();
+    let desired_state = DesiredState::from_raw_yaml(desired_state_description).unwrap();
 
-    match managed_host.assess_compliance(&expected_state, true).await {
+    match managed_host.assess_compliance(&desired_state, true).await {
         Ok(compliance_status) => {
-            if compliance_status.is_already_compliant() {
+            if compliance_status.is_compliant() {
                 info!("Congratulations, host is already compliant !");
             } else {
                 warn!(
@@ -139,16 +139,16 @@ Attributes:
                     compliance_status.all_remediations()
                 );
 
-                // If not, try once to reach compliance
-                match managed_host.reach_compliance(&expected_state).await {
+                // If not, try once to apply the desired state
+                match managed_host.apply_desired_state(&desired_state).await {
                     Ok(outcome) => {
-                        info!(
-                            "Try reach compliance outcome : {:#?}",
-                            outcome.actions_taken()
-                        );
+                        info!("Apply outcome : {:#?}", outcome.changes());
                     }
                     Err(error_detail) => {
-                        error!("Unable to try to reach compliance : {:#?}", error_detail);
+                        error!(
+                            "Unable to try to apply the desired state : {:#?}",
+                            error_detail
+                        );
                     }
                 }
             }

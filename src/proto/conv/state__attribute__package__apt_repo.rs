@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for AptRepoApiCall {
-    type Out = crate::proto::AptRepoApiCall;
+impl crate::proto::convert::IntoProtoValue for AptRepoOperation {
+    type Out = crate::proto::AptRepoOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::AptRepoApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::AptRepoOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for AptRepoApiCall {
-    type In = ::protobuf::View<'a, crate::proto::AptRepoApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for AptRepoOperation {
+    type In = ::protobuf::View<'a, crate::proto::AptRepoOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "AptRepoApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "AptRepoOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "AptRepoApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "AptRepoOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for AptRepoApiCall {
+impl crate::proto::convert::ProtoSample for AptRepoOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,25 +56,25 @@ impl crate::proto::convert::ProtoSample for AptRepoApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_apt_repo_api_call() {
-    for sample in <AptRepoApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_apt_repo_operation() {
+    for sample in <AptRepoOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for AptRepoModuleInternalApiCall {
-    type Out = crate::proto::AptRepoModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for AptRepoInternalOperation {
+    type Out = crate::proto::AptRepoInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::AptRepoModuleInternalApiCall::new();
+        let mut m = crate::proto::AptRepoInternalOperation::new();
         match self {
             Self::WriteFile { path, content } => {
-                let mut c = crate::proto::AptRepoModuleInternalApiCall_WriteFile::new();
+                let mut c = crate::proto::AptRepoInternalOperation_WriteFile::new();
                 c.set_path(::std::clone::Clone::clone(path));
                 c.set_content(::std::clone::Clone::clone(content));
                 m.set_write_file(c);
             }
             Self::RemoveFile { path } => {
-                let mut c = crate::proto::AptRepoModuleInternalApiCall_RemoveFile::new();
+                let mut c = crate::proto::AptRepoInternalOperation_RemoveFile::new();
                 c.set_path(::std::clone::Clone::clone(path));
                 m.set_remove_file(c);
             }
@@ -84,9 +84,9 @@ impl crate::proto::convert::IntoProtoValue for AptRepoModuleInternalApiCall {
     }
 }
 
-impl AptRepoModuleInternalApiCall {
+impl AptRepoInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::AptRepoModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::AptRepoInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.write_file_opt() {
             return ::std::result::Result::Ok(Self::WriteFile {
@@ -103,20 +103,20 @@ impl AptRepoModuleInternalApiCall {
             return ::std::result::Result::Ok(Self::UpdateCache);
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "AptRepoModuleInternalApiCall",
+            "AptRepoInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for AptRepoModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::AptRepoModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for AptRepoInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::AptRepoInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for AptRepoModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for AptRepoInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::WriteFile {
@@ -133,9 +133,8 @@ impl crate::proto::convert::ProtoSample for AptRepoModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_apt_repo_module_internal_api_call() {
-    for sample in
-        <AptRepoModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+fn proto_roundtrip_apt_repo_internal_operation() {
+    for sample in <AptRepoInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

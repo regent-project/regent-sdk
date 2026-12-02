@@ -2,24 +2,24 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::{Router, extract::State, routing::get};
-use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::{Connection, TargetUser};
 use serde::Serialize;
 
-use regent_sdk::attribute::system::service::ServiceExpectedState;
-use regent_sdk::{Attribute, ExpectedState};
-use regent_sdk::{ManagedHost, Privilege};
+use regent_sdk::attribute::system::service::ServiceDesiredState;
+use regent_sdk::{Attribute, DesiredState};
+use regent_sdk::{Become, ManagedHost};
 
 #[tokio::main]
 async fn main() {
     // Build up the expected configuration of this host.
     // You can fetch this from a remote location (http endpoint, git, ftp...).
-    let httpd_service_active_and_enabled = ServiceExpectedState::started_and_enabled("httpd");
+    let httpd_service_active_and_enabled = ServiceDesiredState::started_and_enabled("httpd");
 
-    let localhost_expected_state = ExpectedState::new()
+    let localhost_desired_state = DesiredState::new()
         .with_attribute(Attribute::service(
             httpd_service_active_and_enabled,
-            Privilege::None,
+            Become::None,
             Some("http_service_up_and_running".to_string()),
         ))
         .build();
@@ -27,7 +27,7 @@ async fn main() {
     let localhost_manager = ManagedHostBuilder::new(
         "local_server",
         "localhost",
-        Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+        Some(Connection::Localhost(TargetUser::current_user())),
     )
     .build(None)
     .await
@@ -35,7 +35,7 @@ async fn main() {
 
     let app_state = AppState {
         managed_host: localhost_manager,
-        expected_state: localhost_expected_state,
+        desired_state: localhost_desired_state,
     };
 
     let api_app = Router::new()
@@ -74,13 +74,13 @@ struct HealthCheckResponse {
 #[derive(Serialize)]
 enum HostStatus {
     Compliant,
-    NotCompliant,
+    NonCompliant,
 }
 
 #[derive(Clone)]
 struct AppState {
     managed_host: ManagedHost,
-    expected_state: ExpectedState,
+    desired_state: DesiredState,
 }
 
 impl AppState {
@@ -89,7 +89,7 @@ impl AppState {
     ) -> Result<(StatusCode, HealthCheckResponse), String> {
         match self
             .managed_host
-            .assess_compliance(&self.expected_state, true)
+            .assess_compliance(&self.desired_state, true)
             .await
         {
             Ok(compliance_status) => {
@@ -97,7 +97,7 @@ impl AppState {
                     .format("%Y-%m-%dT%H:%M:%S+00:00")
                     .to_string();
 
-                if compliance_status.is_already_compliant() {
+                if compliance_status.is_compliant() {
                     Ok((
                         StatusCode::OK,
                         HealthCheckResponse {
@@ -117,7 +117,7 @@ impl AppState {
                         StatusCode::UNPROCESSABLE_ENTITY,
                         HealthCheckResponse {
                             date,
-                            status: HostStatus::NotCompliant,
+                            status: HostStatus::NonCompliant,
                             remediations: remediations_display,
                         },
                     ))

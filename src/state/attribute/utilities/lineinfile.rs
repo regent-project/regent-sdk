@@ -1,6 +1,6 @@
 //! Line in file management attribute
 //!
-//! This module provides the `LineInFileExpectedState` type for ensuring specific lines
+//! This module provides the `LineInFileDesiredState` type for ensuring specific lines
 //! are present or absent in files. Useful for configuration files, environment files, etc.
 //!
 //! **Compatible OS:** All (cross-platform)
@@ -10,26 +10,26 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::utilities::lineinfile::LineInFileExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::utilities::lineinfile::LineInFileDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Ensure a line exists in /etc/environment, creating the file if needed
-//! let env_line = LineInFileExpectedState::present_at_bottom(
+//! let env_line = LineInFileDesiredState::present_at_bottom(
 //!     "/etc/environment",
-//!     LineInFileExpectedState::raw_line_from_str("KEY=value"),
+//!     LineInFileDesiredState::raw_line_from_str("KEY=value"),
 //!     Some(true),
 //! );
 //!
 //! // Ensure no line matching a regex remains in /etc/hosts
-//! let old_host = LineInFileExpectedState::absent(
+//! let old_host = LineInFileDesiredState::absent(
 //!     "/etc/hosts",
-//!     LineInFileExpectedState::regexp_line(r"^192\.168\.1\.10\s"),
+//!     LineInFileDesiredState::regexp_line(r"^192\.168\.1\.10\s"),
 //!     false,
 //! );
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::lineinfile(env_line, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::lineinfile(old_host, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::lineinfile(env_line, Become::Sudo, None))
+//!     .with_attribute(Attribute::lineinfile(old_host, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -38,7 +38,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: KEY=value must be present in /etc/environment
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !LineInFile
 //!       FilePath: /etc/environment
 //!       State: !Present
@@ -50,24 +50,24 @@ use std::fmt::Display;
 use std::time::Duration;
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::transports::shell_quote;
 use crate::secrets::{SecretProvidersPool, SecretReference};
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
-use crate::state::expected_state::Parameter;
+use crate::state::desired_state::Parameter;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum LineExpectedState {
+pub enum LineState {
     #[serde(rename_all = "PascalCase")]
     Present {
         #[serde(default = "default_line_position")]
@@ -136,15 +136,15 @@ fn default_line_position() -> LinePosition {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct LineInFileExpectedState {
+pub struct LineInFileDesiredState {
     /// Absolute path to the managed file.
     file_path: String,
     /// Line to ensure is present or absent. Default state: Present.
-    state: LineExpectedState,
+    state: LineState,
     line: Line,
 }
 
-impl LineInFileExpectedState {
+impl LineInFileDesiredState {
     // --- Absent State ---
 
     /// Creates a block for a line that should **not** exist in the file.
@@ -152,10 +152,10 @@ impl LineInFileExpectedState {
         file_path: &str,
         line: Line,
         file_must_exist_anyway: bool,
-    ) -> LineInFileExpectedState {
-        LineInFileExpectedState {
+    ) -> LineInFileDesiredState {
+        LineInFileDesiredState {
             file_path: file_path.to_string(),
-            state: LineExpectedState::Absent {
+            state: LineState::Absent {
                 file_must_exist_anyway,
             },
             line,
@@ -169,10 +169,10 @@ impl LineInFileExpectedState {
         file_path: &str,
         line: Line,
         create: Option<bool>,
-    ) -> LineInFileExpectedState {
-        LineInFileExpectedState {
+    ) -> LineInFileDesiredState {
+        LineInFileDesiredState {
             file_path: file_path.to_string(),
-            state: LineExpectedState::Present {
+            state: LineState::Present {
                 position: LinePosition::InsertBefore("BOF".to_string()),
                 firstmatch: None,
                 create,
@@ -186,10 +186,10 @@ impl LineInFileExpectedState {
         file_path: &str,
         line: Line,
         create: Option<bool>,
-    ) -> LineInFileExpectedState {
-        LineInFileExpectedState {
+    ) -> LineInFileDesiredState {
+        LineInFileDesiredState {
             file_path: file_path.to_string(),
-            state: LineExpectedState::Present {
+            state: LineState::Present {
                 position: LinePosition::InsertAfter("EOF".to_string()),
                 firstmatch: None,
                 create,
@@ -205,10 +205,10 @@ impl LineInFileExpectedState {
         insert_after: &str,
         firstmatch: Option<bool>,
         create: Option<bool>,
-    ) -> LineInFileExpectedState {
-        LineInFileExpectedState {
+    ) -> LineInFileDesiredState {
+        LineInFileDesiredState {
             file_path: file_path.to_string(),
-            state: LineExpectedState::Present {
+            state: LineState::Present {
                 position: LinePosition::InsertAfter(insert_after.to_string()),
                 firstmatch,
                 create,
@@ -224,10 +224,10 @@ impl LineInFileExpectedState {
         insert_before: &str,
         firstmatch: Option<bool>,
         create: Option<bool>,
-    ) -> LineInFileExpectedState {
-        LineInFileExpectedState {
+    ) -> LineInFileDesiredState {
+        LineInFileDesiredState {
             file_path: file_path.to_string(),
-            state: LineExpectedState::Present {
+            state: LineState::Present {
                 position: LinePosition::InsertBefore(insert_before.to_string()),
                 firstmatch,
                 create,
@@ -241,10 +241,10 @@ impl LineInFileExpectedState {
         file_path: &str,
         line: Line,
         create: Option<bool>,
-    ) -> LineInFileExpectedState {
-        LineInFileExpectedState {
+    ) -> LineInFileDesiredState {
+        LineInFileDesiredState {
             file_path: file_path.to_string(),
-            state: LineExpectedState::Present {
+            state: LineState::Present {
                 position: LinePosition::InsertAfter("EOF".to_string()),
                 firstmatch: None,
                 create,
@@ -289,51 +289,48 @@ impl LineInFileExpectedState {
     }
 }
 
-impl Check for LineInFileExpectedState {
+impl Check for LineInFileDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         if self.file_path.is_empty() {
-            return Err(RegentError::IncoherentExpectedState(
+            return Err(RegentError::IncoherentDesiredState(
                 "FilePath cannot be empty.".to_string(),
             ));
         }
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        _host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
+    fn check_host_compatibility(&self, _host_facts: &HostFacts) -> Result<(), RegentError> {
         // Unix-like hosts through sed/grep; Windows hosts through PowerShell
         // (windows feature)
         Ok(())
     }
 }
 
-impl Timeout for LineInFileExpectedState {
+impl Timeout for LineInFileDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(1)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for LineInFileExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for LineInFileDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
-        let (file_exists, access) = if is_windows(host_properties) {
-            match windows_read_lines(host_handler, &self.file_path).await? {
+        let (file_exists, access) = if is_windows(host_facts) {
+            match windows_read_lines(transport, &self.file_path).await? {
                 Some((lines, _)) => (true, Access::Lines(lines)),
                 None => (false, Access::Lines(Vec::new())),
             }
         } else {
-            if !host_handler
-                .is_this_command_available("sed", privilege)
+            if !transport
+                .is_this_command_available("sed", r#become)
                 .await
                 .unwrap()
             {
@@ -341,8 +338,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for LineInFileExpectedState
                     "sed is not available on this host".to_string(),
                 ));
             }
-            let exists = host_handler
-                .run_command(&format!("test -f {}", self.file_path), &Privilege::None)
+            let exists = transport
+                .run_command(&format!("test -f {}", self.file_path), &Become::None)
                 .await
                 .unwrap()
                 .return_code
@@ -352,7 +349,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for LineInFileExpectedState
         let access = &access;
 
         match &self.state {
-            LineExpectedState::Absent {
+            LineState::Absent {
                 file_must_exist_anyway,
             } => match (file_exists, file_must_exist_anyway) {
                 (false, true) => Err(RegentError::FailedDryRunEvaluation(format!(
@@ -363,8 +360,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for LineInFileExpectedState
                 (true, _) => {
                     assess_absence(
                         self,
-                        host_handler,
-                        privilege,
+                        transport,
+                        r#become,
                         &self.line,
                         optional_secret_provider,
                         access,
@@ -372,7 +369,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for LineInFileExpectedState
                     .await
                 }
             },
-            LineExpectedState::Present {
+            LineState::Present {
                 position: _,
                 firstmatch,
                 create,
@@ -384,8 +381,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for LineInFileExpectedState
                     (true, _) => {
                         assess_presence(
                             self,
-                            host_handler,
-                            privilege,
+                            transport,
+                            r#become,
                             &self.line,
                             firstmatch,
                             optional_secret_provider,
@@ -401,13 +398,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for LineInFileExpectedState
                                 .await?;
                             Ok(AttributeComplianceAssessment::NonCompliant(
                                 RemediationsList::from(vec![Remediation::LineInFile(
-                                    LineInFileApiCall {
+                                    LineInFileOperation {
                                         file_path: self.file_path.clone(),
                                         line: self.line.clone(),
-                                        api_call: LineInFileModuleInternalApiCall::CreateFile {
+                                        operation: LineInFileInternalOperation::CreateFile {
                                             line_content,
                                         },
-                                        privilege: privilege.clone(),
+                                        r#become: r#become.clone(),
                                     },
                                 )])
                                 .unwrap(),
@@ -428,10 +425,10 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for LineInFileExpectedState
     }
 }
 
-async fn assess_absence<Handler: HostHandler>(
-    block: &LineInFileExpectedState,
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn assess_absence<Handler: Transport>(
+    block: &LineInFileDesiredState,
+    transport: &mut Handler,
+    r#become: &Become,
     line: &Line,
     optional_secret_provider: &Option<SecretProvidersPool>,
     access: &Access,
@@ -443,35 +440,35 @@ async fn assess_absence<Handler: HostHandler>(
                 .inner_raw(optional_secret_provider)
                 .await?;
             let matches =
-                grep_exact_line(host_handler, &content_to_search, &block.file_path, access).await;
+                grep_exact_line(transport, &content_to_search, &block.file_path, access).await;
             if matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
             Ok(AttributeComplianceAssessment::NonCompliant(
-                RemediationsList::from(vec![Remediation::LineInFile(LineInFileApiCall {
+                RemediationsList::from(vec![Remediation::LineInFile(LineInFileOperation {
                     file_path: block.file_path.clone(),
                     line: line.clone(),
-                    api_call: LineInFileModuleInternalApiCall::DeleteLines {
+                    operation: LineInFileInternalOperation::DeleteLines {
                         line_numbers: matches,
                     },
-                    privilege: privilege.clone(),
+                    r#become: r#become.clone(),
                 })])
                 .unwrap(),
             ))
         }
         Line::Regexp(regexp) => {
-            let matches = grep_lines(host_handler, regexp, &block.file_path, false, access).await;
+            let matches = grep_lines(transport, regexp, &block.file_path, false, access).await;
             if matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
             Ok(AttributeComplianceAssessment::NonCompliant(
-                RemediationsList::from(vec![Remediation::LineInFile(LineInFileApiCall {
+                RemediationsList::from(vec![Remediation::LineInFile(LineInFileOperation {
                     file_path: block.file_path.clone(),
                     line: line.clone(),
-                    api_call: LineInFileModuleInternalApiCall::DeleteByRegexp {
+                    operation: LineInFileInternalOperation::DeleteByRegexp {
                         regexp: regexp.clone(),
                     },
-                    privilege: privilege.clone(),
+                    r#become: r#become.clone(),
                 })])
                 .unwrap(),
             ))
@@ -480,36 +477,36 @@ async fn assess_absence<Handler: HostHandler>(
             regexp,
             content_to_insert: _,
         } => {
-            let matches = grep_lines(host_handler, regexp, &block.file_path, false, access).await;
+            let matches = grep_lines(transport, regexp, &block.file_path, false, access).await;
             if matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
             Ok(AttributeComplianceAssessment::NonCompliant(
-                RemediationsList::from(vec![Remediation::LineInFile(LineInFileApiCall {
+                RemediationsList::from(vec![Remediation::LineInFile(LineInFileOperation {
                     file_path: block.file_path.clone(),
                     line: line.clone(),
-                    api_call: LineInFileModuleInternalApiCall::DeleteByRegexp {
+                    operation: LineInFileInternalOperation::DeleteByRegexp {
                         regexp: regexp.clone(),
                     },
-                    privilege: privilege.clone(),
+                    r#become: r#become.clone(),
                 })])
                 .unwrap(),
             ))
         }
         Line::SearchString(search_string) => {
             let matches =
-                grep_lines(host_handler, search_string, &block.file_path, false, access).await;
+                grep_lines(transport, search_string, &block.file_path, false, access).await;
             if matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
             Ok(AttributeComplianceAssessment::NonCompliant(
-                RemediationsList::from(vec![Remediation::LineInFile(LineInFileApiCall {
+                RemediationsList::from(vec![Remediation::LineInFile(LineInFileOperation {
                     file_path: block.file_path.clone(),
                     line: line.clone(),
-                    api_call: LineInFileModuleInternalApiCall::DeleteLines {
+                    operation: LineInFileInternalOperation::DeleteLines {
                         line_numbers: matches,
                     },
-                    privilege: privilege.clone(),
+                    r#become: r#become.clone(),
                 })])
                 .unwrap(),
             ))
@@ -517,10 +514,10 @@ async fn assess_absence<Handler: HostHandler>(
     }
 }
 
-async fn assess_presence<Handler: HostHandler>(
-    block: &LineInFileExpectedState,
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn assess_presence<Handler: Transport>(
+    block: &LineInFileDesiredState,
+    transport: &mut Handler,
+    r#become: &Become,
     line: &Line,
     firstmatch: bool,
     optional_secret_provider: &Option<SecretProvidersPool>,
@@ -533,13 +530,13 @@ async fn assess_presence<Handler: HostHandler>(
                 .inner_raw(optional_secret_provider)
                 .await?;
             let matches =
-                grep_exact_line(host_handler, &content_to_search, &block.file_path, access).await;
+                grep_exact_line(transport, &content_to_search, &block.file_path, access).await;
             if !matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
         }
         Line::Regexp(regexp) => {
-            let matches = grep_lines(host_handler, regexp, &block.file_path, false, access).await;
+            let matches = grep_lines(transport, regexp, &block.file_path, false, access).await;
             if !matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
@@ -548,7 +545,7 @@ async fn assess_presence<Handler: HostHandler>(
             regexp,
             content_to_insert,
         } => {
-            let matches = grep_lines(host_handler, regexp, &block.file_path, false, access).await;
+            let matches = grep_lines(transport, regexp, &block.file_path, false, access).await;
             if !matches.is_empty() {
                 let target = if firstmatch {
                     *matches.first().unwrap()
@@ -556,23 +553,22 @@ async fn assess_presence<Handler: HostHandler>(
                     *matches.last().unwrap()
                 };
                 return Ok(AttributeComplianceAssessment::NonCompliant(
-                    RemediationsList::from(vec![Remediation::LineInFile(LineInFileApiCall {
+                    RemediationsList::from(vec![Remediation::LineInFile(LineInFileOperation {
                         file_path: block.file_path.clone(),
                         line: line.clone(),
-                        api_call: LineInFileModuleInternalApiCall::ReplaceWithBackrefs {
+                        operation: LineInFileInternalOperation::ReplaceWithBackrefs {
                             line_content: content_to_insert.clone(),
                             line_number: target,
                             regexp: regexp.clone(),
                         },
-                        privilege: privilege.clone(),
+                        r#become: r#become.clone(),
                     })])
                     .unwrap(),
                 ));
             }
         }
         Line::SearchString(search_string) => {
-            let matches =
-                grep_exact_line(host_handler, search_string, &block.file_path, access).await;
+            let matches = grep_exact_line(transport, search_string, &block.file_path, access).await;
             if !matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
@@ -582,7 +578,7 @@ async fn assess_presence<Handler: HostHandler>(
     // Determine insert position
     let line_content = get_line_content(line, optional_secret_provider).await?;
     let insert_call = match &block.state {
-        LineExpectedState::Present {
+        LineState::Present {
             position,
             firstmatch,
             ..
@@ -590,18 +586,17 @@ async fn assess_presence<Handler: HostHandler>(
             let firstmatch = firstmatch.unwrap_or(false);
             match position {
                 LinePosition::InsertAfter(pattern) => match pattern.as_str() {
-                    "BOF" => LineInFileModuleInternalApiCall::InsertTop {
+                    "BOF" => LineInFileInternalOperation::InsertTop {
                         line_content: line_content.clone(),
                     },
-                    "EOF" | "" => LineInFileModuleInternalApiCall::InsertBottom {
+                    "EOF" | "" => LineInFileInternalOperation::InsertBottom {
                         line_content: line_content.clone(),
                     },
                     _ => {
                         let matches =
-                            grep_lines(host_handler, pattern, &block.file_path, false, access)
-                                .await;
+                            grep_lines(transport, pattern, &block.file_path, false, access).await;
                         if matches.is_empty() {
-                            LineInFileModuleInternalApiCall::InsertBottom {
+                            LineInFileInternalOperation::InsertBottom {
                                 line_content: line_content.clone(),
                             }
                         } else {
@@ -610,7 +605,7 @@ async fn assess_presence<Handler: HostHandler>(
                             } else {
                                 *matches.last().unwrap()
                             };
-                            LineInFileModuleInternalApiCall::InsertAfterLine {
+                            LineInFileInternalOperation::InsertAfterLine {
                                 line_content: line_content.clone(),
                                 line_number: n,
                             }
@@ -618,15 +613,14 @@ async fn assess_presence<Handler: HostHandler>(
                     }
                 },
                 LinePosition::InsertBefore(pattern) => match pattern.as_str() {
-                    "BOF" => LineInFileModuleInternalApiCall::InsertTop {
+                    "BOF" => LineInFileInternalOperation::InsertTop {
                         line_content: line_content.clone(),
                     },
                     _ => {
                         let matches =
-                            grep_lines(host_handler, pattern, &block.file_path, false, access)
-                                .await;
+                            grep_lines(transport, pattern, &block.file_path, false, access).await;
                         if matches.is_empty() {
-                            LineInFileModuleInternalApiCall::InsertBottom {
+                            LineInFileInternalOperation::InsertBottom {
                                 line_content: line_content.clone(),
                             }
                         } else {
@@ -635,7 +629,7 @@ async fn assess_presence<Handler: HostHandler>(
                             } else {
                                 *matches.last().unwrap()
                             };
-                            LineInFileModuleInternalApiCall::InsertBeforeLine {
+                            LineInFileInternalOperation::InsertBeforeLine {
                                 line_content: line_content.clone(),
                                 line_number: n,
                             }
@@ -644,17 +638,17 @@ async fn assess_presence<Handler: HostHandler>(
                 },
             }
         }
-        _ => LineInFileModuleInternalApiCall::InsertBottom {
+        _ => LineInFileInternalOperation::InsertBottom {
             line_content: line_content.clone(),
         },
     };
 
     Ok(AttributeComplianceAssessment::NonCompliant(
-        RemediationsList::from(vec![Remediation::LineInFile(LineInFileApiCall {
+        RemediationsList::from(vec![Remediation::LineInFile(LineInFileOperation {
             file_path: block.file_path.clone(),
             line: line.clone(),
-            api_call: insert_call,
-            privilege: privilege.clone(),
+            operation: insert_call,
+            r#become: r#become.clone(),
         })])
         .unwrap(),
     ))
@@ -716,8 +710,8 @@ fn matching_lines(lines: &[String], pattern: &str, fixed: bool) -> Vec<u64> {
         .collect()
 }
 
-async fn grep_lines<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn grep_lines<Handler: Transport>(
+    transport: &mut Handler,
     pattern: &str,
     file_path: &str,
     fixed: bool,
@@ -727,10 +721,10 @@ async fn grep_lines<Handler: HostHandler>(
         return matching_lines(lines, pattern, fixed);
     }
     let flag = if fixed { "-nF" } else { "-n" };
-    let result = host_handler
+    let result = transport
         .run_command(
             &format!("grep {} -e {} -- {}", flag, shell_quote(pattern), file_path),
-            &Privilege::None,
+            &Become::None,
         )
         .await
         .unwrap();
@@ -744,8 +738,8 @@ async fn grep_lines<Handler: HostHandler>(
         .collect()
 }
 
-async fn grep_exact_line<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn grep_exact_line<Handler: Transport>(
+    transport: &mut Handler,
     line: &str,
     file_path: &str,
     access: &Access,
@@ -758,10 +752,10 @@ async fn grep_exact_line<Handler: HostHandler>(
             .map(|(i, _)| i as u64 + 1)
             .collect();
     }
-    let result = host_handler
+    let result = transport
         .run_command(
             &format!("grep -nxF -e {} -- {}", shell_quote(line), file_path),
-            &Privilege::None,
+            &Become::None,
         )
         .await
         .unwrap();
@@ -776,15 +770,15 @@ async fn grep_exact_line<Handler: HostHandler>(
 }
 
 #[allow(dead_code)]
-async fn get_line<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn get_line<Handler: Transport>(
+    transport: &mut Handler,
     line_number: u64,
     file_path: &str,
 ) -> Option<String> {
-    let result = host_handler
+    let result = transport
         .run_command(
             &format!("sed -n '{}p' {}", line_number, file_path),
-            &Privilege::None,
+            &Become::None,
         )
         .await
         .unwrap();
@@ -795,13 +789,13 @@ async fn get_line<Handler: HostHandler>(
     }
 }
 
-async fn get_line_count<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn get_line_count<Handler: Transport>(
+    transport: &mut Handler,
     file_path: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> u64 {
-    host_handler
-        .run_command(&format!("wc -l < {}", file_path), privilege)
+    transport
+        .run_command(&format!("wc -l < {}", file_path), r#become)
         .await
         .unwrap()
         .stdout
@@ -829,7 +823,7 @@ fn escape_sed_replacement_backrefs(s: &str) -> String {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum LineInFileModuleInternalApiCall {
+pub enum LineInFileInternalOperation {
     InsertTop {
         line_content: String,
     },
@@ -864,16 +858,16 @@ pub enum LineInFileModuleInternalApiCall {
     },
 }
 
-impl std::fmt::Display for LineInFileModuleInternalApiCall {
+impl std::fmt::Display for LineInFileInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LineInFileModuleInternalApiCall::InsertTop { line_content } => {
+            LineInFileInternalOperation::InsertTop { line_content } => {
                 write!(f, "insert line at top: '{}'", line_content)
             }
-            LineInFileModuleInternalApiCall::InsertBottom { line_content } => {
+            LineInFileInternalOperation::InsertBottom { line_content } => {
                 write!(f, "insert line at bottom: '{}'", line_content)
             }
-            LineInFileModuleInternalApiCall::InsertAfterLine {
+            LineInFileInternalOperation::InsertAfterLine {
                 line_content,
                 line_number,
             } => {
@@ -883,7 +877,7 @@ impl std::fmt::Display for LineInFileModuleInternalApiCall {
                     line_content, line_number
                 )
             }
-            LineInFileModuleInternalApiCall::InsertBeforeLine {
+            LineInFileInternalOperation::InsertBeforeLine {
                 line_content,
                 line_number,
             } => {
@@ -893,13 +887,13 @@ impl std::fmt::Display for LineInFileModuleInternalApiCall {
                     line_content, line_number
                 )
             }
-            LineInFileModuleInternalApiCall::ReplaceLine {
+            LineInFileInternalOperation::ReplaceLine {
                 line_content,
                 line_number,
             } => {
                 write!(f, "replace line {} with '{}'", line_number, line_content)
             }
-            LineInFileModuleInternalApiCall::ReplaceWithBackrefs {
+            LineInFileInternalOperation::ReplaceWithBackrefs {
                 line_content,
                 line_number,
                 regexp,
@@ -910,13 +904,13 @@ impl std::fmt::Display for LineInFileModuleInternalApiCall {
                     line_number, regexp, line_content
                 )
             }
-            LineInFileModuleInternalApiCall::DeleteLines { line_numbers } => {
+            LineInFileInternalOperation::DeleteLines { line_numbers } => {
                 write!(f, "delete lines {:?}", line_numbers)
             }
-            LineInFileModuleInternalApiCall::DeleteByRegexp { regexp } => {
+            LineInFileInternalOperation::DeleteByRegexp { regexp } => {
                 write!(f, "delete lines matching /{}/", regexp)
             }
-            LineInFileModuleInternalApiCall::CreateFile { line_content } => {
+            LineInFileInternalOperation::CreateFile { line_content } => {
                 write!(f, "create file with line: '{}'", line_content)
             }
         }
@@ -924,65 +918,62 @@ impl std::fmt::Display for LineInFileModuleInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LineInFileApiCall {
+pub struct LineInFileOperation {
     pub file_path: String,
     pub line: Line,
-    pub api_call: LineInFileModuleInternalApiCall,
-    pub privilege: Privilege,
+    pub operation: LineInFileInternalOperation,
+    pub r#become: Become,
 }
 
-impl LineInFileApiCall {
+impl LineInFileOperation {
     pub fn display(&self) -> String {
-        format!("{} in {}", self.api_call, self.file_path)
+        format!("{} in {}", self.operation, self.file_path)
     }
 }
 
-impl Timeout for LineInFileApiCall {
+impl Timeout for LineInFileOperation {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(1)
     }
 }
 
-impl Check for LineInFileApiCall {
+impl Check for LineInFileOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        _host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
+    fn check_host_compatibility(&self, _host_facts: &HostFacts) -> Result<(), RegentError> {
         // Unix-like hosts through sed/grep; Windows hosts through PowerShell
         // (windows feature)
         Ok(())
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for LineInFileApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for LineInFileOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        if is_windows(host_properties) {
-            return windows_call(host_handler, &self.file_path, &self.api_call).await;
+        if is_windows(host_facts) {
+            return windows_call(transport, &self.file_path, &self.operation).await;
         }
 
-        let cmd: String = match &self.api_call {
-            LineInFileModuleInternalApiCall::InsertBottom { line_content } => {
+        let cmd: String = match &self.operation {
+            LineInFileInternalOperation::InsertBottom { line_content } => {
                 format!(
                     "printf '%s\\n' '{}' >> {}",
                     escape_sed_text(line_content),
                     self.file_path
                 )
             }
-            LineInFileModuleInternalApiCall::InsertTop { line_content } => {
-                let count = get_line_count(host_handler, &self.file_path, &self.privilege).await;
+            LineInFileInternalOperation::InsertTop { line_content } => {
+                let count = get_line_count(transport, &self.file_path, &self.r#become).await;
                 if count == 0 {
                     format!(
                         "printf '%s\\n' '{}' > {}",
@@ -997,7 +988,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for LineInFileApiCall {
                     )
                 }
             }
-            LineInFileModuleInternalApiCall::InsertAfterLine {
+            LineInFileInternalOperation::InsertAfterLine {
                 line_content,
                 line_number,
             } => {
@@ -1008,7 +999,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for LineInFileApiCall {
                     self.file_path
                 )
             }
-            LineInFileModuleInternalApiCall::InsertBeforeLine {
+            LineInFileInternalOperation::InsertBeforeLine {
                 line_content,
                 line_number,
             } => {
@@ -1019,7 +1010,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for LineInFileApiCall {
                     self.file_path
                 )
             }
-            LineInFileModuleInternalApiCall::ReplaceLine {
+            LineInFileInternalOperation::ReplaceLine {
                 line_content,
                 line_number,
             } => {
@@ -1030,7 +1021,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for LineInFileApiCall {
                     self.file_path
                 )
             }
-            LineInFileModuleInternalApiCall::ReplaceWithBackrefs {
+            LineInFileInternalOperation::ReplaceWithBackrefs {
                 line_content,
                 line_number,
                 regexp,
@@ -1043,18 +1034,18 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for LineInFileApiCall {
                     self.file_path
                 )
             }
-            LineInFileModuleInternalApiCall::DeleteLines { line_numbers } => {
+            LineInFileInternalOperation::DeleteLines { line_numbers } => {
                 let parts: Vec<String> = line_numbers.iter().map(|n| format!("{}d", n)).collect();
                 format!("sed -i '{}' {}", parts.join(";"), self.file_path)
             }
-            LineInFileModuleInternalApiCall::DeleteByRegexp { regexp } => {
+            LineInFileInternalOperation::DeleteByRegexp { regexp } => {
                 format!(
                     "sed -i '/{}/d' {}",
                     escape_sed_pattern(regexp),
                     self.file_path
                 )
             }
-            LineInFileModuleInternalApiCall::CreateFile { line_content } => {
+            LineInFileInternalOperation::CreateFile { line_content } => {
                 if line_content.is_empty() {
                     format!("touch {}", self.file_path)
                 } else {
@@ -1067,30 +1058,26 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for LineInFileApiCall {
             }
         };
 
-        let result = host_handler
-            .run_command(cmd.as_str(), &self.privilege)
+        let result = transport
+            .run_command(cmd.as_str(), &self.r#become)
             .await
             .unwrap();
 
         if result.return_code == 0 {
             // Post-application verification: verify the change was actually applied
-            let verification_result = verify_file_state(
-                host_handler,
-                &self.file_path,
-                &self.api_call,
-                &self.privilege,
-            )
-            .await;
+            let verification_result =
+                verify_file_state(transport, &self.file_path, &self.operation, &self.r#become)
+                    .await;
 
             if verification_result {
-                Ok(InternalApiCallOutcome::Success(None))
+                Ok(InternalOperationOutcome::Success(None))
             } else {
-                Ok(InternalApiCallOutcome::Failure(
+                Ok(InternalOperationOutcome::Failure(
                     "Command succeeded but post-verification failed: file state does not match expected".to_string(),
                 ))
             }
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "RC: {}, STDOUT: {}, STDERR: {}",
                 result.return_code, result.stdout, result.stderr
             )))
@@ -1098,18 +1085,18 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for LineInFileApiCall {
     }
 }
 
-/// Verify that the file state matches the expected state after a modification.
+/// Verify that the file state matches the desired state after a modification.
 /// This implements post-application verification for idempotency.
-async fn verify_file_state<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn verify_file_state<Handler: Transport>(
+    transport: &mut Handler,
     file_path: &str,
-    api_call: &LineInFileModuleInternalApiCall,
-    privilege: &Privilege,
+    operation: &LineInFileInternalOperation,
+    r#become: &Become,
 ) -> bool {
-    match api_call {
-        LineInFileModuleInternalApiCall::InsertTop { line_content } => {
+    match operation {
+        LineInFileInternalOperation::InsertTop { line_content } => {
             // Verify the line exists at the beginning of the file
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 content
                     .lines()
                     .next()
@@ -1118,9 +1105,9 @@ async fn verify_file_state<Handler: HostHandler>(
                 false
             }
         }
-        LineInFileModuleInternalApiCall::InsertBottom { line_content } => {
+        LineInFileInternalOperation::InsertBottom { line_content } => {
             // Verify the line exists at the end of the file
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 content
                     .lines()
                     .last()
@@ -1129,12 +1116,12 @@ async fn verify_file_state<Handler: HostHandler>(
                 false
             }
         }
-        LineInFileModuleInternalApiCall::InsertAfterLine {
+        LineInFileInternalOperation::InsertAfterLine {
             line_content,
             line_number,
         } => {
             // Verify the line exists after the specified line number
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 let lines: Vec<&str> = content.lines().collect();
                 let insert_pos = *line_number as usize;
                 if insert_pos < lines.len() {
@@ -1148,12 +1135,12 @@ async fn verify_file_state<Handler: HostHandler>(
                 false
             }
         }
-        LineInFileModuleInternalApiCall::InsertBeforeLine {
+        LineInFileInternalOperation::InsertBeforeLine {
             line_content,
             line_number,
         } => {
             // Verify the line exists before the specified line number
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 let lines: Vec<&str> = content.lines().collect();
                 let insert_pos = *line_number as usize;
                 if insert_pos > 0 && insert_pos <= lines.len() {
@@ -1164,12 +1151,12 @@ async fn verify_file_state<Handler: HostHandler>(
                 false
             }
         }
-        LineInFileModuleInternalApiCall::ReplaceLine {
+        LineInFileInternalOperation::ReplaceLine {
             line_content,
             line_number,
         } => {
             // Verify the line at position `line_number` matches the expected line
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 let lines: Vec<&str> = content.lines().collect();
                 let pos = *line_number as usize;
                 if pos > 0 && pos <= lines.len() {
@@ -1180,13 +1167,13 @@ async fn verify_file_state<Handler: HostHandler>(
                 false
             }
         }
-        LineInFileModuleInternalApiCall::ReplaceWithBackrefs {
+        LineInFileInternalOperation::ReplaceWithBackrefs {
             line_content,
             line_number,
             regexp: _,
         } => {
             // For backrefs, check that the line exists at the expected position
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 let lines: Vec<&str> = content.lines().collect();
                 let pos = *line_number as usize;
                 if pos > 0 && pos <= lines.len() {
@@ -1197,9 +1184,9 @@ async fn verify_file_state<Handler: HostHandler>(
                 false
             }
         }
-        LineInFileModuleInternalApiCall::DeleteLines { line_numbers } => {
+        LineInFileInternalOperation::DeleteLines { line_numbers } => {
             // Verify the lines were actually deleted
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 let lines: Vec<&str> = content.lines().collect();
                 // Check that none of the deleted line numbers exist
                 for &n in line_numbers {
@@ -1213,17 +1200,17 @@ async fn verify_file_state<Handler: HostHandler>(
                 false
             }
         }
-        LineInFileModuleInternalApiCall::DeleteByRegexp { regexp } => {
+        LineInFileInternalOperation::DeleteByRegexp { regexp } => {
             // Verify no lines matching the pattern exist
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 !content.lines().any(|line| line.contains(regexp.as_str()))
             } else {
                 false
             }
         }
-        LineInFileModuleInternalApiCall::CreateFile { line_content } => {
+        LineInFileInternalOperation::CreateFile { line_content } => {
             // Verify the file exists and contains the expected line
-            if let Some(content) = read_file_content(host_handler, file_path, privilege).await {
+            if let Some(content) = read_file_content(transport, file_path, r#become).await {
                 content
                     .lines()
                     .next()
@@ -1236,13 +1223,13 @@ async fn verify_file_state<Handler: HostHandler>(
 }
 
 /// Read the content of a file from the remote host.
-async fn read_file_content<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn read_file_content<Handler: Transport>(
+    transport: &mut Handler,
     file_path: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Option<String> {
-    let result = host_handler
-        .run_command(&format!("cat {}", file_path), privilege)
+    let result = transport
+        .run_command(&format!("cat {}", file_path), r#become)
         .await
         .unwrap();
     if result.return_code == 0 {
@@ -1253,33 +1240,30 @@ async fn read_file_content<Handler: HostHandler>(
 }
 
 /// Whether the host is Windows (feature `windows`).
-fn is_windows(host_properties: &Option<HostProperties>) -> bool {
+fn is_windows(host_facts: &Option<HostFacts>) -> bool {
     #[cfg(feature = "windows")]
-    if let Some(props) = host_properties {
-        return matches!(
-            props.os_kind(),
-            crate::hosts::properties::OsKind::Windows(_)
-        );
+    if let Some(props) = host_facts {
+        return matches!(props.os_kind(), crate::hosts::facts::OsKind::Windows(_));
     }
-    let _ = host_properties;
+    let _ = host_facts;
     false
 }
 
 /// A Windows host's file as lines (with its line ending); `None` if missing.
 #[cfg(feature = "windows")]
-async fn windows_read_lines<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn windows_read_lines<Handler: Transport>(
+    transport: &mut Handler,
     file_path: &str,
 ) -> Result<Option<(Vec<String>, &'static str)>, RegentError> {
-    let bytes = crate::hosts::windows::read_file(host_handler, file_path)
+    let bytes = crate::hosts::windows::read_file(transport, file_path)
         .await
         .map_err(|e| RegentError::FailedDryRunEvaluation(format!("{file_path}: {e:?}")))?;
     Ok(bytes.map(|b| crate::hosts::windows::split_lines(&String::from_utf8_lossy(&b))))
 }
 
 #[cfg(not(feature = "windows"))]
-async fn windows_read_lines<Handler: HostHandler>(
-    _host_handler: &mut Handler,
+async fn windows_read_lines<Handler: Transport>(
+    _transport: &mut Handler,
     file_path: &str,
 ) -> Result<Option<(Vec<String>, &'static str)>, RegentError> {
     Err(RegentError::FailedDryRunEvaluation(format!(
@@ -1330,9 +1314,9 @@ fn rust_replacement(sed: &str) -> String {
 #[cfg_attr(not(feature = "windows"), allow(dead_code))]
 fn apply_edit(
     lines: Option<Vec<String>>,
-    api_call: &LineInFileModuleInternalApiCall,
+    operation: &LineInFileInternalOperation,
 ) -> Result<Vec<String>, String> {
-    use LineInFileModuleInternalApiCall as Call;
+    use LineInFileInternalOperation as Call;
     let index = |lines: &Vec<String>, n: u64| -> Result<usize, String> {
         let i = n as usize;
         if i == 0 || i > lines.len() {
@@ -1344,7 +1328,7 @@ fn apply_edit(
             Ok(i - 1)
         }
     };
-    if let Call::CreateFile { line_content } = api_call {
+    if let Call::CreateFile { line_content } = operation {
         return Ok(if line_content.is_empty() {
             Vec::new()
         } else {
@@ -1352,7 +1336,7 @@ fn apply_edit(
         });
     }
     let mut lines = lines.ok_or_else(|| "file not found".to_string())?;
-    match api_call {
+    match operation {
         Call::InsertTop { line_content } => lines.insert(0, line_content.clone()),
         Call::InsertBottom { line_content } => lines.push(line_content.clone()),
         Call::InsertAfterLine {
@@ -1418,39 +1402,43 @@ fn apply_edit(
     Ok(lines)
 }
 
-/// Reach on a Windows host: read, edit in process, write, verify.
+/// Apply on a Windows host: read, edit in process, write, verify.
 #[cfg(feature = "windows")]
-async fn windows_call<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn windows_call<Handler: Transport>(
+    transport: &mut Handler,
     file_path: &str,
-    api_call: &LineInFileModuleInternalApiCall,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let current = windows_read_lines(host_handler, file_path).await?;
+    operation: &LineInFileInternalOperation,
+) -> Result<InternalOperationOutcome, RegentError> {
+    let current = windows_read_lines(transport, file_path).await?;
     let ending = current.as_ref().map(|(_, e)| *e).unwrap_or("\r\n");
-    let edited = match apply_edit(current.map(|(lines, _)| lines), api_call) {
+    let edited = match apply_edit(current.map(|(lines, _)| lines), operation) {
         Ok(lines) => lines,
-        Err(e) => return Ok(InternalApiCallOutcome::Failure(format!("{file_path}: {e}"))),
+        Err(e) => {
+            return Ok(InternalOperationOutcome::Failure(format!(
+                "{file_path}: {e}"
+            )));
+        }
     };
     let content = crate::hosts::windows::join_lines(&edited, ending);
     if let Err(e) =
-        crate::hosts::windows::write_file(host_handler, file_path, content.as_bytes()).await
+        crate::hosts::windows::write_file(transport, file_path, content.as_bytes()).await
     {
-        return Ok(InternalApiCallOutcome::Failure(e));
+        return Ok(InternalOperationOutcome::Failure(e));
     }
-    match windows_read_lines(host_handler, file_path).await? {
-        Some((lines, _)) if lines == edited => Ok(InternalApiCallOutcome::Success(None)),
-        _ => Ok(InternalApiCallOutcome::Failure(format!(
+    match windows_read_lines(transport, file_path).await? {
+        Some((lines, _)) if lines == edited => Ok(InternalOperationOutcome::Success(None)),
+        _ => Ok(InternalOperationOutcome::Failure(format!(
             "{file_path}: post-verification failed"
         ))),
     }
 }
 
 #[cfg(not(feature = "windows"))]
-async fn windows_call<Handler: HostHandler>(
-    _host_handler: &mut Handler,
+async fn windows_call<Handler: Transport>(
+    _transport: &mut Handler,
     file_path: &str,
-    _api_call: &LineInFileModuleInternalApiCall,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    _operation: &LineInFileInternalOperation,
+) -> Result<InternalOperationOutcome, RegentError> {
     Err(RegentError::IncompatibleHost(format!(
         "{file_path}: Windows hosts need regent-sdk's windows feature"
     )))
@@ -1459,7 +1447,7 @@ async fn windows_call<Handler: HostHandler>(
 #[cfg(test)]
 mod windows_edit_tests {
     use super::*;
-    use LineInFileModuleInternalApiCall as Call;
+    use LineInFileInternalOperation as Call;
 
     fn lines(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -1589,7 +1577,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn grep_finds_lines_starting_with_a_dash_or_quoted() {
-        use crate::hosts::handlers::localhost::{LocalHostHandler, WhichUser};
+        use crate::hosts::transports::localhost::{LocalTransport, WhichUser};
         let dir = std::env::temp_dir().join(format!("regent-grep-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("rules");
@@ -1599,7 +1587,7 @@ mod tests {
         )
         .unwrap();
         let path = file.to_str().unwrap();
-        let mut handler = LocalHostHandler::from(WhichUser::CurrentUser);
+        let mut handler = LocalTransport::from(WhichUser::CurrentUser);
         let dash = "-A INPUT -m conntrack --ctstate INVALID -j DROP";
         assert_eq!(
             grep_exact_line(&mut handler, dash, path, &Access::Shell).await,
@@ -1665,10 +1653,10 @@ mod tests {
   State: !Present
     Create: true
         ";
-        let _: Vec<LineInFileExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let _: Vec<LineInFileDesiredState> = yaml_serde::from_str(raw).unwrap();
     }
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_present_raw() {
+    fn test_deserialize_line_in_file_block_desired_state_present_raw() {
         let yaml = r#"
         FilePath: /tmp/test.txt
         State: !Present
@@ -1679,11 +1667,11 @@ mod tests {
           "hello world"
     "#;
 
-        let result: LineInFileExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let result: LineInFileDesiredState = yaml_serde::from_str(yaml).unwrap();
         assert_eq!(result.file_path, "/tmp/test.txt");
         assert_matches!(
             result.state,
-            LineExpectedState::Present {
+            LineState::Present {
                 position: LinePosition::InsertAfter(_),
                 firstmatch: Some(true),
                 create: Some(false),
@@ -1693,7 +1681,7 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_absent() {
+    fn test_deserialize_line_in_file_block_desired_state_absent() {
         let yaml = r#"
         FilePath: /tmp/test.txt
         State: !Absent
@@ -1702,11 +1690,11 @@ mod tests {
           "hello world"
     "#;
 
-        let result: LineInFileExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let result: LineInFileDesiredState = yaml_serde::from_str(yaml).unwrap();
         assert_eq!(result.file_path, "/tmp/test.txt");
         assert_matches!(
             result.state,
-            LineExpectedState::Absent {
+            LineState::Absent {
                 file_must_exist_anyway: false,
             }
         );
@@ -1714,7 +1702,7 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_regexp() {
+    fn test_deserialize_line_in_file_block_desired_state_regexp() {
         let yaml = r#"
         FilePath: /tmp/test.txt
         State: !Present
@@ -1725,11 +1713,11 @@ mod tests {
           "^hello.*$"
     "#;
 
-        let result: LineInFileExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let result: LineInFileDesiredState = yaml_serde::from_str(yaml).unwrap();
         assert_eq!(result.file_path, "/tmp/test.txt");
         assert_matches!(
             result.state,
-            LineExpectedState::Present {
+            LineState::Present {
                 position: LinePosition::InsertBefore(_),
                 firstmatch: Some(false),
                 create: Some(true),
@@ -1739,7 +1727,7 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_regexp_with_backrefs() {
+    fn test_deserialize_line_in_file_block_desired_state_regexp_with_backrefs() {
         let yaml = r#"
         FilePath: /tmp/test.txt
         State: !Present
@@ -1748,9 +1736,9 @@ mod tests {
           ContentToInsert: "hi \\1"
     "#;
 
-        let result: LineInFileExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let result: LineInFileDesiredState = yaml_serde::from_str(yaml).unwrap();
         assert_eq!(result.file_path, "/tmp/test.txt");
-        assert_matches!(result.state, LineExpectedState::Present { .. });
+        assert_matches!(result.state, LineState::Present { .. });
         assert_matches!(
             result.line,
             Line::RegexpWithBackrefs {
@@ -1761,7 +1749,7 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_search_string() {
+    fn test_deserialize_line_in_file_block_desired_state_search_string() {
         let yaml = r#"
         FilePath: /tmp/test.txt
         State: !Present
@@ -1769,14 +1757,14 @@ mod tests {
           "hello world"
     "#;
 
-        let result: LineInFileExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let result: LineInFileDesiredState = yaml_serde::from_str(yaml).unwrap();
         assert_eq!(result.file_path, "/tmp/test.txt");
-        assert_matches!(result.state, LineExpectedState::Present { .. });
+        assert_matches!(result.state, LineState::Present { .. });
         assert_matches!(result.line, Line::SearchString(_));
     }
 
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_position_bof() {
+    fn test_deserialize_line_in_file_block_desired_state_position_bof() {
         let yaml = r#"
         FilePath: /tmp/test.txt
         State: !Present
@@ -1786,10 +1774,10 @@ mod tests {
           "hello world"
     "#;
 
-        let result: LineInFileExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let result: LineInFileDesiredState = yaml_serde::from_str(yaml).unwrap();
         assert_matches!(
             result.state,
-            LineExpectedState::Present {
+            LineState::Present {
                 position: LinePosition::InsertBefore(_),
                 ..
             }
@@ -1797,7 +1785,7 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_position_eof() {
+    fn test_deserialize_line_in_file_block_desired_state_position_eof() {
         let yaml = r#"
         FilePath: /tmp/test.txt
         State: !Present
@@ -1806,10 +1794,10 @@ mod tests {
           "hello world"
     "#;
 
-        let result: LineInFileExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let result: LineInFileDesiredState = yaml_serde::from_str(yaml).unwrap();
         assert_matches!(
             result.state,
-            LineExpectedState::Present {
+            LineState::Present {
                 position: LinePosition::InsertAfter(_),
                 ..
             }
@@ -1817,19 +1805,19 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_minimal() {
+    fn test_deserialize_line_in_file_block_desired_state_minimal() {
         // Test minimal YAML (all optional fields omitted)
         let yaml = r#"
         FilePath: /tmp/test.txt
         Line: !Raw "hello world"
     "#;
 
-        let result = yaml_serde::from_str::<LineInFileExpectedState>(yaml);
+        let result = yaml_serde::from_str::<LineInFileDesiredState>(yaml);
         assert!(result.is_err()); // Missing required State field
     }
 
     #[test]
-    fn test_deserialize_line_in_file_block_expected_state_invalid() {
+    fn test_deserialize_line_in_file_block_desired_state_invalid() {
         // Test invalid YAML (e.g., unknown fields at top level)
         let yaml = r#"
         FilePath: /tmp/test.txt
@@ -1838,12 +1826,12 @@ mod tests {
           "hello world"
     "#;
 
-        let result = yaml_serde::from_str::<LineInFileExpectedState>(yaml);
+        let result = yaml_serde::from_str::<LineInFileDesiredState>(yaml);
         assert!(result.is_err()); // Should fail due to unknown field at top level
     }
 
     #[test]
-    fn test_line_in_file_block_expected_state_defaults() {
+    fn test_line_in_file_block_desired_state_defaults() {
         // Test default values for optional fields
         let yaml = r#"
         FilePath: /tmp/test.txt
@@ -1852,10 +1840,10 @@ mod tests {
           "hello world"
     "#;
 
-        let result: LineInFileExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let result: LineInFileDesiredState = yaml_serde::from_str(yaml).unwrap();
         assert_matches!(
             result.state,
-            LineExpectedState::Present {
+            LineState::Present {
                 position: _,
                 firstmatch: None,
                 create: None,
@@ -1866,16 +1854,16 @@ mod tests {
     #[test]
     fn raw_line_helpers_match_explicit_form() {
         assert_eq!(
-            LineInFileExpectedState::raw_line_from_str("KEY=value"),
+            LineInFileDesiredState::raw_line_from_str("KEY=value"),
             Line::Raw(Parameter::Clear("KEY=value".to_string()))
         );
         assert_eq!(
-            LineInFileExpectedState::raw_line_from_secret(SecretReference::from("line", None)),
+            LineInFileDesiredState::raw_line_from_secret(SecretReference::from("line", None)),
             Line::Raw(Parameter::Secret(SecretReference::from("line", None)))
         );
         assert_eq!(
-            LineInFileExpectedState::raw_line_from_str("KEY=value"),
-            LineInFileExpectedState::raw_line(Parameter::Clear("KEY=value".to_string()))
+            LineInFileDesiredState::raw_line_from_str("KEY=value"),
+            LineInFileDesiredState::raw_line(Parameter::Clear("KEY=value".to_string()))
         );
     }
 }

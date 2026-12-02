@@ -1,7 +1,7 @@
 //! Host connection handlers
 //!
 //! This module provides the connection handling infrastructure for Regent SDK.
-//! It includes handlers for different connection methods (SSH, localhost) and
+//! It includes handlers for different connections (SSH, localhost) and
 //! the traits that define the interface for host operations.
 
 pub mod localhost;
@@ -13,16 +13,16 @@ use std::path::PathBuf;
 
 use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
-use crate::hosts::handlers::localhost::WhichUser;
-use crate::hosts::handlers::ssh2::Ssh2Auth;
-use crate::hosts::handlers::sshoq::SshoqAuth;
 use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
+use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
-use crate::hosts::privilege::Privilege;
+use crate::hosts::transports::localhost::WhichUser;
+use crate::hosts::transports::ssh2::Ssh2Auth;
+use crate::hosts::transports::sshoq::SshoqAuth;
 use crate::secrets::SecretProvider;
 use crate::secrets::SecretReference;
-use crate::{LocalHostHandler, Ssh2HostHandler, SshoqHostHandler};
+use crate::{LocalTransport, Ssh2Transport, SshoqTransport};
 
 // Intermediary representation of a WhichUser
 // WhichUser holds secrets, TargetUser holds references to secrets
@@ -50,7 +50,7 @@ pub enum TargetUserKind {
 /// # Example
 ///
 /// ```no_run
-/// use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
+/// use regent_sdk::hosts::transports::{Connection, TargetUser};
 ///
 /// // Connect as the current user
 /// let target = TargetUser::current_user();
@@ -117,21 +117,21 @@ impl TargetUser {
 /// # Example
 ///
 /// ```no_run
-/// use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser, Ssh2Auth};
+/// use regent_sdk::hosts::transports::{Connection, TargetUser, Ssh2Auth};
 /// use regent_sdk::secrets::{SecretProvider, SecretReference};
 ///
 /// // Localhost connection
-/// let method = ConnectionMethod::Localhost(TargetUser::current_user());
+/// let method = Connection::Localhost(TargetUser::current_user());
 ///
 /// // SSH connection
 /// let files = SecretProvider::files("files");
-/// let method = ConnectionMethod::Ssh2(Ssh2Auth::username_password(
+/// let method = Connection::Ssh2(Ssh2Auth::username_password(
 ///     SecretReference::from_provider("creds", &files),
 /// ));
 /// ```
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum ConnectionMethod {
+pub enum Connection {
     /// Connect to the local machine.
     Localhost(TargetUser),
     /// Connect via SSH protocol.
@@ -158,7 +158,7 @@ pub enum ConnectionMethod {
 /// # Example
 ///
 /// Implementers of this trait can be used interchangeably through the [`Handler`] enum.
-pub trait HostHandler: Sized {
+pub trait Transport: Sized {
     /// Establish a connection to the specified endpoint.
     async fn connect(
         &mut self,
@@ -176,17 +176,17 @@ pub trait HostHandler: Sized {
     async fn is_this_command_available(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<bool, RegentError>;
 
     /// Execute a command on the host.
     async fn run_command(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<CommandResult, RegentError>;
 
-    /// Same as [`HostHandler::run_command`], also giving the output to `on_output`
+    /// Same as [`Transport::run_command`], also giving the output to `on_output`
     /// while the command runs (live view, see [`crate::hosts::live`]).
     ///
     /// The default implementation gives the whole output at once, after the
@@ -194,10 +194,10 @@ pub trait HostHandler: Sized {
     async fn run_command_observed(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
         on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
     ) -> Result<CommandResult, RegentError> {
-        let result = self.run_command(command, privilege).await?;
+        let result = self.run_command(command, r#become).await?;
         on_output(OutputStream::Stdout, result.stdout.as_bytes());
         on_output(OutputStream::Stderr, result.stderr.as_bytes());
         Ok(result)
@@ -209,8 +209,8 @@ pub trait HostHandler: Sized {
     #[cfg(feature = "windows")]
     async fn run_windows_command(&mut self, command: &str) -> Result<CommandResult, RegentError>;
 
-    /// Same as [`HostHandler::run_windows_command`], also giving the output to
-    /// `on_output` while the command runs (see [`HostHandler::run_command_observed`]).
+    /// Same as [`Transport::run_windows_command`], also giving the output to
+    /// `on_output` while the command runs (see [`Transport::run_command_observed`]).
     #[cfg(feature = "windows")]
     async fn run_windows_command_observed(
         &mut self,
@@ -238,7 +238,7 @@ pub trait HostHandler: Sized {
 /// Enum that can hold any type of host handler.
 ///
 /// This enum provides a unified interface for working with different types
-/// of host handlers (local or SSH) through the [`HostHandler`] trait.
+/// of host handlers (local or SSH) through the [`Transport`] trait.
 ///
 /// # Variants
 ///
@@ -248,22 +248,22 @@ pub trait HostHandler: Sized {
 /// # Example
 ///
 /// ```no_run
-/// use regent_sdk::{Handler, LocalHostHandler, Ssh2HostHandler, hosts::handlers::localhost::WhichUser};
+/// use regent_sdk::{Handler, LocalTransport, Ssh2Transport, hosts::transports::localhost::WhichUser};
 ///
 /// // Create a local host handler
-/// let local = Handler::localhost(LocalHostHandler::from(WhichUser::CurrentUser));
+/// let local = Handler::localhost(LocalTransport::from(WhichUser::CurrentUser));
 ///
 /// // Create an SSH handler (requires connection details)
-/// // let ssh = Handler::ss2(Ssh2HostHandler::from(...).unwrap());
+/// // let ssh = Handler::ss2(Ssh2Transport::from(...).unwrap());
 /// ```
 // #[derive(Clone, Debug)]
 pub enum Handler {
     /// Handler for local machine connections.
-    LocalHost(LocalHostHandler),
+    LocalHost(LocalTransport),
     /// Handler for SSH connections.
-    Ssh2(Ssh2HostHandler),
+    Ssh2(Ssh2Transport),
     /// Handler for SSHOQ (SSH over QUIC) connections.
-    Sshoq(SshoqHostHandler),
+    Sshoq(SshoqTransport),
 }
 
 impl Clone for Handler {
@@ -277,41 +277,41 @@ impl Clone for Handler {
 }
 
 impl Handler {
-    /// Create a [`Handler`] from a [`LocalHostHandler`].
+    /// Create a [`Handler`] from a [`LocalTransport`].
     ///
     /// # Example
     ///
     /// ```no_run
-    /// use regent_sdk::{Handler, LocalHostHandler, hosts::handlers::localhost::WhichUser};
+    /// use regent_sdk::{Handler, LocalTransport, hosts::transports::localhost::WhichUser};
     ///
-    /// let handler = Handler::localhost(LocalHostHandler::from(WhichUser::CurrentUser));
+    /// let handler = Handler::localhost(LocalTransport::from(WhichUser::CurrentUser));
     /// ```
-    pub fn localhost(localhost_handler: LocalHostHandler) -> Self {
-        Handler::LocalHost(localhost_handler)
+    pub fn localhost(localtransport: LocalTransport) -> Self {
+        Handler::LocalHost(localtransport)
     }
 
-    /// Create a [`Handler`] from a [`Ssh2HostHandler`].
+    /// Create a [`Handler`] from a [`Ssh2Transport`].
     ///
     /// # Example
     ///
     /// ```no_run
-    /// use regent_sdk::{Handler, Ssh2HostHandler, hosts::handlers::ssh2::Ssh2AuthMethod};
+    /// use regent_sdk::{Handler, Ssh2Transport, hosts::transports::ssh2::Ssh2AuthMethod};
     ///
     /// // Assuming we have valid auth details
-    /// // let ssh_handler = Ssh2HostHandler::from(Ssh2AuthMethod::Key(...)).unwrap();
+    /// // let ssh_handler = Ssh2Transport::from(Ssh2AuthMethod::Key(...)).unwrap();
     /// // let handler = Handler::ss2(ssh_handler);
     /// ```
-    pub fn ss2(ss2_handler: Ssh2HostHandler) -> Self {
+    pub fn ss2(ss2_handler: Ssh2Transport) -> Self {
         Handler::Ssh2(ss2_handler)
     }
 
-    /// Create a [`Handler`] from a [`SshoqHostHandler`].
+    /// Create a [`Handler`] from a [`SshoqTransport`].
     ///
     /// # Example
     ///
     /// ```no_run
-    /// use regent_sdk::{Handler, SshoqHostHandler};
-    /// use regent_sdk::hosts::handlers::sshoq::SshoqConnectionParams;
+    /// use regent_sdk::{Handler, SshoqTransport};
+    /// use regent_sdk::hosts::transports::sshoq::SshoqConnectionParams;
     /// use regent_sdk::hosts::privilege::Credentials;
     ///
     /// let creds = Credentials::from("alice", "secret");
@@ -319,14 +319,14 @@ impl Handler {
     ///     creds,
     ///     sshoq::ClientTlsConfig::with_system_roots(),
     /// );
-    /// let handler = Handler::sshoq(SshoqHostHandler::NotConnected(params));
+    /// let handler = Handler::sshoq(SshoqTransport::NotConnected(params));
     /// ```
-    pub fn sshoq(sshoq_handler: SshoqHostHandler) -> Self {
+    pub fn sshoq(sshoq_handler: SshoqTransport) -> Self {
         Handler::Sshoq(sshoq_handler)
     }
 }
 
-impl HostHandler for Handler {
+impl Transport for Handler {
     async fn connect(
         &mut self,
         endpoint: &str,
@@ -358,49 +358,49 @@ impl HostHandler for Handler {
     async fn is_this_command_available(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<bool, RegentError> {
         match self {
             Handler::LocalHost(handler) => {
-                handler.is_this_command_available(command, privilege).await
+                handler.is_this_command_available(command, r#become).await
             }
-            Handler::Ssh2(handler) => handler.is_this_command_available(command, privilege).await,
-            Handler::Sshoq(handler) => handler.is_this_command_available(command, privilege).await,
+            Handler::Ssh2(handler) => handler.is_this_command_available(command, r#become).await,
+            Handler::Sshoq(handler) => handler.is_this_command_available(command, r#become).await,
         }
     }
 
     async fn run_command(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<CommandResult, RegentError> {
         match self {
-            Handler::LocalHost(handler) => handler.run_command(command, privilege).await,
-            Handler::Ssh2(handler) => handler.run_command(command, privilege).await,
-            Handler::Sshoq(handler) => handler.run_command(command, privilege).await,
+            Handler::LocalHost(handler) => handler.run_command(command, r#become).await,
+            Handler::Ssh2(handler) => handler.run_command(command, r#become).await,
+            Handler::Sshoq(handler) => handler.run_command(command, r#become).await,
         }
     }
 
     async fn run_command_observed(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
         on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
     ) -> Result<CommandResult, RegentError> {
         match self {
             Handler::LocalHost(handler) => {
                 handler
-                    .run_command_observed(command, privilege, on_output)
+                    .run_command_observed(command, r#become, on_output)
                     .await
             }
             Handler::Ssh2(handler) => {
                 handler
-                    .run_command_observed(command, privilege, on_output)
+                    .run_command_observed(command, r#become, on_output)
                     .await
             }
             Handler::Sshoq(handler) => {
                 handler
-                    .run_command_observed(command, privilege, on_output)
+                    .run_command_observed(command, r#become, on_output)
                     .await
             }
         }
@@ -490,7 +490,7 @@ pub fn shell_quote(input: &str) -> String {
 }
 
 // Note: `su` has no askpass equivalent (it reads only from the controlling tty or stdin), so
-// this cannot be used for the plain `WhichUser::UsernamePassword` + `Privilege::None` (`su`)
+// this cannot be used for the plain `WhichUser::UsernamePassword` + `Become::None` (`su`)
 // case — that one still pipes the password via stdin.
 fn sudo_via_askpass(
     sudo_binary: &str,
@@ -525,36 +525,36 @@ unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR && \
     format!("sh -c {} 2>&1", shell_quote(&inner))
 }
 
-pub fn final_command(cmd: &str, privilege: &Privilege, user: &WhichUser) -> String {
+pub fn final_command(cmd: &str, r#become: &Become, user: &WhichUser) -> String {
     match user {
-        WhichUser::CurrentUser => match privilege {
-            Privilege::None => format!("{} 2>&1", cmd),
-            Privilege::WithSudo => format!("sudo -n sh -c {} 2>&1", shell_quote(cmd)),
-            Privilege::WithSudoRs => format!("sudo-rs -n sh -c {} 2>&1", shell_quote(cmd)),
+        WhichUser::CurrentUser => match r#become {
+            Become::None => format!("{} 2>&1", cmd),
+            Become::Sudo => format!("sudo -n sh -c {} 2>&1", shell_quote(cmd)),
+            Become::SudoRs => format!("sudo-rs -n sh -c {} 2>&1", shell_quote(cmd)),
         },
-        WhichUser::CurrentUserWithSudoPassword(password) => match privilege {
-            Privilege::None => format!("{} 2>&1", cmd),
-            Privilege::WithSudo => sudo_via_askpass("sudo", None, password, cmd),
-            Privilege::WithSudoRs => sudo_via_askpass("sudo-rs", None, password, cmd),
+        WhichUser::CurrentUserWithSudoPassword(password) => match r#become {
+            Become::None => format!("{} 2>&1", cmd),
+            Become::Sudo => sudo_via_askpass("sudo", None, password, cmd),
+            Become::SudoRs => sudo_via_askpass("sudo-rs", None, password, cmd),
         },
         WhichUser::UsernamePassword(credentials) => {
             let quoted_username = shell_quote(credentials.username());
             let quoted_password = shell_quote(credentials.password());
             let quoted_cmd = shell_quote(cmd);
-            match privilege {
+            match r#become {
                 // su - otheruser -c 'my command line', password piped in non-interactively.
                 // (su has no askpass mechanism, unlike sudo/sudo-rs below.)
-                Privilege::None => format!(
+                Become::None => format!(
                     "printf '%s\\n' {} | su - {} -c {} 2>&1",
                     quoted_password, quoted_username, quoted_cmd
                 ),
-                Privilege::WithSudo => sudo_via_askpass(
+                Become::Sudo => sudo_via_askpass(
                     "sudo",
                     Some(credentials.username()),
                     credentials.password(),
                     cmd,
                 ),
-                Privilege::WithSudoRs => sudo_via_askpass(
+                Become::SudoRs => sudo_via_askpass(
                     "sudo-rs",
                     Some(credentials.username()),
                     credentials.password(),

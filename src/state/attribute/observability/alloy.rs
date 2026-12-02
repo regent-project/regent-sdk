@@ -1,6 +1,6 @@
 //! Grafana Alloy attribute
 //!
-//! This module provides the `AlloyExpectedState` type for installing
+//! This module provides the `AlloyDesiredState` type for installing
 //! [Grafana Alloy](https://grafana.com/docs/alloy/) (Grafana's OpenTelemetry Collector
 //! distribution, successor of Grafana Agent and Promtail) from Grafana's package repositories
 //! and managing its configuration.
@@ -8,7 +8,7 @@
 //! **Compatible OS:** Linux distributions based on `apt-get`, `dnf` or `zypper` (detected from
 //! `/etc/os-release` at assessment time).
 //!
-//! **Privilege:** installing packages and writing to `/etc` needs root, use `!WithSudo`.
+//! **Become:** installing packages and writing to `/etc` needs root, use `!Sudo`.
 //!
 //! # How compliance is assessed
 //!
@@ -36,12 +36,12 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::observability::alloy::AlloyExpectedState;
-//! use regent_sdk::state::attribute::system::service::ServiceExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::state::attribute::observability::alloy::AlloyDesiredState;
+//! use regent_sdk::state::attribute::system::service::ServiceDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn grafana_agent() -> Result<ExpectedState, RegentError> {
-//!     let alloy = AlloyExpectedState::present()
+//! fn grafana_agent() -> Result<DesiredState, RegentError> {
+//!     let alloy = AlloyDesiredState::present()
 //!         .with_version("1.10.2".parse()?)
 //!         .with_config(
 //!             r#"prometheus.exporter.unix "host" { }
@@ -60,11 +60,11 @@
 //!         )
 //!         .with_custom_args(&["--server.http.listen-addr=0.0.0.0:12345"]);
 //!
-//!     Ok(ExpectedState::new()
-//!         .with_attribute(Attribute::alloy(alloy, Privilege::WithSudo, None))
+//!     Ok(DesiredState::new()
+//!         .with_attribute(Attribute::alloy(alloy, Become::Sudo, None))
 //!         .with_attribute(Attribute::service(
-//!             ServiceExpectedState::started_and_enabled("alloy"),
-//!             Privilege::WithSudo,
+//!             ServiceDesiredState::started_and_enabled("alloy"),
+//!             Become::Sudo,
 //!             None,
 //!         ))
 //!         .build())
@@ -76,7 +76,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Alloy sends the host metrics to Mimir
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Alloy
 //!       State: Present
 //!       Version: '1.10.2'          # optional, pins the alloy package
@@ -96,7 +96,7 @@
 //!           }
 //!         }
 //!   - Name: Alloy runs
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Service
 //!       Name: alloy
 //!       State: Started
@@ -108,21 +108,21 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Alloy must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Alloy
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::attribute::observability::{
     AgentRepository, AgentVersion, VersionChange, as_remediation_error, check_config_content,
     check_linux_host, file_content, install_package, version_change, with_trailing_newline,
@@ -158,7 +158,7 @@ const ZYPPER_ALIAS: &str = "grafana";
     deny_unknown_fields
 )]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum AlloyExpectedState {
+pub enum AlloyDesiredState {
     Present {
         version: Option<AgentVersion>,
         /// Whole content of `/etc/alloy/config.alloy`
@@ -169,16 +169,16 @@ pub enum AlloyExpectedState {
     Absent,
 }
 
-impl Timeout for AlloyExpectedState {
+impl Timeout for AlloyDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(600)
     }
 }
 
-impl AlloyExpectedState {
+impl AlloyDesiredState {
     /// Alloy installed, in any version, with its configuration left alone
     pub fn present() -> Self {
-        AlloyExpectedState::Present {
+        AlloyDesiredState::Present {
             version: None,
             config: None,
             custom_args: None,
@@ -186,12 +186,12 @@ impl AlloyExpectedState {
     }
 
     pub fn absent() -> Self {
-        AlloyExpectedState::Absent
+        AlloyDesiredState::Absent
     }
 
     /// Pin the `alloy` package to a version (no effect on `Absent`)
     pub fn with_version(mut self, expected_version: AgentVersion) -> Self {
-        if let AlloyExpectedState::Present { version, .. } = &mut self {
+        if let AlloyDesiredState::Present { version, .. } = &mut self {
             *version = Some(expected_version);
         }
         self
@@ -199,7 +199,7 @@ impl AlloyExpectedState {
 
     /// Manage `/etc/alloy/config.alloy` (no effect on `Absent`)
     pub fn with_config(mut self, content: &str) -> Self {
-        if let AlloyExpectedState::Present { config, .. } = &mut self {
+        if let AlloyDesiredState::Present { config, .. } = &mut self {
             *config = Some(content.to_string());
         }
         self
@@ -207,7 +207,7 @@ impl AlloyExpectedState {
 
     /// Manage the command line flags of Alloy (no effect on `Absent`)
     pub fn with_custom_args(mut self, args: &[&str]) -> Self {
-        if let AlloyExpectedState::Present { custom_args, .. } = &mut self {
+        if let AlloyDesiredState::Present { custom_args, .. } = &mut self {
             *custom_args = Some(args.iter().map(|arg| arg.to_string()).collect());
         }
         self
@@ -263,9 +263,9 @@ fn environment_content(custom_args: &[String]) -> String {
     )
 }
 
-impl Check for AlloyExpectedState {
+impl Check for AlloyDesiredState {
     fn check(&self) -> Result<(), RegentError> {
-        let AlloyExpectedState::Present {
+        let AlloyDesiredState::Present {
             config,
             custom_args,
             ..
@@ -284,7 +284,7 @@ impl Check for AlloyExpectedState {
                     .any(|c| c.is_whitespace() || matches!(c, '"' | '\\' | '$' | '`'))
         });
         match invalid_arg {
-            Some(arg) => Err(RegentError::IncoherentExpectedState(format!(
+            Some(arg) => Err(RegentError::IncoherentDesiredState(format!(
                 "Alloy: invalid custom argument {:?}, an argument can't be empty nor contain whitespace, quotes, backslashes, $ or `",
                 arg
             ))),
@@ -292,60 +292,57 @@ impl Check for AlloyExpectedState {
         }
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for AlloyExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for AlloyDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let Some(family) = host_package_family(host_handler, privilege).await? else {
+        let Some(family) = host_package_family(transport, r#become).await? else {
             return Ok(AttributeComplianceAssessment::NonCompliantFatal(
                 "the distribution (/etc/os-release) is not based on apt-get, dnf or zypper: Alloy can't be installed".to_string(),
             ));
         };
-        let installed = installed_packages(host_handler, family, &[PACKAGE], privilege).await?;
+        let installed = installed_packages(transport, family, &[PACKAGE], r#become).await?;
 
-        let mut api_calls = Vec::new();
+        let mut operations = Vec::new();
         match self {
-            AlloyExpectedState::Absent => {
+            AlloyDesiredState::Absent => {
                 if installed.contains_key(PACKAGE) {
-                    api_calls.push(AlloyInternalApiCall::Remove { family });
+                    operations.push(AlloyInternalOperation::Remove { family });
                 }
             }
-            AlloyExpectedState::Present {
+            AlloyDesiredState::Present {
                 version,
                 config,
                 custom_args,
             } => {
                 if !is_repository_configured(
-                    host_handler,
+                    transport,
                     family,
                     repository_url_fragment(family),
-                    privilege,
+                    r#become,
                 )
                 .await?
                 {
-                    api_calls.push(AlloyInternalApiCall::AddRepository(repository(family)));
+                    operations.push(AlloyInternalOperation::AddRepository(repository(family)));
                 }
 
                 if let Some(change) =
                     version_change(installed.get(PACKAGE).map(String::as_str), version.as_ref())
                 {
-                    api_calls.push(AlloyInternalApiCall::Install {
+                    operations.push(AlloyInternalOperation::Install {
                         family,
                         version: version.clone(),
                         change,
@@ -355,12 +352,10 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for AlloyExpectedState {
                 if let Some(custom_args) = custom_args {
                     let path = environment_file(family);
                     let expected = environment_content(custom_args);
-                    if file_content(host_handler, path, privilege)
-                        .await?
-                        .as_deref()
+                    if file_content(transport, path, r#become).await?.as_deref()
                         != Some(expected.as_str())
                     {
-                        api_calls.push(AlloyInternalApiCall::WriteEnvironment {
+                        operations.push(AlloyInternalOperation::WriteEnvironment {
                             path: path.to_string(),
                             content: expected,
                         });
@@ -369,23 +364,23 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for AlloyExpectedState {
 
                 if let Some(config) = config {
                     let expected = with_trailing_newline(config);
-                    if file_content(host_handler, CONFIG_FILE, privilege)
+                    if file_content(transport, CONFIG_FILE, r#become)
                         .await?
                         .as_deref()
                         != Some(expected.as_str())
                     {
-                        api_calls.push(AlloyInternalApiCall::WriteConfig { content: expected });
+                        operations.push(AlloyInternalOperation::WriteConfig { content: expected });
                     }
                 }
             }
         }
 
-        if api_calls.is_empty() {
+        if operations.is_empty() {
             return Ok(AttributeComplianceAssessment::Compliant);
         }
-        let remediations = api_calls
+        let remediations = operations
             .into_iter()
-            .map(|api_call| Remediation::Alloy(AlloyApiCall::from(api_call, privilege.clone())))
+            .map(|operation| Remediation::Alloy(AlloyOperation::from(operation, r#become.clone())))
             .collect();
         Ok(AttributeComplianceAssessment::NonCompliant(
             RemediationsList::from(remediations)?,
@@ -395,7 +390,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for AlloyExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum AlloyInternalApiCall {
+pub enum AlloyInternalOperation {
     AddRepository(AgentRepository),
     /// Install, upgrade or downgrade the `alloy` package
     Install {
@@ -418,115 +413,112 @@ pub enum AlloyInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AlloyApiCall {
-    pub api_call: AlloyInternalApiCall,
-    privilege: Privilege,
+pub struct AlloyOperation {
+    pub operation: AlloyInternalOperation,
+    r#become: Become,
 }
 
-impl AlloyApiCall {
+impl AlloyOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            AlloyInternalApiCall::AddRepository(repository) => {
+        match &self.operation {
+            AlloyInternalOperation::AddRepository(repository) => {
                 format!("Add the Grafana repository ({})", repository)
             }
-            AlloyInternalApiCall::Install {
+            AlloyInternalOperation::Install {
                 version: Some(version),
                 change,
                 ..
             } => format!("{} Alloy {}", change, version),
-            AlloyInternalApiCall::Install { version: None, .. } => "Install Alloy".to_string(),
-            AlloyInternalApiCall::WriteEnvironment { path, .. } => format!(
+            AlloyInternalOperation::Install { version: None, .. } => "Install Alloy".to_string(),
+            AlloyInternalOperation::WriteEnvironment { path, .. } => format!(
                 "Write the Alloy command line flags to {} and restart it if running",
                 path
             ),
-            AlloyInternalApiCall::WriteConfig { .. } => format!(
+            AlloyInternalOperation::WriteConfig { .. } => format!(
                 "Write the Alloy configuration {} and reload it if running",
                 CONFIG_FILE
             ),
-            AlloyInternalApiCall::Remove { .. } => "Remove Alloy".to_string(),
+            AlloyInternalOperation::Remove { .. } => "Remove Alloy".to_string(),
         }
     }
 
-    fn from(api_call: AlloyInternalApiCall, privilege: Privilege) -> AlloyApiCall {
-        AlloyApiCall {
-            api_call,
-            privilege,
+    fn from(operation: AlloyInternalOperation, r#become: Become) -> AlloyOperation {
+        AlloyOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for AlloyApiCall {
+impl Check for AlloyOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for AlloyApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for AlloyOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let privilege = &self.privilege;
-        match &self.api_call {
-            AlloyInternalApiCall::AddRepository(repository) => {
-                repository.setup(host_handler, privilege).await
+        let r#become = &self.r#become;
+        match &self.operation {
+            AlloyInternalOperation::AddRepository(repository) => {
+                repository.setup(transport, r#become).await
             }
-            AlloyInternalApiCall::Install {
+            AlloyInternalOperation::Install {
                 family,
                 version,
                 change,
             } => {
                 install_package(
-                    host_handler,
+                    transport,
                     *family,
                     PACKAGE,
                     version.as_ref(),
                     *change,
-                    privilege,
+                    r#become,
                 )
                 .await
             }
-            AlloyInternalApiCall::WriteEnvironment { path, content } => {
-                write_unit_files(host_handler, &[(path, content)], UNIT, "restart", privilege).await
+            AlloyInternalOperation::WriteEnvironment { path, content } => {
+                write_unit_files(transport, &[(path, content)], UNIT, "restart", r#become).await
             }
-            AlloyInternalApiCall::WriteConfig { content } => {
+            AlloyInternalOperation::WriteConfig { content } => {
                 write_unit_files(
-                    host_handler,
+                    transport,
                     &[(CONFIG_FILE, content)],
                     UNIT,
                     "reload",
-                    privilege,
+                    r#become,
                 )
                 .await
             }
-            AlloyInternalApiCall::Remove { family } => {
+            AlloyInternalOperation::Remove { family } => {
                 let outcome = run_step(
-                    host_handler,
+                    transport,
                     &family.remove_command(&[PACKAGE.to_string()]),
-                    privilege,
+                    r#become,
                 )
                 .await;
                 if !is_success(&outcome) {
                     return Ok(outcome);
                 }
-                let installed = installed_packages(host_handler, *family, &[PACKAGE], privilege)
+                let installed = installed_packages(transport, *family, &[PACKAGE], r#become)
                     .await
                     .map_err(as_remediation_error)?;
                 if installed.contains_key(PACKAGE) {
-                    Ok(InternalApiCallOutcome::Failure(format!(
+                    Ok(InternalOperationOutcome::Failure(format!(
                         "{} is still installed after its removal",
                         PACKAGE
                     )))
@@ -554,11 +546,11 @@ CustomArgs:
 Config: |
   prometheus.exporter.unix \"host\" { }
 ";
-        let block: AlloyExpectedState = yaml_serde::from_str(raw).unwrap();
+        let block: AlloyDesiredState = yaml_serde::from_str(raw).unwrap();
         assert!(block.check().is_ok());
         assert_eq!(
             block,
-            AlloyExpectedState::present()
+            AlloyDesiredState::present()
                 .with_version("1.10.2".parse().unwrap())
                 .with_config("prometheus.exporter.unix \"host\" { }\n")
                 .with_custom_args(&[
@@ -567,8 +559,8 @@ Config: |
                 ])
         );
 
-        let block: AlloyExpectedState = yaml_serde::from_str("---\nState: Absent\n").unwrap();
-        assert_eq!(block, AlloyExpectedState::absent());
+        let block: AlloyDesiredState = yaml_serde::from_str("---\nState: Absent\n").unwrap();
+        assert_eq!(block, AlloyDesiredState::absent());
     }
 
     #[test]
@@ -580,14 +572,14 @@ Config: |
             "---\nState: Present\nCustomArgs: --flag\n",
         ] {
             assert!(
-                yaml_serde::from_str::<AlloyExpectedState>(raw).is_err(),
+                yaml_serde::from_str::<AlloyDesiredState>(raw).is_err(),
                 "{raw}"
             );
         }
 
         for invalid_args in [&["--a b"][..], &["--a=\"b\""], &["--a=$HOME"], &[""]] {
             assert!(
-                AlloyExpectedState::present()
+                AlloyDesiredState::present()
                     .with_custom_args(invalid_args)
                     .check()
                     .is_err(),
@@ -595,7 +587,7 @@ Config: |
             );
         }
         assert!(
-            AlloyExpectedState::present()
+            AlloyDesiredState::present()
                 .with_config("\n")
                 .check()
                 .is_err()
@@ -606,7 +598,7 @@ Config: |
     fn parsing_full_alloy_attribute_envelope_from_yaml_str() {
         let raw_attribute = "---
 Name: Alloy must be installed
-Privilege: !WithSudo
+Become: !Sudo
 Detail: !Alloy
   State: Present
   Config: |
@@ -621,10 +613,10 @@ Detail: !Alloy
     #[test]
     fn the_configuration_survives_templating() {
         let attribute = Attribute::alloy(
-            AlloyExpectedState::present().with_config(
+            AlloyDesiredState::present().with_config(
                 "loki.source.journal \"journal\" {\n  labels = { job = \"journal\" }\n}\n",
             ),
-            Privilege::WithSudo,
+            Become::Sudo,
             None,
         );
         let rendered = attribute.consider_context(&tera::Context::new()).unwrap();

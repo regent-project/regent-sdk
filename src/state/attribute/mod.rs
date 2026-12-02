@@ -41,74 +41,74 @@ impl Default for AttributeTimeout {
         AttributeTimeout::Default
     }
 }
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::privilege::Privilege;
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::privilege::Become;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::ai::ollama::OllamaApiCall;
-use crate::state::attribute::ai::ollama::OllamaExpectedState;
-use crate::state::attribute::ai::onnx::{OnnxApiCall, OnnxExpectedState};
-use crate::state::attribute::container::apptainer::ApptainerApiCall;
-use crate::state::attribute::container::apptainer::ApptainerExpectedState;
-use crate::state::attribute::container::docker::DockerApiCall;
-use crate::state::attribute::container::docker::DockerExpectedState;
-use crate::state::attribute::container::enroot::EnrootApiCall;
-use crate::state::attribute::container::enroot::EnrootExpectedState;
-use crate::state::attribute::container::podman::PodmanApiCall;
-use crate::state::attribute::container::podman::PodmanExpectedState;
-use crate::state::attribute::gpu::apple_mps::{AppleMpsApiCall, AppleMpsExpectedState};
-use crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitApiCall;
-use crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitExpectedState;
-use crate::state::attribute::gpu::nvidia_driver::NvidiaDriverApiCall;
-use crate::state::attribute::gpu::nvidia_driver::NvidiaDriverExpectedState;
-use crate::state::attribute::network::dhcp::DhcpExpectedState;
-use crate::state::attribute::network::dns::DnsApiCall;
-use crate::state::attribute::network::dns::DnsExpectedState;
-use crate::state::attribute::network::iptables::IptablesApiCall;
-use crate::state::attribute::network::iptables::IptablesExpectedState;
+use crate::state::attribute::ai::ollama::OllamaDesiredState;
+use crate::state::attribute::ai::ollama::OllamaOperation;
+use crate::state::attribute::ai::onnx::{OnnxDesiredState, OnnxOperation};
+use crate::state::attribute::container::apptainer::ApptainerDesiredState;
+use crate::state::attribute::container::apptainer::ApptainerOperation;
+use crate::state::attribute::container::docker::DockerDesiredState;
+use crate::state::attribute::container::docker::DockerOperation;
+use crate::state::attribute::container::enroot::EnrootDesiredState;
+use crate::state::attribute::container::enroot::EnrootOperation;
+use crate::state::attribute::container::podman::PodmanDesiredState;
+use crate::state::attribute::container::podman::PodmanOperation;
+use crate::state::attribute::gpu::apple_mps::{AppleMpsDesiredState, AppleMpsOperation};
+use crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitDesiredState;
+use crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitOperation;
+use crate::state::attribute::gpu::nvidia_driver::NvidiaDriverDesiredState;
+use crate::state::attribute::gpu::nvidia_driver::NvidiaDriverOperation;
+use crate::state::attribute::network::dhcp::DhcpDesiredState;
+use crate::state::attribute::network::dns::DnsDesiredState;
+use crate::state::attribute::network::dns::DnsOperation;
+use crate::state::attribute::network::iptables::IptablesDesiredState;
+use crate::state::attribute::network::iptables::IptablesOperation;
 use crate::state::attribute::observability::{
-    AlloyApiCall, AlloyExpectedState, FluentBitApiCall, FluentBitExpectedState,
-    NodeExporterApiCall, NodeExporterExpectedState, OtelCollectorApiCall,
-    OtelCollectorExpectedState,
+    AlloyDesiredState, AlloyOperation, FluentBitDesiredState, FluentBitOperation,
+    NodeExporterDesiredState, NodeExporterOperation, OtelCollectorDesiredState,
+    OtelCollectorOperation,
 };
-use crate::state::attribute::package::apt::AptApiCall;
-use crate::state::attribute::package::apt::AptExpectedState;
-use crate::state::attribute::package::apt_repo::AptRepoApiCall;
-use crate::state::attribute::package::apt_repo::AptRepoExpectedState;
-use crate::state::attribute::package::dnf_repo::DnfRepoApiCall;
-use crate::state::attribute::package::dnf_repo::DnfRepoExpectedState;
-use crate::state::attribute::package::yumdnf::YumDnfApiCall;
-use crate::state::attribute::package::yumdnf::YumDnfExpectedState;
-use crate::state::attribute::shell::command::CommandApiCall;
-use crate::state::attribute::shell::command::CommandExpectedState;
-use crate::state::attribute::system::cron::CronApiCall;
-use crate::state::attribute::system::cron::CronExpectedState;
-use crate::state::attribute::system::group::GroupApiCall;
-use crate::state::attribute::system::group::GroupExpectedState;
-use crate::state::attribute::system::hostname::HostnameApiCall;
-use crate::state::attribute::system::hostname::HostnameExpectedState;
-use crate::state::attribute::system::service::ServiceApiCall;
-use crate::state::attribute::system::service::ServiceExpectedState;
-use crate::state::attribute::system::storage::StorageApiCall;
-use crate::state::attribute::system::storage::StorageExpectedState;
-use crate::state::attribute::system::user::UserApiCall;
-use crate::state::attribute::system::user::UserExpectedState;
-use crate::state::attribute::utilities::debug::DebugApiCall;
-use crate::state::attribute::utilities::debug::DebugExpectedState;
-use crate::state::attribute::utilities::lineinfile::LineInFileApiCall;
-use crate::state::attribute::utilities::lineinfile::LineInFileExpectedState;
-use crate::state::attribute::utilities::ping::PingApiCall;
-use crate::state::attribute::utilities::ping::PingExpectedState;
-use crate::state::attribute::utilities::template::TemplateApiCall;
-use crate::state::attribute::utilities::template::TemplateExpectedState;
+use crate::state::attribute::package::apt::AptDesiredState;
+use crate::state::attribute::package::apt::AptOperation;
+use crate::state::attribute::package::apt_repo::AptRepoDesiredState;
+use crate::state::attribute::package::apt_repo::AptRepoOperation;
+use crate::state::attribute::package::dnf_repo::DnfRepoDesiredState;
+use crate::state::attribute::package::dnf_repo::DnfRepoOperation;
+use crate::state::attribute::package::yumdnf::YumDnfDesiredState;
+use crate::state::attribute::package::yumdnf::YumDnfOperation;
+use crate::state::attribute::shell::command::CommandDesiredState;
+use crate::state::attribute::shell::command::CommandOperation;
+use crate::state::attribute::system::cron::CronDesiredState;
+use crate::state::attribute::system::cron::CronOperation;
+use crate::state::attribute::system::group::GroupDesiredState;
+use crate::state::attribute::system::group::GroupOperation;
+use crate::state::attribute::system::hostname::HostnameDesiredState;
+use crate::state::attribute::system::hostname::HostnameOperation;
+use crate::state::attribute::system::service::ServiceDesiredState;
+use crate::state::attribute::system::service::ServiceOperation;
+use crate::state::attribute::system::storage::StorageDesiredState;
+use crate::state::attribute::system::storage::StorageOperation;
+use crate::state::attribute::system::user::UserDesiredState;
+use crate::state::attribute::system::user::UserOperation;
+use crate::state::attribute::utilities::debug::DebugDesiredState;
+use crate::state::attribute::utilities::debug::DebugOperation;
+use crate::state::attribute::utilities::lineinfile::LineInFileDesiredState;
+use crate::state::attribute::utilities::lineinfile::LineInFileOperation;
+use crate::state::attribute::utilities::ping::PingDesiredState;
+use crate::state::attribute::utilities::ping::PingOperation;
+use crate::state::attribute::utilities::template::TemplateDesiredState;
+use crate::state::attribute::utilities::template::TemplateOperation;
 use crate::state::compliance::AttributeComplianceAssessment;
 use crate::state::compliance::AttributeComplianceResult;
 use crate::state::compliance::AttributeComplianceStatus;
 use crate::{
-    hosts::handlers::HostHandler,
-    hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout},
-    state::attribute::package::pacman::{PacmanApiCall, PacmanExpectedState},
+    hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout},
+    hosts::transports::Transport,
+    state::attribute::package::pacman::{PacmanDesiredState, PacmanOperation},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,7 +116,7 @@ use crate::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Attribute {
     pub name: Option<String>,
-    pub privilege: Privilege,
+    pub r#become: Become,
     detail: AttributeDetail,
     #[serde(default)]
     #[serde(with = "humantime_serde")]
@@ -127,12 +127,12 @@ pub struct Attribute {
 impl Attribute {
     pub fn from(
         detail: AttributeDetail,
-        privilege: Privilege,
+        r#become: Become,
         name: Option<String>,
         timeout: Option<Duration>,
     ) -> Attribute {
         Attribute {
-            privilege,
+            r#become,
             detail,
             name,
             timeout,
@@ -221,35 +221,35 @@ impl Attribute {
         }
     }
 
-    /// Result because the assessment might fail. If it succeeds, it will return either None (AKA already compliant) or Some(Vec of Remediation) (AKA what shall be done to reach the expected state).
-    pub async fn assess<Handler: HostHandler>(
+    /// Result because the assessment might fail. If it succeeds, it will return either None (AKA already compliant) or Some(Vec of Remediation) (AKA what shall be done to apply the desired state).
+    pub async fn assess<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
         self.detail
             .assess(
-                host_handler,
-                host_properties,
-                &self.privilege,
+                transport,
+                host_facts,
+                &self.r#become,
                 optional_secret_provider,
                 self.timeout(),
             )
             .await
     }
 
-    pub async fn reach_compliance<Handler: HostHandler>(
+    pub async fn apply_desired_state<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceResult, RegentError> {
         self.detail
-            .reach_compliance(
-                host_handler,
-                host_properties,
-                &self.privilege,
+            .apply_desired_state(
+                transport,
+                host_facts,
+                &self.r#become,
                 optional_secret_provider,
                 self.timeout(),
             )
@@ -275,266 +275,224 @@ impl Attribute {
         self
     }
 
-    pub fn apt(details: AptExpectedState, privilege: Privilege, name: Option<String>) -> Attribute {
-        Attribute::from(AttributeDetail::Apt(details), privilege, name, None)
+    pub fn apt(details: AptDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Apt(details), r#become, name, None)
     }
 
     pub fn pacman(
-        details: PacmanExpectedState,
-        privilege: Privilege,
+        details: PacmanDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Pacman(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Pacman(details), r#become, name, None)
     }
 
     pub fn yumdnf(
-        details: YumDnfExpectedState,
-        privilege: Privilege,
+        details: YumDnfDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::YumDnf(details), privilege, name, None)
+        Attribute::from(AttributeDetail::YumDnf(details), r#become, name, None)
     }
 
     pub fn command(
-        details: CommandExpectedState,
-        privilege: Privilege,
+        details: CommandDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Command(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Command(details), r#become, name, None)
     }
 
     pub fn service(
-        details: ServiceExpectedState,
-        privilege: Privilege,
+        details: ServiceDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Service(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Service(details), r#become, name, None)
     }
 
-    pub fn debug(
-        details: DebugExpectedState,
-        privilege: Privilege,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::Debug(details), privilege, name, None)
+    pub fn debug(details: DebugDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Debug(details), r#become, name, None)
     }
 
     pub fn lineinfile(
-        details: LineInFileExpectedState,
-        privilege: Privilege,
+        details: LineInFileDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::LineInFile(details), privilege, name, None)
+        Attribute::from(AttributeDetail::LineInFile(details), r#become, name, None)
     }
 
-    pub fn ping(
-        details: PingExpectedState,
-        privilege: Privilege,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::Ping(details), privilege, name, None)
+    pub fn ping(details: PingDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Ping(details), r#become, name, None)
     }
 
-    pub fn user(
-        details: UserExpectedState,
-        privilege: Privilege,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::User(details), privilege, name, None)
+    pub fn user(details: UserDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::User(details), r#become, name, None)
     }
 
-    pub fn group(
-        details: GroupExpectedState,
-        privilege: Privilege,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::Group(details), privilege, name, None)
+    pub fn group(details: GroupDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Group(details), r#become, name, None)
     }
 
-    pub fn cron(
-        details: CronExpectedState,
-        privilege: Privilege,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::Cron(details), privilege, name, None)
+    pub fn cron(details: CronDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Cron(details), r#become, name, None)
     }
 
     pub fn hostname(
-        details: HostnameExpectedState,
-        privilege: Privilege,
+        details: HostnameDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Hostname(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Hostname(details), r#become, name, None)
     }
 
     pub fn apt_repo(
-        details: AptRepoExpectedState,
-        privilege: Privilege,
+        details: AptRepoDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::AptRepo(details), privilege, name, None)
+        Attribute::from(AttributeDetail::AptRepo(details), r#become, name, None)
     }
 
     pub fn dnf_repo(
-        details: DnfRepoExpectedState,
-        privilege: Privilege,
+        details: DnfRepoDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::DnfRepo(details), privilege, name, None)
+        Attribute::from(AttributeDetail::DnfRepo(details), r#become, name, None)
     }
 
-    pub fn dns(details: DnsExpectedState, privilege: Privilege, name: Option<String>) -> Attribute {
-        Attribute::from(AttributeDetail::Dns(details), privilege, name, None)
+    pub fn dns(details: DnsDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Dns(details), r#become, name, None)
     }
 
-    pub fn dhcp(
-        details: DhcpExpectedState,
-        privilege: Privilege,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::Dhcp(details), privilege, name, None)
+    pub fn dhcp(details: DhcpDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Dhcp(details), r#become, name, None)
     }
 
     pub fn iptables(
-        details: IptablesExpectedState,
-        privilege: Privilege,
+        details: IptablesDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Iptables(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Iptables(details), r#become, name, None)
     }
 
     pub fn ollama(
-        details: OllamaExpectedState,
-        privilege: Privilege,
+        details: OllamaDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Ollama(details), privilege, name, None) // Used 'timeout' in 'from' method
+        Attribute::from(AttributeDetail::Ollama(details), r#become, name, None) // Used 'timeout' in 'from' method
     }
 
-    pub fn onnx(
-        details: OnnxExpectedState,
-        privilege: Privilege,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::Onnx(details), privilege, name, None)
+    pub fn onnx(details: OnnxDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Onnx(details), r#become, name, None)
     }
 
     pub fn template(
-        details: TemplateExpectedState,
-        privilege: Privilege,
+        details: TemplateDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Template(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Template(details), r#become, name, None)
     }
 
     pub fn docker(
-        details: DockerExpectedState,
-        privilege: Privilege,
+        details: DockerDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Docker(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Docker(details), r#become, name, None)
     }
 
     pub fn podman(
-        details: PodmanExpectedState,
-        privilege: Privilege,
+        details: PodmanDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Podman(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Podman(details), r#become, name, None)
     }
 
     pub fn apptainer(
-        details: ApptainerExpectedState,
-        privilege: Privilege,
+        details: ApptainerDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Apptainer(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Apptainer(details), r#become, name, None)
     }
 
     pub fn enroot(
-        details: EnrootExpectedState,
-        privilege: Privilege,
+        details: EnrootDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Enroot(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Enroot(details), r#become, name, None)
     }
     pub fn nvidia_driver(
-        details: NvidiaDriverExpectedState,
-        privilege: Privilege,
+        details: NvidiaDriverDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(
-            AttributeDetail::NvidiaDriver(details),
-            privilege,
-            name,
-            None,
-        )
+        Attribute::from(AttributeDetail::NvidiaDriver(details), r#become, name, None)
     }
     pub fn nvidia_container_toolkit(
-        details: NvidiaContainerToolkitExpectedState,
-        privilege: Privilege,
+        details: NvidiaContainerToolkitDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
         Attribute::from(
             AttributeDetail::NvidiaContainerToolkit(details),
-            privilege,
+            r#become,
             name,
             None,
         )
     }
 
     pub fn apple_mps(
-        details: AppleMpsExpectedState,
-        privilege: Privilege,
+        details: AppleMpsDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::AppleMps(details), privilege, name, None)
+        Attribute::from(AttributeDetail::AppleMps(details), r#become, name, None)
     }
 
     pub fn storage(
-        details: StorageExpectedState,
-        privilege: Privilege,
+        details: StorageDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::Storage(details), privilege, name, None)
+        Attribute::from(AttributeDetail::Storage(details), r#become, name, None)
     }
     pub fn fluentbit(
-        details: FluentBitExpectedState,
-        privilege: Privilege,
+        details: FluentBitDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(AttributeDetail::FluentBit(details), privilege, name, None)
+        Attribute::from(AttributeDetail::FluentBit(details), r#become, name, None)
     }
     pub fn node_exporter(
-        details: NodeExporterExpectedState,
-        privilege: Privilege,
+        details: NodeExporterDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
-        Attribute::from(
-            AttributeDetail::NodeExporter(details),
-            privilege,
-            name,
-            None,
-        )
+        Attribute::from(AttributeDetail::NodeExporter(details), r#become, name, None)
     }
     pub fn otel_collector(
-        details: OtelCollectorExpectedState,
-        privilege: Privilege,
+        details: OtelCollectorDesiredState,
+        r#become: Become,
         name: Option<String>,
     ) -> Attribute {
         Attribute::from(
             AttributeDetail::OtelCollector(details),
-            privilege,
+            r#become,
             name,
             None,
         )
     }
-    pub fn alloy(
-        details: AlloyExpectedState,
-        privilege: Privilege,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::Alloy(details), privilege, name, None)
+    pub fn alloy(details: AlloyDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Alloy(details), r#become, name, None)
     }
 }
 
@@ -542,38 +500,38 @@ impl Attribute {
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum AttributeDetail {
-    Apt(AptExpectedState),
-    AptRepo(AptRepoExpectedState),
-    YumDnf(YumDnfExpectedState),
-    DnfRepo(DnfRepoExpectedState),
-    Dns(DnsExpectedState),
-    Dhcp(DhcpExpectedState),
-    Pacman(PacmanExpectedState),
-    LineInFile(LineInFileExpectedState),
-    Debug(DebugExpectedState),
-    Ping(PingExpectedState),
-    Service(ServiceExpectedState),
-    Command(CommandExpectedState),
-    User(UserExpectedState),
-    Group(GroupExpectedState),
-    Cron(CronExpectedState),
-    Hostname(HostnameExpectedState),
-    Iptables(IptablesExpectedState),
-    Ollama(OllamaExpectedState),
-    Onnx(OnnxExpectedState),
-    Template(TemplateExpectedState),
-    Docker(DockerExpectedState),
-    Podman(PodmanExpectedState),
-    Apptainer(ApptainerExpectedState),
-    Enroot(EnrootExpectedState),
-    NvidiaDriver(NvidiaDriverExpectedState),
-    NvidiaContainerToolkit(NvidiaContainerToolkitExpectedState),
-    AppleMps(AppleMpsExpectedState),
-    Storage(StorageExpectedState),
-    FluentBit(FluentBitExpectedState),
-    NodeExporter(NodeExporterExpectedState),
-    OtelCollector(OtelCollectorExpectedState),
-    Alloy(AlloyExpectedState),
+    Apt(AptDesiredState),
+    AptRepo(AptRepoDesiredState),
+    YumDnf(YumDnfDesiredState),
+    DnfRepo(DnfRepoDesiredState),
+    Dns(DnsDesiredState),
+    Dhcp(DhcpDesiredState),
+    Pacman(PacmanDesiredState),
+    LineInFile(LineInFileDesiredState),
+    Debug(DebugDesiredState),
+    Ping(PingDesiredState),
+    Service(ServiceDesiredState),
+    Command(CommandDesiredState),
+    User(UserDesiredState),
+    Group(GroupDesiredState),
+    Cron(CronDesiredState),
+    Hostname(HostnameDesiredState),
+    Iptables(IptablesDesiredState),
+    Ollama(OllamaDesiredState),
+    Onnx(OnnxDesiredState),
+    Template(TemplateDesiredState),
+    Docker(DockerDesiredState),
+    Podman(PodmanDesiredState),
+    Apptainer(ApptainerDesiredState),
+    Enroot(EnrootDesiredState),
+    NvidiaDriver(NvidiaDriverDesiredState),
+    NvidiaContainerToolkit(NvidiaContainerToolkitDesiredState),
+    AppleMps(AppleMpsDesiredState),
+    Storage(StorageDesiredState),
+    FluentBit(FluentBitDesiredState),
+    NodeExporter(NodeExporterDesiredState),
+    OtelCollector(OtelCollectorDesiredState),
+    Alloy(AlloyDesiredState),
 }
 
 impl AttributeDetail {
@@ -614,22 +572,17 @@ impl AttributeDetail {
         }
     }
 
-    pub async fn assess<Handler: HostHandler>(
+    pub async fn assess<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
         timeout_duration: Duration,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
         match tokio_timeout(
             timeout_duration,
-            self.raw_assess(
-                host_handler,
-                host_properties,
-                privilege,
-                optional_secret_provider,
-            ),
+            self.raw_assess(transport, host_facts, r#become, optional_secret_provider),
         )
         .await
         {
@@ -644,353 +597,188 @@ impl AttributeDetail {
         }
     }
 
-    pub async fn raw_assess<Handler: HostHandler>(
+    pub async fn raw_assess<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
         match self {
-            AttributeDetail::Apt(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Apt(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::AptRepo(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::AptRepo(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::YumDnf(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::YumDnf(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::DnfRepo(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::DnfRepo(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Dns(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Dns(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Dhcp(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Dhcp(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Pacman(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Pacman(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::LineInFile(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::LineInFile(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Debug(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Debug(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Ping(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Ping(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Service(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Service(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Command(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Command(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::User(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::User(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Group(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Group(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Cron(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Cron(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Hostname(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Hostname(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Iptables(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Iptables(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Ollama(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Ollama(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Onnx(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Onnx(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Template(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Template(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Docker(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Docker(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Podman(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Podman(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Apptainer(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Apptainer(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Enroot(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Enroot(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::NvidiaDriver(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::NvidiaDriver(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::NvidiaContainerToolkit(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::NvidiaContainerToolkit(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::AppleMps(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::AppleMps(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Storage(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Storage(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::FluentBit(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::FluentBit(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::NodeExporter(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::NodeExporter(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::OtelCollector(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::OtelCollector(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Alloy(expected_state_criteria) => {
-                expected_state_criteria
-                    .assess_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
-                        optional_secret_provider,
-                    )
+            AttributeDetail::Alloy(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
         }
     }
 
-    pub async fn reach_compliance<Handler: HostHandler>(
+    pub async fn apply_desired_state<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
         timeout_duration: Duration,
     ) -> Result<AttributeComplianceResult, RegentError> {
         let raw_assesment_result = match tokio_timeout(
             timeout_duration,
-            self.raw_assess(
-                host_handler,
-                host_properties,
-                privilege,
-                optional_secret_provider,
-            ),
+            self.raw_assess(transport, host_facts, r#become, optional_secret_provider),
         )
         .await
         {
@@ -1005,20 +793,20 @@ impl AttributeDetail {
         };
         match raw_assesment_result {
             Ok(attribute_compliance) => {
-                info!(timeout = ?timeout_duration, "Start of reach compliance try");
+                info!(timeout = ?timeout_duration, "Start of apply try");
                 match tokio_timeout(
                     timeout_duration,
-                    self.raw_reach_compliance(
-                        host_handler,
-                        host_properties,
-                        privilege,
+                    self.raw_apply_desired_state(
+                        transport,
+                        host_facts,
+                        r#become,
                         optional_secret_provider,
                         attribute_compliance,
                     ),
                 )
                 .await
                 {
-                    Ok(raw_compliance_reaching_result) => raw_compliance_reaching_result,
+                    Ok(raw_apply_result) => raw_apply_result,
                     Err(_details) => {
                         error!(timeout = ?timeout_duration, "Timeout elapsed");
                         return Err(RegentError::TimeOutReached(format!(
@@ -1032,17 +820,17 @@ impl AttributeDetail {
         }
     }
 
-    pub async fn raw_reach_compliance<Handler: HostHandler>(
+    pub async fn raw_apply_desired_state<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
         attribute_compliance: AttributeComplianceAssessment,
     ) -> Result<AttributeComplianceResult, RegentError> {
         match attribute_compliance {
             AttributeComplianceAssessment::Compliant => Ok(AttributeComplianceResult::from(
-                AttributeComplianceStatus::AlreadyCompliant,
+                AttributeComplianceStatus::Compliant,
                 None,
             )),
             AttributeComplianceAssessment::NonCompliant(remediations) => {
@@ -1052,424 +840,420 @@ impl AttributeDetail {
                     )));
                 }
 
-                let mut actions_taken: Vec<(Remediation, InternalApiCallOutcome)> = Vec::new();
+                let mut changes: Vec<(Remediation, InternalOperationOutcome)> = Vec::new();
 
                 for remediation_ref in remediations.iter() {
-                    let (remediation, internal_api_call_outcome) = match remediation_ref {
-                        Remediation::None(message) => {
-                            return Err(RegentError::InternalLogicError(format!(
-                                "Remediation::None({}) : get rid of this",
-                                message
-                            )));
-                        }
-                        Remediation::Pacman(attribute_api_call) => match attribute_api_call
-                            .call(host_handler, host_properties, optional_secret_provider)
-                            .await
-                        {
-                            Ok(internal_api_call_outcome) => {
-                                (remediation_ref.clone(), internal_api_call_outcome)
+                    let (remediation, internal_operation_outcome) =
+                        match remediation_ref {
+                            Remediation::None(message) => {
+                                return Err(RegentError::InternalLogicError(format!(
+                                    "Remediation::None({}) : get rid of this",
+                                    message
+                                )));
                             }
-                            Err(details) => {
-                                return Err(details);
-                            }
-                        },
-                        Remediation::Apt(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
+                            Remediation::Pacman(attribute_operation) => match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
                                 }
                                 Err(details) => {
                                     return Err(details);
                                 }
+                            },
+                            Remediation::Apt(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
                             }
-                        }
-                        Remediation::AptRepo(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
+                            Remediation::AptRepo(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::YumDnf(attribute_operation) => match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
                                 }
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            }
-                        }
-                        Remediation::YumDnf(attribute_api_call) => match attribute_api_call
-                            .call(host_handler, host_properties, optional_secret_provider)
-                            .await
-                        {
-                            Ok(internal_api_call_outcome) => {
-                                (remediation_ref.clone(), internal_api_call_outcome)
-                            }
-                            Err(details) => {
-                                return Err(details);
-                            }
-                        },
-                        Remediation::DnfRepo(attribute_api_call) => match attribute_api_call
-                            .call(host_handler, host_properties, optional_secret_provider)
-                            .await
-                        {
-                            Ok(internal_api_call_outcome) => {
-                                (remediation_ref.clone(), internal_api_call_outcome)
-                            }
-                            Err(details) => {
-                                return Err(details);
-                            }
-                        },
-                        Remediation::Dns(attribute_api_call) => match attribute_api_call
-                            .call(host_handler, host_properties, optional_secret_provider)
-                            .await
-                        {
-                            Ok(internal_api_call_outcome) => {
-                                (remediation_ref.clone(), internal_api_call_outcome)
-                            }
-                            Err(details) => {
-                                return Err(details);
-                            }
-                        },
-                        Remediation::LineInFile(attribute_api_call) => match attribute_api_call
-                            .call(host_handler, host_properties, optional_secret_provider)
-                            .await
-                        {
-                            Ok(internal_api_call_outcome) => {
-                                (remediation_ref.clone(), internal_api_call_outcome)
-                            }
-                            Err(details) => {
-                                return Err(details);
-                            }
-                        },
-                        Remediation::Debug(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
+                            },
+                            Remediation::DnfRepo(attribute_operation) => match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
                                 }
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            }
-                        }
-                        Remediation::Ping(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
+                            },
+                            Remediation::Dns(attribute_operation) => match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
                                 }
                                 Err(details) => {
                                     return Err(details);
                                 }
+                            },
+                            Remediation::LineInFile(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
                             }
-                        }
-                        Remediation::Service(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
+                            Remediation::Debug(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Ping(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Service(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Command(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::User(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Group(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Cron(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Hostname(attribute_operation) => match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
                                 }
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            }
-                        }
-                        Remediation::Command(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
+                            },
+                            Remediation::Iptables(attribute_operation) => match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
                                 }
                                 Err(details) => {
                                     return Err(details);
                                 }
+                            },
+                            Remediation::Ollama(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
                             }
-                        }
-                        Remediation::User(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
+                            Remediation::Onnx(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Template(attribute_operation) => match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
                                 }
                                 Err(details) => {
                                     return Err(details);
                                 }
+                            },
+                            Remediation::Docker(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
                             }
-                        }
-                        Remediation::Group(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
+                            Remediation::Podman(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Apptainer(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::Enroot(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::NvidiaDriver(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::NvidiaContainerToolkit(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
+                                }
+                            }
+                            Remediation::AppleMps(attribute_operation) => match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
                                 .await
                             {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
                                 }
                                 Err(details) => {
                                     return Err(details);
                                 }
-                            }
-                        }
-                        Remediation::Cron(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::Hostname(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
+                            },
+                            Remediation::Storage(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
                                 }
                             }
-                        }
-                        Remediation::Iptables(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::Ollama(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
+                            Remediation::FluentBit(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
                                 }
                             }
-                        }
-                        Remediation::Onnx(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::Template(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
+                            Remediation::NodeExporter(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
                                 }
                             }
-                        }
-                        Remediation::Docker(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::Podman(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
+                            Remediation::OtelCollector(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
                                 }
                             }
-                        }
-                        Remediation::Apptainer(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::Enroot(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
+                            Remediation::Alloy(attribute_operation) => {
+                                match attribute_operation
+                                    .call(transport, host_facts, optional_secret_provider)
+                                    .await
+                                {
+                                    Ok(internal_operation_outcome) => {
+                                        (remediation_ref.clone(), internal_operation_outcome)
+                                    }
+                                    Err(details) => {
+                                        return Err(details);
+                                    }
                                 }
                             }
-                        }
-                        Remediation::NvidiaDriver(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::NvidiaContainerToolkit(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::AppleMps(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::Storage(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::FluentBit(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::NodeExporter(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::OtelCollector(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                        Remediation::Alloy(attribute_api_call) => {
-                            match attribute_api_call
-                                .call(host_handler, host_properties, optional_secret_provider)
-                                .await
-                            {
-                                Ok(internal_api_call_outcome) => {
-                                    (remediation_ref.clone(), internal_api_call_outcome)
-                                }
-                                Err(details) => {
-                                    return Err(details);
-                                }
-                            }
-                        }
-                    };
+                        };
 
-                    actions_taken.push((remediation, internal_api_call_outcome.clone()));
+                    changes.push((remediation, internal_operation_outcome.clone()));
 
-                    if let InternalApiCallOutcome::Failure(_detail) = &internal_api_call_outcome {
+                    if let InternalOperationOutcome::Failure(_detail) = &internal_operation_outcome
+                    {
                         return Ok(AttributeComplianceResult::from(
-                            AttributeComplianceStatus::FailedReachedCompliance,
-                            Some(actions_taken),
+                            AttributeComplianceStatus::Failed,
+                            Some(changes),
                         ));
                     }
                 }
 
                 Ok(AttributeComplianceResult::from(
-                    AttributeComplianceStatus::ReachedCompliance,
-                    Some(actions_taken),
+                    AttributeComplianceStatus::Remediated,
+                    Some(changes),
                 ))
             }
             AttributeComplianceAssessment::NonCompliantFatal(details) => {
@@ -1483,40 +1267,40 @@ impl AttributeDetail {
 
     pub fn check(&self) -> Result<(), RegentError> {
         match self {
-            AttributeDetail::Apt(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::AptRepo(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::YumDnf(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Dns(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Dhcp(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::DnfRepo(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Pacman(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::LineInFile(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Debug(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Ping(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Service(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Command(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::User(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Group(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Cron(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Hostname(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Iptables(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Ollama(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Onnx(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Template(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Docker(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Podman(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Apptainer(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Enroot(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::NvidiaDriver(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::NvidiaContainerToolkit(expected_state_block) => {
-                expected_state_block.check()
+            AttributeDetail::Apt(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::AptRepo(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::YumDnf(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Dns(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Dhcp(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::DnfRepo(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Pacman(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::LineInFile(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Debug(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Ping(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Service(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Command(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::User(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Group(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Cron(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Hostname(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Iptables(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Ollama(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Onnx(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Template(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Docker(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Podman(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Apptainer(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Enroot(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::NvidiaDriver(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::NvidiaContainerToolkit(desired_state_block) => {
+                desired_state_block.check()
             }
-            AttributeDetail::AppleMps(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Storage(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::FluentBit(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::NodeExporter(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::OtelCollector(expected_state_block) => expected_state_block.check(),
-            AttributeDetail::Alloy(expected_state_block) => expected_state_block.check(),
+            AttributeDetail::AppleMps(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Storage(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::FluentBit(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::NodeExporter(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::OtelCollector(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Alloy(desired_state_block) => desired_state_block.check(),
         }
     }
 }
@@ -1524,89 +1308,89 @@ impl AttributeDetail {
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Remediation {
     None(String),
-    Pacman(PacmanApiCall),
-    Apt(AptApiCall),
-    AptRepo(AptRepoApiCall),
-    YumDnf(YumDnfApiCall),
-    DnfRepo(DnfRepoApiCall),
-    Dns(DnsApiCall),
-    LineInFile(LineInFileApiCall),
-    Debug(DebugApiCall),
-    Ping(PingApiCall),
-    Service(ServiceApiCall),
-    Command(CommandApiCall),
-    User(UserApiCall),
-    Group(GroupApiCall),
-    Cron(CronApiCall),
-    Hostname(HostnameApiCall),
-    Iptables(IptablesApiCall),
-    Ollama(OllamaApiCall),
-    Onnx(OnnxApiCall),
-    Template(TemplateApiCall),
-    Docker(DockerApiCall),
-    Podman(PodmanApiCall),
-    Apptainer(ApptainerApiCall),
-    Enroot(EnrootApiCall),
-    NvidiaDriver(NvidiaDriverApiCall),
-    NvidiaContainerToolkit(NvidiaContainerToolkitApiCall),
-    AppleMps(AppleMpsApiCall),
-    Storage(StorageApiCall),
-    FluentBit(FluentBitApiCall),
-    NodeExporter(NodeExporterApiCall),
-    OtelCollector(OtelCollectorApiCall),
-    Alloy(AlloyApiCall),
+    Pacman(PacmanOperation),
+    Apt(AptOperation),
+    AptRepo(AptRepoOperation),
+    YumDnf(YumDnfOperation),
+    DnfRepo(DnfRepoOperation),
+    Dns(DnsOperation),
+    LineInFile(LineInFileOperation),
+    Debug(DebugOperation),
+    Ping(PingOperation),
+    Service(ServiceOperation),
+    Command(CommandOperation),
+    User(UserOperation),
+    Group(GroupOperation),
+    Cron(CronOperation),
+    Hostname(HostnameOperation),
+    Iptables(IptablesOperation),
+    Ollama(OllamaOperation),
+    Onnx(OnnxOperation),
+    Template(TemplateOperation),
+    Docker(DockerOperation),
+    Podman(PodmanOperation),
+    Apptainer(ApptainerOperation),
+    Enroot(EnrootOperation),
+    NvidiaDriver(NvidiaDriverOperation),
+    NvidiaContainerToolkit(NvidiaContainerToolkitOperation),
+    AppleMps(AppleMpsOperation),
+    Storage(StorageOperation),
+    FluentBit(FluentBitOperation),
+    NodeExporter(NodeExporterOperation),
+    OtelCollector(OtelCollectorOperation),
+    Alloy(AlloyOperation),
 }
 
 impl std::fmt::Debug for Remediation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Remediation::None(details) => write!(f, "{}", details),
-            Remediation::Pacman(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Apt(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::AptRepo(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::YumDnf(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Dns(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::DnfRepo(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::LineInFile(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Debug(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Ping(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Service(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Command(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::User(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Group(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Cron(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Hostname(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Iptables(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Ollama(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Onnx(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Template(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Docker(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Podman(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Apptainer(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Enroot(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::NvidiaDriver(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::NvidiaContainerToolkit(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::AppleMps(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Storage(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::FluentBit(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::NodeExporter(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::OtelCollector(api_call) => write!(f, "{}", api_call.display()),
-            Remediation::Alloy(api_call) => write!(f, "{}", api_call.display()),
+            Remediation::Pacman(operation) => write!(f, "{}", operation.display()),
+            Remediation::Apt(operation) => write!(f, "{}", operation.display()),
+            Remediation::AptRepo(operation) => write!(f, "{}", operation.display()),
+            Remediation::YumDnf(operation) => write!(f, "{}", operation.display()),
+            Remediation::Dns(operation) => write!(f, "{}", operation.display()),
+            Remediation::DnfRepo(operation) => write!(f, "{}", operation.display()),
+            Remediation::LineInFile(operation) => write!(f, "{}", operation.display()),
+            Remediation::Debug(operation) => write!(f, "{}", operation.display()),
+            Remediation::Ping(operation) => write!(f, "{}", operation.display()),
+            Remediation::Service(operation) => write!(f, "{}", operation.display()),
+            Remediation::Command(operation) => write!(f, "{}", operation.display()),
+            Remediation::User(operation) => write!(f, "{}", operation.display()),
+            Remediation::Group(operation) => write!(f, "{}", operation.display()),
+            Remediation::Cron(operation) => write!(f, "{}", operation.display()),
+            Remediation::Hostname(operation) => write!(f, "{}", operation.display()),
+            Remediation::Iptables(operation) => write!(f, "{}", operation.display()),
+            Remediation::Ollama(operation) => write!(f, "{}", operation.display()),
+            Remediation::Onnx(operation) => write!(f, "{}", operation.display()),
+            Remediation::Template(operation) => write!(f, "{}", operation.display()),
+            Remediation::Docker(operation) => write!(f, "{}", operation.display()),
+            Remediation::Podman(operation) => write!(f, "{}", operation.display()),
+            Remediation::Apptainer(operation) => write!(f, "{}", operation.display()),
+            Remediation::Enroot(operation) => write!(f, "{}", operation.display()),
+            Remediation::NvidiaDriver(operation) => write!(f, "{}", operation.display()),
+            Remediation::NvidiaContainerToolkit(operation) => write!(f, "{}", operation.display()),
+            Remediation::AppleMps(operation) => write!(f, "{}", operation.display()),
+            Remediation::Storage(operation) => write!(f, "{}", operation.display()),
+            Remediation::FluentBit(operation) => write!(f, "{}", operation.display()),
+            Remediation::NodeExporter(operation) => write!(f, "{}", operation.display()),
+            Remediation::OtelCollector(operation) => write!(f, "{}", operation.display()),
+            Remediation::Alloy(operation) => write!(f, "{}", operation.display()),
         }
     }
 }
 
 impl Remediation {
-    pub async fn reach_compliance<Handler: HostHandler>(
+    pub async fn apply_desired_state<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
         timeout_duration: Duration,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
+    ) -> Result<InternalOperationOutcome, RegentError> {
         match tokio_timeout(
             timeout_duration,
-            self.raw_reach_compliance(host_handler, host_properties, optional_secret_provider),
+            self.raw_apply_desired_state(transport, host_facts, optional_secret_provider),
         )
         .await
         {
@@ -1621,12 +1405,12 @@ impl Remediation {
         }
     }
 
-    pub async fn raw_reach_compliance<Handler: HostHandler>(
+    pub async fn raw_apply_desired_state<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
+    ) -> Result<InternalOperationOutcome, RegentError> {
         match self {
             Remediation::None(_) => {
                 // This case should not occur here according to current logic
@@ -1634,159 +1418,159 @@ impl Remediation {
                     "Unexpected remediation",
                 )))
             }
-            Remediation::Pacman(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Pacman(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Apt(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Apt(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::AptRepo(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::AptRepo(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::YumDnf(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::YumDnf(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::DnfRepo(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::DnfRepo(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Dns(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Dns(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::LineInFile(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::LineInFile(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Debug(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Debug(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Ping(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Ping(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Service(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Service(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Command(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Command(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::User(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::User(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Group(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Group(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Cron(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Cron(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Hostname(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Hostname(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Iptables(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Iptables(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Ollama(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Ollama(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Onnx(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Onnx(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Template(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Template(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Docker(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Docker(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Podman(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Podman(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Apptainer(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Apptainer(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Enroot(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Enroot(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::NvidiaDriver(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::NvidiaDriver(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::NvidiaContainerToolkit(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::NvidiaContainerToolkit(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::AppleMps(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::AppleMps(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Storage(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Storage(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::FluentBit(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::FluentBit(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::NodeExporter(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::NodeExporter(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::OtelCollector(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::OtelCollector(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
-            Remediation::Alloy(api_call) => {
-                api_call
-                    .call(host_handler, host_properties, optional_secret_provider)
+            Remediation::Alloy(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
                     .await
             }
         }
@@ -1795,37 +1579,37 @@ impl Remediation {
     pub fn display(&self) -> String {
         match self {
             Remediation::None(s) => format!("None({})", s),
-            Remediation::Pacman(api_call) => api_call.display(),
-            Remediation::Apt(api_call) => api_call.display(),
-            Remediation::AptRepo(api_call) => api_call.display(),
-            Remediation::YumDnf(api_call) => api_call.display(),
-            Remediation::DnfRepo(api_call) => api_call.display(),
-            Remediation::Dns(api_call) => api_call.display(),
-            Remediation::LineInFile(api_call) => api_call.display(),
-            Remediation::Debug(api_call) => api_call.display(),
-            Remediation::Ping(api_call) => api_call.display(),
-            Remediation::Service(api_call) => api_call.display(),
-            Remediation::Command(api_call) => api_call.display(),
-            Remediation::User(api_call) => api_call.display(),
-            Remediation::Group(api_call) => api_call.display(),
-            Remediation::Cron(api_call) => api_call.display(),
-            Remediation::Hostname(api_call) => api_call.display(),
-            Remediation::Iptables(api_call) => api_call.display(),
-            Remediation::Ollama(api_call) => api_call.display(),
-            Remediation::Onnx(api_call) => api_call.display(),
-            Remediation::Template(api_call) => api_call.display(),
-            Remediation::Docker(api_call) => api_call.display(),
-            Remediation::Podman(api_call) => api_call.display(),
-            Remediation::Apptainer(api_call) => api_call.display(),
-            Remediation::Enroot(api_call) => api_call.display(),
-            Remediation::NvidiaDriver(api_call) => api_call.display(),
-            Remediation::NvidiaContainerToolkit(api_call) => api_call.display(),
-            Remediation::AppleMps(api_call) => api_call.display(),
-            Remediation::Storage(api_call) => api_call.display(),
-            Remediation::FluentBit(api_call) => api_call.display(),
-            Remediation::NodeExporter(api_call) => api_call.display(),
-            Remediation::OtelCollector(api_call) => api_call.display(),
-            Remediation::Alloy(api_call) => api_call.display(),
+            Remediation::Pacman(operation) => operation.display(),
+            Remediation::Apt(operation) => operation.display(),
+            Remediation::AptRepo(operation) => operation.display(),
+            Remediation::YumDnf(operation) => operation.display(),
+            Remediation::DnfRepo(operation) => operation.display(),
+            Remediation::Dns(operation) => operation.display(),
+            Remediation::LineInFile(operation) => operation.display(),
+            Remediation::Debug(operation) => operation.display(),
+            Remediation::Ping(operation) => operation.display(),
+            Remediation::Service(operation) => operation.display(),
+            Remediation::Command(operation) => operation.display(),
+            Remediation::User(operation) => operation.display(),
+            Remediation::Group(operation) => operation.display(),
+            Remediation::Cron(operation) => operation.display(),
+            Remediation::Hostname(operation) => operation.display(),
+            Remediation::Iptables(operation) => operation.display(),
+            Remediation::Ollama(operation) => operation.display(),
+            Remediation::Onnx(operation) => operation.display(),
+            Remediation::Template(operation) => operation.display(),
+            Remediation::Docker(operation) => operation.display(),
+            Remediation::Podman(operation) => operation.display(),
+            Remediation::Apptainer(operation) => operation.display(),
+            Remediation::Enroot(operation) => operation.display(),
+            Remediation::NvidiaDriver(operation) => operation.display(),
+            Remediation::NvidiaContainerToolkit(operation) => operation.display(),
+            Remediation::AppleMps(operation) => operation.display(),
+            Remediation::Storage(operation) => operation.display(),
+            Remediation::FluentBit(operation) => operation.display(),
+            Remediation::NodeExporter(operation) => operation.display(),
+            Remediation::OtelCollector(operation) => operation.display(),
+            Remediation::Alloy(operation) => operation.display(),
         }
     }
 }

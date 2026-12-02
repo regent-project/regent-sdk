@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for GroupApiCall {
-    type Out = crate::proto::GroupApiCall;
+impl crate::proto::convert::IntoProtoValue for GroupOperation {
+    type Out = crate::proto::GroupOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::GroupApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::GroupOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for GroupApiCall {
-    type In = ::protobuf::View<'a, crate::proto::GroupApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for GroupOperation {
+    type In = ::protobuf::View<'a, crate::proto::GroupOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "GroupApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "GroupOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "GroupApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "GroupOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for GroupApiCall {
+impl crate::proto::convert::ProtoSample for GroupOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for GroupApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_group_api_call() {
-    for sample in <GroupApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_group_operation() {
+    for sample in <GroupOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for GroupModuleInternalApiCall {
-    type Out = crate::proto::GroupModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for GroupInternalOperation {
+    type Out = crate::proto::GroupInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::GroupModuleInternalApiCall::new();
+        let mut m = crate::proto::GroupInternalOperation::new();
         match self {
             Self::Add {
                 groupname,
@@ -74,7 +74,7 @@ impl crate::proto::convert::IntoProtoValue for GroupModuleInternalApiCall {
                 system,
                 local,
             } => {
-                let mut c = crate::proto::GroupModuleInternalApiCall_Add::new();
+                let mut c = crate::proto::GroupInternalOperation_Add::new();
                 c.set_groupname(::std::clone::Clone::clone(groupname));
                 if let ::std::option::Option::Some(x0) = gid {
                     c.set_gid(*(x0));
@@ -93,13 +93,13 @@ impl crate::proto::convert::IntoProtoValue for GroupModuleInternalApiCall {
                 m.set_add(c);
             }
             Self::ModifyGid { groupname, gid } => {
-                let mut c = crate::proto::GroupModuleInternalApiCall_ModifyGid::new();
+                let mut c = crate::proto::GroupInternalOperation_ModifyGid::new();
                 c.set_groupname(::std::clone::Clone::clone(groupname));
                 c.set_gid(*(gid));
                 m.set_modify_gid(c);
             }
             Self::ModifyMembers { groupname, members } => {
-                let mut c = crate::proto::GroupModuleInternalApiCall_ModifyMembers::new();
+                let mut c = crate::proto::GroupInternalOperation_ModifyMembers::new();
                 c.set_groupname(::std::clone::Clone::clone(groupname));
                 for x0 in (members).iter() {
                     c.members_mut().push(::std::clone::Clone::clone(x0));
@@ -107,7 +107,7 @@ impl crate::proto::convert::IntoProtoValue for GroupModuleInternalApiCall {
                 m.set_modify_members(c);
             }
             Self::Delete { groupname, local } => {
-                let mut c = crate::proto::GroupModuleInternalApiCall_Delete::new();
+                let mut c = crate::proto::GroupInternalOperation_Delete::new();
                 c.set_groupname(::std::clone::Clone::clone(groupname));
                 c.set_local(*(local));
                 m.set_delete(c);
@@ -117,9 +117,9 @@ impl crate::proto::convert::IntoProtoValue for GroupModuleInternalApiCall {
     }
 }
 
-impl GroupModuleInternalApiCall {
+impl GroupInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::GroupModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::GroupInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.add_opt() {
             return ::std::result::Result::Ok(Self::Add {
@@ -168,20 +168,20 @@ impl GroupModuleInternalApiCall {
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "GroupModuleInternalApiCall",
+            "GroupInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for GroupModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::GroupModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for GroupInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::GroupInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for GroupModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for GroupInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Add {
@@ -211,10 +211,8 @@ impl crate::proto::convert::ProtoSample for GroupModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_group_module_internal_api_call() {
-    for sample in
-        <GroupModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
-    {
+fn proto_roundtrip_group_internal_operation() {
+    for sample in <GroupInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

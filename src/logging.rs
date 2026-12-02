@@ -32,7 +32,7 @@
 //! {"timestamp":"2026-11-14T09:23:15.123456Z","level":"info","service":"reg",
 //!  "target":"regent_sdk::live::output","message":"output","span":"remediation",
 //!  "spans":["run","attribute","remediation"],"run_id":"7F3C0A19B2D4E6F8",
-//!  "host_id":"web1","job":"reach","seq":42,"event":"output","exec_id":3,
+//!  "host_id":"web1","mode":"apply","seq":42,"event":"output","exec_id":3,
 //!  "stream":"stdout","line":"Setting up nginx (1.26.0-1) ..."}
 //! ```
 //!

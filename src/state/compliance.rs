@@ -1,89 +1,89 @@
 use serde::{Deserialize, Serialize};
 
 use crate::attribute::RemediationsList;
-use crate::{hosts::managed_host::InternalApiCallOutcome, state::attribute::Remediation};
+use crate::{hosts::managed_host::InternalOperationOutcome, state::attribute::Remediation};
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct ManagedHostStatus {
     pub state: HostStatus,
-    actions_taken: Option<Vec<Action>>,
+    changes: Option<Vec<Change>>,
 }
 
 impl ManagedHostStatus {
-    pub fn already_compliant() -> Self {
+    pub fn compliant() -> Self {
         Self {
-            state: HostStatus::AlreadyCompliant,
-            actions_taken: None,
+            state: HostStatus::Compliant,
+            changes: None,
         }
     }
 
-    pub fn not_compliant(remediations: Vec<Remediation>) -> Self {
+    pub fn non_compliant(remediations: Vec<Remediation>) -> Self {
         Self {
-            state: HostStatus::NotCompliant,
-            actions_taken: Some(
+            state: HostStatus::NonCompliant,
+            changes: Some(
                 remediations
                     .into_iter()
-                    .map(|remediation| Action::from(remediation, None))
+                    .map(|remediation| Change::from(remediation, None))
                     .collect(),
             ),
         }
     }
 
-    pub fn reach_compliance_success(actions: Vec<Action>) -> Self {
+    pub fn remediated(actions: Vec<Change>) -> Self {
         Self {
-            state: HostStatus::ReachComplianceSuccess,
-            actions_taken: Some(actions),
+            state: HostStatus::Remediated,
+            changes: Some(actions),
         }
     }
 
-    pub fn reach_compliance_failed(actions: Vec<Action>) -> Self {
+    pub fn failed(actions: Vec<Change>) -> Self {
         Self {
-            state: HostStatus::ReachComplianceFailed,
-            actions_taken: Some(actions),
+            state: HostStatus::Failed,
+            changes: Some(actions),
         }
     }
 
-    /// The run was aborted through its cancellation token (see
+    /// The run was cancelled through its cancellation token (see
     /// [`crate::task::RegentTask::run_with_cancellation`]).
     ///
     /// `actions` are, for a remediation, the actions performed before the abort (the
     /// action in progress always completes first); for an assessment, the
     /// remediations found before the abort (not applied).
-    pub fn aborted(actions: Vec<Action>) -> Self {
+    pub fn cancelled(actions: Vec<Change>) -> Self {
         Self {
-            state: HostStatus::Aborted,
-            actions_taken: Some(actions),
+            state: HostStatus::Cancelled,
+            changes: Some(actions),
         }
     }
 
-    pub fn is_already_compliant(&self) -> bool {
-        matches!(self.state, HostStatus::AlreadyCompliant)
+    pub fn is_compliant(&self) -> bool {
+        matches!(self.state, HostStatus::Compliant)
     }
 
-    pub fn is_not_compliant(&self) -> bool {
-        matches!(self.state, HostStatus::NotCompliant)
+    pub fn is_non_compliant(&self) -> bool {
+        matches!(self.state, HostStatus::NonCompliant)
     }
 
-    pub fn is_reach_compliance_success(&self) -> bool {
-        matches!(self.state, HostStatus::ReachComplianceSuccess)
+    pub fn is_remediated(&self) -> bool {
+        matches!(self.state, HostStatus::Remediated)
     }
 
-    pub fn is_reach_compliance_failed(&self) -> bool {
-        matches!(self.state, HostStatus::ReachComplianceFailed)
+    pub fn is_failed(&self) -> bool {
+        matches!(self.state, HostStatus::Failed)
     }
 
-    /// The run was aborted before completion; see [`ManagedHostStatus::aborted`].
-    pub fn is_aborted(&self) -> bool {
-        matches!(self.state, HostStatus::Aborted)
+    /// The run was cancelled before completion; see [`ManagedHostStatus::cancelled`].
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self.state, HostStatus::Cancelled)
     }
 
     pub fn all_remediations(&self) -> Vec<Remediation> {
         // TODO : improve this by returning Option or Result
-        if let None = self.actions_taken {
+        if let None = self.changes {
             return Vec::new();
         }
 
-        let all_remediations: Vec<Remediation> = match self.actions_taken.as_ref() {
+        let all_remediations: Vec<Remediation> = match self.changes.as_ref() {
             Some(actions) => actions
                 .iter()
                 .filter_map(|action| match &action.remediation {
@@ -97,26 +97,26 @@ impl ManagedHostStatus {
         all_remediations
     }
 
-    pub fn actions_taken(&self) -> Vec<(Remediation, InternalApiCallOutcome)> {
+    pub fn changes(&self) -> Vec<(Remediation, InternalOperationOutcome)> {
         // TODO : improve this by returning Option or Result
-        match &self.actions_taken {
+        match &self.changes {
             None => {
                 return Vec::new();
             }
             Some(actions) => {
-                let mut actions_taken: Vec<(Remediation, InternalApiCallOutcome)> = Vec::new();
+                let mut changes: Vec<(Remediation, InternalOperationOutcome)> = Vec::new();
 
                 for action in actions {
-                    match &action.action_result {
-                        Some(action_result) => {
-                            actions_taken.push((action.remediation.clone(), action_result.clone()));
+                    match &action.result {
+                        Some(result) => {
+                            changes.push((action.remediation.clone(), result.clone()));
                         }
                         None => {
                             break;
                         }
                     }
                 }
-                actions_taken
+                changes
             }
         }
     }
@@ -124,26 +124,26 @@ impl ManagedHostStatus {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum HostStatus {
-    AlreadyCompliant,
-    NotCompliant,
-    ReachComplianceFailed,
-    ReachComplianceSuccess,
+    Compliant,
+    NonCompliant,
+    Failed,
+    Remediated,
     /// The run was stopped through its cancellation token before completing.
-    Aborted,
+    Cancelled,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Action {
+pub struct Change {
     remediation: Remediation,
-    // action_result is Option since it can not have been tried yet
-    action_result: Option<InternalApiCallOutcome>,
+    // result is Option since it can not have been tried yet
+    result: Option<InternalOperationOutcome>,
 }
 
-impl Action {
-    pub fn from(remediation: Remediation, action_result: Option<InternalApiCallOutcome>) -> Self {
+impl Change {
+    pub fn from(remediation: Remediation, result: Option<InternalOperationOutcome>) -> Self {
         Self {
             remediation,
-            action_result,
+            result,
         }
     }
 }
@@ -173,13 +173,13 @@ impl AttributeComplianceAssessment {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AttributeComplianceResult {
     status: AttributeComplianceStatus,
-    details: Option<Vec<(Remediation, InternalApiCallOutcome)>>,
+    details: Option<Vec<(Remediation, InternalOperationOutcome)>>,
 }
 
 impl AttributeComplianceResult {
     pub fn from(
         status: AttributeComplianceStatus,
-        details: Option<Vec<(Remediation, InternalApiCallOutcome)>>,
+        details: Option<Vec<(Remediation, InternalOperationOutcome)>>,
     ) -> Self {
         AttributeComplianceResult { status, details }
     }
@@ -187,11 +187,11 @@ impl AttributeComplianceResult {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum AttributeComplianceStatus {
-    AlreadyCompliant,
-    ReachedCompliance,
+    Compliant,
+    Remediated,
     NonCompliant,
     NonCompliantFatal(String),
-    FailedReachedCompliance,
+    Failed,
 }
 
 #[cfg(feature = "proto")]

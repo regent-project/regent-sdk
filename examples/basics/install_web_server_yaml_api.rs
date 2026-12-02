@@ -1,4 +1,4 @@
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
 
@@ -10,7 +10,7 @@ async fn main() {
     let host_description = r#"---
 Id: <host-id>
 Endpoint: <host-endpoint>:<port>
-HostConnectionMethod: !Localhost
+Connection: !Localhost
   UserKind: CurrentUser
 "#;
 
@@ -22,20 +22,20 @@ HostConnectionMethod: !Localhost
 
     assert!(managed_host.connect().await.is_ok());
 
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: apache2 package is installed
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Apt
       Package: apache2
       State: Present
 "#;
 
-    let expected_state = ExpectedState::from_raw_yaml(expected_state_description).unwrap();
+    let desired_state = DesiredState::from_raw_yaml(desired_state_description).unwrap();
 
-    match managed_host.assess_compliance(&expected_state, true).await {
+    match managed_host.assess_compliance(&desired_state, true).await {
         Ok(compliance_status) => {
-            if compliance_status.is_already_compliant() {
+            if compliance_status.is_compliant() {
                 println!("Congratulations, host is already compliant !");
             } else {
                 println!(
@@ -43,16 +43,16 @@ Attributes:
                     compliance_status.all_remediations()
                 );
 
-                // If not, try once to reach compliance
-                match managed_host.reach_compliance(&expected_state).await {
+                // If not, try once to apply the desired state
+                match managed_host.apply_desired_state(&desired_state).await {
                     Ok(outcome) => {
-                        println!(
-                            "Try reach compliance outcome : {:#?}",
-                            outcome.actions_taken()
-                        );
+                        println!("Apply outcome : {:#?}", outcome.changes());
                     }
                     Err(error_detail) => {
-                        println!("Unable to try to reach compliance : {:#?}", error_detail);
+                        println!(
+                            "Unable to try to apply the desired state : {:#?}",
+                            error_detail
+                        );
                     }
                 }
             }

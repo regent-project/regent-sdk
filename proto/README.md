@@ -2,21 +2,21 @@
 
 | File | Content | Edited |
 |---|---|---|
-| `regent/v1/model.proto` | Mirror of `RegentTaskResult` and every type it contains | **generated**, never by hand |
+| `regent/v1/model.proto` | Mirror of `RegentTaskReport` and every type it contains | **generated**, never by hand |
 | `regent/v1/protogen.lock.json` | Field numbers of the generated messages | generated, commit it |
 | `regent/v1/reporting.proto` | `Reporting` service (agents → collector) | by hand |
 | `../src/proto/conv/*.rs` | Rust ⇄ protobuf conversions and round-trip tests | generated |
 
 ## Why
 
-The serde layout of `RegentTaskResult` changes between regent-sdk versions; its
+The serde layout of `RegentTaskReport` changes between regent-sdk versions; its
 protobuf form does not: field numbers are stable, and Google's protobuf runtime
 keeps the fields a reader does not know and writes them back unchanged. Agents and
 collectors built on different regent-sdk versions can therefore exchange outcomes.
 
 ## Regenerating
 
-Whenever a type reachable from `RegentTaskResult` changes (new attribute, new
+Whenever a type reachable from `RegentTaskReport` changes (new attribute, new
 variant, new field…), from the regent-sdk root:
 
 ```bash

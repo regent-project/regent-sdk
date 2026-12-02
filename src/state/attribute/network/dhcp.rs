@@ -1,6 +1,6 @@
 //! DHCP lease probing attribute
 //!
-//! This module provides theDhcpExpectedState type for verifying that a host's
+//! This module provides theDhcpDesiredState type for verifying that a host's
 //! network interface can obtain a DHCP lease as expected. It is an
 //! assessment-only attribute: it reports compliance but never produces
 //! remediations, because a wrong DHCP configuration cannot be fixed automatically
@@ -49,12 +49,12 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::network::dhcp::DhcpExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::network::dhcp::DhcpDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //! use std::net::IpAddr;
 //!
 //! // Assert eth0 gets a lease matching a response from a specific server
-//! let dhcp = DhcpExpectedState::check_response_and_server(
+//! let dhcp = DhcpDesiredState::check_response_and_server(
 //!     "eth0",
 //!     None,
 //!     "10.0.0.5".parse().unwrap(),
@@ -65,7 +65,7 @@
 //! );
 //!
 //! // Assert eth0 gets a lease matching a response from any server
-//! let dhcp_resp = DhcpExpectedState::check_response(
+//! let dhcp_resp = DhcpDesiredState::check_response(
 //!     "eth0",
 //!     None,
 //!     "10.0.0.5".parse().unwrap(),
@@ -74,7 +74,7 @@
 //! );
 //!
 //! // Assert eth0 gets a lease from a specific server, any valid response
-//! let dhcp_server = DhcpExpectedState::check_server(
+//! let dhcp_server = DhcpDesiredState::check_server(
 //!     "eth0",
 //!     None,
 //!     "10.0.0.1".parse().unwrap(),
@@ -82,10 +82,10 @@
 //! );
 //!
 //! // Assert eth0 gets a lease from any server
-//! let dhcp_simple = DhcpExpectedState::simple_check("eth0", None);
+//! let dhcp_simple = DhcpDesiredState::simple_check("eth0", None);
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::dhcp(dhcp, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::dhcp(dhcp, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -96,7 +96,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: eth0 gets expected lease from 10.0.0.1
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Dhcp
 //!       ParentInterface: eth0
 //!       Check: !CheckResponseAndServer
@@ -116,7 +116,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: eth0 gets expected lease from 10.0.0.1 with custom MAC
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Dhcp
 //!       ParentInterface: eth0
 //!       MacAddress: aa:bb:cc:dd:ee:ff
@@ -135,7 +135,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: eth0 gets expected lease
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Dhcp
 //!       ParentInterface: eth0
 //!       Check: !CheckResponse
@@ -152,7 +152,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: eth0 gets a lease from 10.0.0.1
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Dhcp
 //!       ParentInterface: eth0
 //!       Check: !CheckServer
@@ -165,7 +165,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: eth0 gets a lease
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Dhcp
 //!       ParentInterface: eth0
 //!       Check: SimpleCheck
@@ -175,19 +175,19 @@
 //!
 //! This attribute is assessment-only. If the interface does not get an expected
 //! lease, compliance is reported as `NonCompliantFatal`, but no remediation is
-//! generated. The associated `DhcpApiCallalways returns anInternalLogicError`
+//! generated. The associated `DhcpOperationalways returns anInternalLogicError`
 //! because DHCP configuration cannot be remediated automatically.
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
-use crate::hosts::properties::OsKind;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::facts::OsKind;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use nanoid::nanoid;
 use serde::{Deserialize, Serialize};
@@ -221,13 +221,13 @@ pub enum DhcpCheckBehavior {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct DhcpExpectedState {
+pub struct DhcpDesiredState {
     parent_interface: String,
     mac_address: Option<String>,
     check: DhcpCheckBehavior,
 }
 
-impl DhcpExpectedState {
+impl DhcpDesiredState {
     pub fn check_response_and_server(
         parent_interface: &str,
         client_mac_address: Option<&str>,
@@ -236,8 +236,8 @@ impl DhcpExpectedState {
         expected_dns: Vec<IpAddr>,
         server: IpAddr,
         rogue_server_allowed: bool,
-    ) -> DhcpExpectedState {
-        DhcpExpectedState {
+    ) -> DhcpDesiredState {
+        DhcpDesiredState {
             parent_interface: parent_interface.to_string(),
             mac_address: client_mac_address.map(|m| m.to_string()),
             check: DhcpCheckBehavior::CheckResponseAndServer {
@@ -254,8 +254,8 @@ impl DhcpExpectedState {
         expected_ip: IpAddr,
         expected_mask: IpAddr,
         expected_dns: Vec<IpAddr>,
-    ) -> DhcpExpectedState {
-        DhcpExpectedState {
+    ) -> DhcpDesiredState {
+        DhcpDesiredState {
             parent_interface: parent_interface.to_string(),
             mac_address: client_mac_address.map(|m| m.to_string()),
             check: DhcpCheckBehavior::CheckResponse {
@@ -269,8 +269,8 @@ impl DhcpExpectedState {
         client_mac_address: Option<&str>,
         server: IpAddr,
         rogue_server_allowed: bool,
-    ) -> DhcpExpectedState {
-        DhcpExpectedState {
+    ) -> DhcpDesiredState {
+        DhcpDesiredState {
             parent_interface: parent_interface.to_string(),
             mac_address: client_mac_address.map(|m| m.to_string()),
             check: DhcpCheckBehavior::CheckServer {
@@ -283,8 +283,8 @@ impl DhcpExpectedState {
     pub fn simple_check(
         parent_interface: &str,
         client_mac_address: Option<&str>,
-    ) -> DhcpExpectedState {
-        DhcpExpectedState {
+    ) -> DhcpDesiredState {
+        DhcpDesiredState {
             parent_interface: parent_interface.to_string(),
             mac_address: client_mac_address.map(|m| m.to_string()),
             check: DhcpCheckBehavior::SimpleCheck,
@@ -292,11 +292,11 @@ impl DhcpExpectedState {
     }
 }
 
-impl Check for DhcpExpectedState {
+impl Check for DhcpDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         // No field may be an empty string.
         if self.parent_interface.is_empty() {
-            return Err(RegentError::IncoherentExpectedState(
+            return Err(RegentError::IncoherentDesiredState(
                 "ParentInterface is empty".to_string(),
             ));
         }
@@ -304,12 +304,12 @@ impl Check for DhcpExpectedState {
         // When a MAC address is provided, it must be a valid one.
         if let Some(mac) = &self.mac_address {
             if mac.is_empty() {
-                return Err(RegentError::IncoherentExpectedState(
+                return Err(RegentError::IncoherentDesiredState(
                     "MacAddress is present but empty".to_string(),
                 ));
             }
             if !is_valid_mac_address(mac) {
-                return Err(RegentError::IncoherentExpectedState(format!(
+                return Err(RegentError::IncoherentDesiredState(format!(
                     "MacAddress '{mac}' is not a valid MAC address (expected 6 hex octets \
                      separated by ':', e.g. aa:bb:cc:dd:ee:ff)"
                 )));
@@ -337,11 +337,8 @@ impl Check for DhcpExpectedState {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
                 "Host is {:?} but the DHCP attribute is only supported on Linux",
@@ -351,33 +348,33 @@ impl Check for DhcpExpectedState {
     }
 }
 
-impl Timeout for DhcpExpectedState {
+impl Timeout for DhcpDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(20)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for DhcpExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for DhcpDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if matches!(privilege, Privilege::None) {
+        if matches!(r#become, Become::None) {
             return Err(RegentError::WrongInitialization(
                 "DHCP assessment needs sudo/sudo-rs privileges".to_string(),
             ));
         }
 
-        if let Some(properties) = host_properties {
-            self.check_host_compatibility(properties)?;
+        if let Some(facts) = host_facts {
+            self.check_host_compatibility(facts)?;
         }
 
         for required_command in ["dhclient", "ip", "timeout", "mktemp"] {
-            let command_available = host_handler
-                .is_this_command_available(required_command, privilege)
+            let command_available = transport
+                .is_this_command_available(required_command, r#become)
                 .await
                 .unwrap_or(false);
 
@@ -391,11 +388,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DhcpExpectedState {
         let parent_interface = self.parent_interface.as_str();
         let mac_address = self.mac_address.as_deref();
 
-        match host_handler
-            .run_command(
-                &is_wireless_interface_cmd(parent_interface),
-                &Privilege::None,
-            )
+        match transport
+            .run_command(&is_wireless_interface_cmd(parent_interface), &Become::None)
             .await
         {
             Ok(result) if result.return_code == 0 => {
@@ -415,10 +409,10 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DhcpExpectedState {
         // When the user provides a MAC address, make sure it is not already in use
         // by a real interface on the host.
         if let Some(mac) = mac_address {
-            match host_handler.run_command("ip -o link show", privilege).await {
+            match transport.run_command("ip -o link show", r#become).await {
                 Ok(result) if result.return_code == 0 => {
                     if result.stdout.to_lowercase().contains(&mac.to_lowercase()) {
-                        return Err(RegentError::IncoherentExpectedState(format!(
+                        return Err(RegentError::IncoherentDesiredState(format!(
                             "MAC address {mac} is already used by an interface on this host, \
                              this might create conflicts"
                         )));
@@ -441,8 +435,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DhcpExpectedState {
 
         // Isolate the probe's lease and pid files in a root-owned 0700 directory.
         // Created before anything else that needs cleaning up.
-        let probe_dir = match host_handler
-            .run_command(&create_probe_dir_cmd(), privilege)
+        let probe_dir = match transport
+            .run_command(&create_probe_dir_cmd(), r#become)
             .await
         {
             Ok(result) if result.return_code == 0 => extract_probe_dir(&result.stdout)?,
@@ -466,8 +460,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DhcpExpectedState {
         let probe_timeout_secs = self.default_timeout().as_secs();
 
         let probe_outcome = probe_dhcp_lease(
-            host_handler,
-            privilege,
+            transport,
+            r#become,
             parent_interface,
             mac_address,
             &virtual_interface,
@@ -480,8 +474,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DhcpExpectedState {
         // Cleanup runs whatever the probe did, and is safe to run unconditionally:
         // the virtual interface name is random, so nothing but this probe can own it.
         cleanup_probe(
-            host_handler,
-            privilege,
+            transport,
+            r#become,
             &virtual_interface,
             &probe_dir,
             &lease_file,
@@ -543,48 +537,45 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DhcpExpectedState {
 /// This is a placeholder type: DHCP misconfiguration cannot be remediated
 /// automatically. Each part returns an InternalLogicError to signal a bug.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DhcpApiCall {}
+pub struct DhcpOperation {}
 
-impl DhcpApiCall {
+impl DhcpOperation {
     pub fn display(&self) -> String {
         "Should not have been called".to_string()
     }
 }
 
-impl Check for DhcpApiCall {
+impl Check for DhcpOperation {
     fn check(&self) -> Result<(), RegentError> {
         Err(RegentError::InternalLogicError(
-            "(check) DhcpApiCall should not have been called as we cannot remediate automatically a wrong DHCP configuration".to_string()
+            "(check) DhcpOperation should not have been called as we cannot remediate automatically a wrong DHCP configuration".to_string()
         ))
     }
 
-    fn check_host_compatibility(
-        &self,
-        _host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
+    fn check_host_compatibility(&self, _host_facts: &HostFacts) -> Result<(), RegentError> {
         Err(RegentError::InternalLogicError(
-            "(check_host_compatibility) DhcpApiCall should not have been called as we cannot remediate automatically a wrong DHCP configuration".to_string()
+            "(check_host_compatibility) DhcpOperation should not have been called as we cannot remediate automatically a wrong DHCP configuration".to_string()
         ))
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for DhcpApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for DhcpOperation {
     async fn call(
         &self,
-        _host_handler: &mut Handler,
-        _host_properties: &Option<HostProperties>,
+        _transport: &mut Handler,
+        _host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
+    ) -> Result<InternalOperationOutcome, RegentError> {
         Err(RegentError::InternalLogicError(
-            "(call) DhcpApiCall should not have been called as we cannot remediate automatically a wrong DHCP configuration".to_string()
+            "(call) DhcpOperation should not have been called as we cannot remediate automatically a wrong DHCP configuration".to_string()
         ))
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn probe_dhcp_lease<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn probe_dhcp_lease<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
     parent_interface: &str,
     mac_address: Option<&str>,
     virtual_interface: &str,
@@ -592,10 +583,10 @@ async fn probe_dhcp_lease<Handler: HostHandler>(
     pid_file: &str,
     timeout_secs: u64,
 ) -> Result<DhcpResponse, RegentError> {
-    match host_handler
+    match transport
         .run_command(
             &create_virtual_interface_cmd(parent_interface, virtual_interface, mac_address),
-            privilege,
+            r#become,
         )
         .await
     {
@@ -614,8 +605,8 @@ async fn probe_dhcp_lease<Handler: HostHandler>(
         }
     }
 
-    match host_handler
-        .run_command(&bring_up_interface_cmd(virtual_interface), privilege)
+    match transport
+        .run_command(&bring_up_interface_cmd(virtual_interface), r#become)
         .await
     {
         Ok(result) if result.return_code == 0 => {}
@@ -633,10 +624,10 @@ async fn probe_dhcp_lease<Handler: HostHandler>(
         }
     }
 
-    let probe_result = match host_handler
+    let probe_result = match transport
         .run_command(
             &dhcp_probe_cmd(virtual_interface, timeout_secs, lease_file, pid_file),
-            privilege,
+            r#become,
         )
         .await
     {
@@ -669,8 +660,8 @@ async fn probe_dhcp_lease<Handler: HostHandler>(
 
     // What was offered, on the other hand, comes from the lease file: with
     //-sf /bin/trueno script runs, so the options never show up in the output.
-    let raw_lease = match host_handler
-        .run_command(&read_lease_file_cmd(lease_file), privilege)
+    let raw_lease = match transport
+        .run_command(&read_lease_file_cmd(lease_file), r#become)
         .await
     {
         Ok(result) if result.return_code == 0 => result.stdout,
@@ -707,9 +698,9 @@ async fn probe_dhcp_lease<Handler: HostHandler>(
 
 /// Every step is allowed to fail: the probe may have stopped early, and this runs on
 /// the error path too.
-async fn cleanup_probe<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn cleanup_probe<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
     virtual_interface: &str,
     probe_dir: &str,
     lease_file: &str,
@@ -717,25 +708,25 @@ async fn cleanup_probe<Handler: HostHandler>(
 ) {
     // Release before deleting the interface: the address goes back to the server's
     // pool, and the dhclient that-1 left daemonized is stopped.
-    let _ = host_handler
+    let _ = transport
         .run_command(
             &release_lease_cmd(virtual_interface, lease_file, pid_file),
-            privilege,
+            r#become,
         )
         .await;
 
     // Belt and braces: if the release could not run, still stop whatever client is
     // holding the pid file.
-    let _ = host_handler
-        .run_command(&stop_dhclient_cmd(pid_file), privilege)
+    let _ = transport
+        .run_command(&stop_dhclient_cmd(pid_file), r#become)
         .await;
 
-    let _ = host_handler
-        .run_command(&delete_interface_cmd(virtual_interface), privilege)
+    let _ = transport
+        .run_command(&delete_interface_cmd(virtual_interface), r#become)
         .await;
 
-    let _ = host_handler
-        .run_command(&remove_probe_dir_cmd(probe_dir), privilege)
+    let _ = transport
+        .run_command(&remove_probe_dir_cmd(probe_dir), r#become)
         .await;
 }
 
@@ -918,7 +909,7 @@ fn check_expected_response(response: &ExpectedDhcpResponse) -> Result<(), Regent
     let mut seen = HashSet::new();
     for entry in &response.dns {
         if !seen.insert(*entry) {
-            return Err(RegentError::IncoherentExpectedState(format!(
+            return Err(RegentError::IncoherentDesiredState(format!(
                 "Duplicate DNS server in expected response: {entry}"
             )));
         }

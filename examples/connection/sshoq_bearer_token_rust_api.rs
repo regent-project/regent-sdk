@@ -8,13 +8,13 @@
 //! - `Key`: JWT bearer token signed with an SSH private key
 //! - `BearerToken`: raw bearer token (e.g. OIDC ID token)
 
-use regent_sdk::Privilege;
-use regent_sdk::attribute::system::service::ServiceExpectedState;
-use regent_sdk::hosts::handlers::ConnectionMethod;
-use regent_sdk::hosts::handlers::sshoq::SshoqAuth;
+use regent_sdk::Become;
+use regent_sdk::attribute::system::service::ServiceDesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::Connection;
+use regent_sdk::hosts::transports::sshoq::SshoqAuth;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder, SecretReference};
-use regent_sdk::{Attribute, ExpectedState};
+use regent_sdk::{Attribute, DesiredState};
 
 #[tokio::main]
 async fn main() {
@@ -28,7 +28,7 @@ async fn main() {
     let mut managed_host = ManagedHostBuilder::new(
         "<host-id>",
         "<sshoq-server-address>", // e.g. "example.com" or "example.com:4433"
-        Some(ConnectionMethod::Sshoq(
+        Some(Connection::Sshoq(
             SshoqAuth::bearer_token(SecretReference::from_provider(
                 "/path/to/oidc/token",
                 &files,
@@ -48,19 +48,19 @@ async fn main() {
 
     assert!(managed_host.connect().await.is_ok());
 
-    let httpd_service_active_and_enabled = ServiceExpectedState::started_and_enabled("httpd");
+    let httpd_service_active_and_enabled = ServiceDesiredState::started_and_enabled("httpd");
 
-    let expected_state = ExpectedState::new()
+    let desired_state = DesiredState::new()
         .with_attribute(Attribute::service(
             httpd_service_active_and_enabled,
-            Privilege::None,
+            Become::None,
             None,
         ))
         .build();
 
-    match managed_host.assess_compliance(&expected_state, true).await {
+    match managed_host.assess_compliance(&desired_state, true).await {
         Ok(compliance_status) => {
-            if compliance_status.is_already_compliant() {
+            if compliance_status.is_compliant() {
                 println!("Congratulations, host is already compliant !");
             } else {
                 println!(

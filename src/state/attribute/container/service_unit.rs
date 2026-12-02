@@ -27,10 +27,10 @@
 //! deterministically. Values of environment variables never appear in remediation messages.
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::transports::shell_quote;
+use crate::state::attribute::Become;
+use crate::state::attribute::Transport;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -635,7 +635,7 @@ pub(super) enum ServiceStep {
     Action(ServiceUnitAction),
 }
 
-/// Plan the steps bringing a unit which must exist to its expected state.
+/// Plan the steps bringing a unit which must exist to its desired state.
 ///
 /// `container_changed` tells that the container behind the unit is being replaced (new image,
 /// recreated container), which requires a restart when it must run.
@@ -699,14 +699,14 @@ pub(super) fn needs_removal(observed: &ObservedService) -> bool {
     observed.unit_file.is_some() || observed.env_file.is_some()
 }
 
-pub(super) async fn detect_scope<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+pub(super) async fn detect_scope<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<(UnitScope, String), RegentError> {
-    let result = host_handler
+    let result = transport
         .run_command(
             "printf 'regent-uid=%s\\nregent-home=%s\\n' \"$(id -u)\" \"$HOME\"",
-            privilege,
+            r#become,
         )
         .await
         .map_err(|e| {
@@ -735,14 +735,14 @@ fn parse_scope_probe(output: &str) -> Option<(UnitScope, String)> {
 }
 
 /// Whether lingering is enabled for the connected user (a user unknown to logind has none)
-pub(super) async fn is_linger_enabled<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+pub(super) async fn is_linger_enabled<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<bool, RegentError> {
-    let result = host_handler
+    let result = transport
         .run_command(
             "loginctl show-user \"$(id -un)\" -p Linger --value",
-            privilege,
+            r#become,
         )
         .await
         .map_err(|e| {
@@ -762,18 +762,18 @@ const FILE_END: &str = "\nregent-file-end";
 /// Read a file given as a shell expression. Returns `None` if it doesn't exist.
 ///
 /// Error messages never contain the file content (environment files hold secrets).
-pub(super) async fn read_optional_file<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(super) async fn read_optional_file<Handler: Transport>(
+    transport: &mut Handler,
     path: &str,
     description: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
     let command = format!(
         "if [ -e {path} ]; then printf 'regent-file-present\\n' && cat {path} && printf '\\nregent-file-end\\n'; else printf 'regent-file-missing\\n'; fi",
         path = path
     );
-    let result = host_handler
-        .run_command(&command, privilege)
+    let result = transport
+        .run_command(&command, r#become)
         .await
         .map_err(|e| {
             RegentError::FailedDryRunEvaluation(format!(
@@ -808,10 +808,10 @@ fn parse_file_probe(output: &str) -> Option<Option<String>> {
 }
 
 /// `systemctl [--user] show` the unit
-pub(super) async fn unit_status<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(super) async fn unit_status<Handler: Transport>(
+    transport: &mut Handler,
     id: &ServiceUnitId,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<UnitStatus, RegentError> {
     let unit = id.unit_name();
     let command = id.systemctl(&[
@@ -826,8 +826,8 @@ pub(super) async fn unit_status<Handler: HostHandler>(
         "-p",
         "NeedDaemonReload",
     ]);
-    let result = host_handler
-        .run_command(&command, privilege)
+    let result = transport
+        .run_command(&command, r#become)
         .await
         .map_err(|e| {
             RegentError::FailedDryRunEvaluation(format!("Unable to query {}: {:?}", id, e))
@@ -841,19 +841,18 @@ pub(super) async fn unit_status<Handler: HostHandler>(
     Ok(UnitStatus::parse(&result.stdout))
 }
 
-pub(super) async fn observe_service<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(super) async fn observe_service<Handler: Transport>(
+    transport: &mut Handler,
     id: &ServiceUnitId,
     check_linger: bool,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<ObservedService, RegentError> {
-    let unit_file =
-        read_optional_file(host_handler, &id.unit_path(), "unit file", privilege).await?;
+    let unit_file = read_optional_file(transport, &id.unit_path(), "unit file", r#become).await?;
     let env_file =
-        read_optional_file(host_handler, &id.env_path(), "environment file", privilege).await?;
-    let status = unit_status(host_handler, id, privilege).await?;
+        read_optional_file(transport, &id.env_path(), "environment file", r#become).await?;
+    let status = unit_status(transport, id, r#become).await?;
     let linger = if check_linger && id.scope == UnitScope::User {
-        Some(is_linger_enabled(host_handler, privilege).await?)
+        Some(is_linger_enabled(transport, r#become).await?)
     } else {
         None
     };
@@ -888,16 +887,13 @@ mkdir -p {unit_dir} && printf '%s' {unit} > {unit_path} && chmod 644 {unit_path}
 }
 
 /// Resolve the absolute path of an executable (systemd needs it in `ExecStart=`)
-pub(super) async fn resolve_executable<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(super) async fn resolve_executable<Handler: Transport>(
+    transport: &mut Handler,
     executable: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
-    let result = host_handler
-        .run_command(
-            &format!("command -v {}", shell_quote(executable)),
-            privilege,
-        )
+    let result = transport
+        .run_command(&format!("command -v {}", shell_quote(executable)), r#become)
         .await
         .map_err(|e| {
             RegentError::FailedDryRunEvaluation(format!(
@@ -916,16 +912,13 @@ pub(super) async fn resolve_executable<Handler: HostHandler>(
         .map(String::from))
 }
 
-pub(super) async fn file_exists<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(super) async fn file_exists<Handler: Transport>(
+    transport: &mut Handler,
     path: &AbsolutePath,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<bool, RegentError> {
-    let result = host_handler
-        .run_command(
-            &format!("test -f {}", shell_quote(path.as_str())),
-            privilege,
-        )
+    let result = transport
+        .run_command(&format!("test -f {}", shell_quote(path.as_str())), r#become)
         .await
         .map_err(|e| {
             RegentError::FailedDryRunEvaluation(format!("Unable to check {}: {:?}", path, e))
@@ -934,53 +927,53 @@ pub(super) async fn file_exists<Handler: HostHandler>(
 }
 
 /// Run a remediation command. `show_output` must be false when the command may print secrets.
-pub(super) async fn run_remediation<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(super) async fn run_remediation<Handler: Transport>(
+    transport: &mut Handler,
     command: &str,
-    privilege: &Privilege,
+    r#become: &Become,
     show_output: bool,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    match host_handler.run_command(command, privilege).await {
-        Ok(result) if result.return_code == 0 => Ok(InternalApiCallOutcome::Success(None)),
-        Ok(result) if show_output => Ok(InternalApiCallOutcome::Failure(format!(
+) -> Result<InternalOperationOutcome, RegentError> {
+    match transport.run_command(command, r#become).await {
+        Ok(result) if result.return_code == 0 => Ok(InternalOperationOutcome::Success(None)),
+        Ok(result) if show_output => Ok(InternalOperationOutcome::Failure(format!(
             "RC: {}, STDOUT: {}, STDERR: {}",
             result.return_code, result.stdout, result.stderr
         ))),
-        Ok(result) => Ok(InternalApiCallOutcome::Failure(format!(
+        Ok(result) => Ok(InternalOperationOutcome::Failure(format!(
             "RC: {} (output hidden as it may contain secrets)",
             result.return_code
         ))),
-        Err(e) if show_output => Ok(InternalApiCallOutcome::Failure(format!(
+        Err(e) if show_output => Ok(InternalOperationOutcome::Failure(format!(
             "Command execution failed: {:?}",
             e
         ))),
-        Err(_) => Ok(InternalApiCallOutcome::Failure(
+        Err(_) => Ok(InternalOperationOutcome::Failure(
             "Command execution failed (details hidden as they may contain secrets)".to_string(),
         )),
     }
 }
 
-pub(super) async fn run_action<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(super) async fn run_action<Handler: Transport>(
+    transport: &mut Handler,
     id: &ServiceUnitId,
     action: ServiceUnitAction,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    run_remediation(host_handler, &action.command(id), privilege, true).await
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    run_remediation(transport, &action.command(id), r#become, true).await
 }
 
 /// Write the unit and environment files. Failures don't show the command output.
-pub(super) async fn write_files<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(super) async fn write_files<Handler: Transport>(
+    transport: &mut Handler,
     id: &ServiceUnitId,
     unit: &str,
     env: &str,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     run_remediation(
-        host_handler,
+        transport,
         &write_files_command(id, unit, env),
-        privilege,
+        r#become,
         false,
     )
     .await
@@ -1184,7 +1177,7 @@ EMPTY=\"\"
     }
 
     #[test]
-    fn service_plan_reaches_the_expected_state() {
+    fn service_plan_reaches_the_desired_state() {
         use ServiceUnitAction::*;
         let act = ServiceStep::Action;
 

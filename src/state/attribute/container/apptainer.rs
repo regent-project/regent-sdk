@@ -1,6 +1,6 @@
 //! Apptainer service attribute
 //!
-//! This module provides the "ApptainerExpectedState" type for running an
+//! This module provides the "ApptainerDesiredState" type for running an
 //! [Apptainer](https://apptainer.org) container (Apptainer 1.x) as a long-running service, such
 //! as an inference server.
 //!
@@ -10,8 +10,8 @@
 //! foreground of a **systemd service unit** ("regent-apptainer-<name>.service"), which brings the
 //! restart policy, the start at boot and the logs ("journalctl -u regent-apptainer-<name>").
 //!
-//! **System or user unit:** the attribute's "Privilege" decides. When it runs commands as root
-//! ("!WithSudo", or connected as root), a system unit is installed in "/etc/systemd/system".
+//! **System or user unit:** the attribute's "Become" decides. When it runs commands as root
+//! ("!Sudo", or connected as root), a system unit is installed in "/etc/systemd/system".
 //! Otherwise ("!None" as a regular user), a user unit is installed in
 //! "~/.config/systemd/user" and lingering is enabled for the user, so that the service runs
 //! without an open session and starts at boot.
@@ -44,14 +44,14 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::container::apptainer::{
-//!     ApptainerExpectedState, ApptainerServiceConfig,
+//!     ApptainerDesiredState, ApptainerServiceConfig,
 //! };
 //! use regent_sdk::state::attribute::container::container_spec::ContainerCommand;
-//! use regent_sdk::state::expected_state::Parameter;
+//! use regent_sdk::state::desired_state::Parameter;
 //! use regent_sdk::secrets::SecretReference;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn inference_server() -> Result<ExpectedState, RegentError> {
+//! fn inference_server() -> Result<DesiredState, RegentError> {
 //!     let config = ApptainerServiceConfig::from_pulled_image(
 //!         "docker://vllm/vllm-openai:v0.6.3".parse()?,
 //!         "/opt/images/vllm-0.6.3.sif".parse()?,
@@ -68,10 +68,10 @@
 //!     .with_contain_all()
 //!     .with_restart_always();
 //!
-//!     let vllm = ApptainerExpectedState::running("vllm".parse()?, config);
+//!     let vllm = ApptainerDesiredState::running("vllm".parse()?, config);
 //!
-//!     Ok(ExpectedState::new()
-//!         .with_attribute(Attribute::apptainer(vllm, Privilege::WithSudo, None))
+//!     Ok(DesiredState::new()
+//!         .with_attribute(Attribute::apptainer(vllm, Become::Sudo, None))
 //!         .build())
 //! }
 //! ```
@@ -81,7 +81,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Triton inference server must be running
-//!     Privilege: !WithSudo          # system unit (root); !None for a user unit
+//!     Become: !Sudo          # system unit (root); !None for a user unit
 //!     Detail: !Apptainer
 //!       Name: triton
 //!       State: !Running             # !Running | !Stopped (same configuration) | Absent
@@ -114,25 +114,25 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Old inference server must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Apptainer
 //!       Name: legacy-llm
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
-use crate::state::expected_state::Parameter;
+use crate::state::desired_state::Parameter;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -154,7 +154,7 @@ const APPTAINER_ENV_PREFIX: &str = "APPTAINERENV_";
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ApptainerExpectedState {
+pub struct ApptainerDesiredState {
     /// The unit is `regent-apptainer-<name>.service`
     name: ContainerName,
     state: ApptainerServiceState,
@@ -169,7 +169,7 @@ pub enum ApptainerServiceState {
     Absent,
 }
 
-impl ApptainerExpectedState {
+impl ApptainerDesiredState {
     pub fn running(name: ContainerName, config: ApptainerServiceConfig) -> Self {
         Self {
             name,
@@ -610,54 +610,51 @@ impl ApptainerServiceConfig {
     }
 }
 
-impl Timeout for ApptainerExpectedState {
+impl Timeout for ApptainerDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(120)
     }
 }
 
-impl Check for ApptainerExpectedState {
+impl Check for ApptainerDesiredState {
     fn check(&self) -> Result<(), RegentError> {
-        // Every value is validated when its type is built: an existing ApptainerExpectedState is valid
+        // Every value is validated when its type is built: an existing ApptainerDesiredState is valid
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_apptainer_host_compatibility(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_apptainer_host_compatibility(host_facts)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for ApptainerExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for ApptainerDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let (scope, _home) = super::service_unit::detect_scope(host_handler, privilege).await?;
+        let (scope, _home) = super::service_unit::detect_scope(transport, r#become).await?;
         let id = ServiceUnitId::new(ServiceEngine::Apptainer, self.name.clone(), scope);
 
         let mut remediations: Vec<Remediation> = Vec::new();
-        let mut push = |api_call: ApptainerInternalApiCall| {
-            remediations.push(Remediation::Apptainer(ApptainerApiCall::from(
-                api_call,
-                privilege.clone(),
+        let mut push = |operation: ApptainerInternalOperation| {
+            remediations.push(Remediation::Apptainer(ApptainerOperation::from(
+                operation,
+                r#become.clone(),
             )));
         };
 
         let (config, should_run) = match &self.state {
             ApptainerServiceState::Absent => {
-                let observed = observe_service(host_handler, &id, false, privilege).await?;
+                let observed = observe_service(transport, &id, false, r#become).await?;
                 if needs_removal(&observed) {
-                    push(ApptainerInternalApiCall::Service {
+                    push(ApptainerInternalOperation::Service {
                         unit: id,
                         action: ServiceUnitAction::Remove,
                     });
@@ -668,7 +665,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ApptainerExpectedState 
             ApptainerServiceState::Stopped(config) => (config, false),
         };
 
-        let Some(apptainer_path) = resolve_executable(host_handler, "apptainer", privilege).await?
+        let Some(apptainer_path) = resolve_executable(transport, "apptainer", r#become).await?
         else {
             return Err(RegentError::FailedDryRunEvaluation(
                 "Apptainer CLI (apptainer) is not available on this host".to_string(),
@@ -676,7 +673,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ApptainerExpectedState 
         };
 
         let mut image_pulled = false;
-        if !file_exists(host_handler, config.image.path(), privilege).await? {
+        if !file_exists(transport, config.image.path(), r#become).await? {
             match &config.image {
                 ApptainerImage::Local(path) => {
                     return Ok(AttributeComplianceAssessment::NonCompliantFatal(format!(
@@ -685,13 +682,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ApptainerExpectedState 
                     )));
                 }
                 ApptainerImage::Pulled(pulled) => {
-                    push(ApptainerInternalApiCall::Pull(pulled.clone()));
+                    push(ApptainerInternalOperation::Pull(pulled.clone()));
                     image_pulled = true;
                 }
             }
         }
 
-        let observed = observe_service(host_handler, &id, should_run, privilege).await?;
+        let observed = observe_service(transport, &id, should_run, r#become).await?;
         let expected_unit = config.unit_content(&id, &apptainer_path);
         let expected_env = config.env_content(optional_secret_provider).await?;
 
@@ -703,13 +700,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ApptainerExpectedState 
             image_pulled,
         ) {
             push(match step {
-                ServiceStep::WriteFiles(reasons) => ApptainerInternalApiCall::WriteServiceFiles {
+                ServiceStep::WriteFiles(reasons) => ApptainerInternalOperation::WriteServiceFiles {
                     unit: id.clone(),
                     config: config.clone(),
                     apptainer_path: apptainer_path.clone(),
                     reasons,
                 },
-                ServiceStep::Action(action) => ApptainerInternalApiCall::Service {
+                ServiceStep::Action(action) => ApptainerInternalOperation::Service {
                     unit: id.clone(),
                     action,
                 },
@@ -734,7 +731,7 @@ fn assessment(
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum ApptainerInternalApiCall {
+pub enum ApptainerInternalOperation {
     Pull(ApptainerPulledImage),
     WriteServiceFiles {
         unit: ServiceUnitId,
@@ -749,73 +746,70 @@ pub enum ApptainerInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ApptainerApiCall {
-    pub api_call: ApptainerInternalApiCall,
-    privilege: Privilege,
+pub struct ApptainerOperation {
+    pub operation: ApptainerInternalOperation,
+    r#become: Become,
 }
 
-impl ApptainerApiCall {
+impl ApptainerOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            ApptainerInternalApiCall::Pull(pulled) => {
+        match &self.operation {
+            ApptainerInternalOperation::Pull(pulled) => {
                 format!("Pull image {} into {}", pulled.source, pulled.path)
             }
-            ApptainerInternalApiCall::WriteServiceFiles { unit, reasons, .. } => format!(
+            ApptainerInternalOperation::WriteServiceFiles { unit, reasons, .. } => format!(
                 "Write {} and its environment file ({})",
                 unit,
                 reasons.join("; ")
             ),
-            ApptainerInternalApiCall::Service { unit, action } => action.display(unit),
+            ApptainerInternalOperation::Service { unit, action } => action.display(unit),
         }
     }
 
-    fn from(api_call: ApptainerInternalApiCall, privilege: Privilege) -> ApptainerApiCall {
-        ApptainerApiCall {
-            api_call,
-            privilege,
+    fn from(operation: ApptainerInternalOperation, r#become: Become) -> ApptainerOperation {
+        ApptainerOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Timeout for ApptainerApiCall {
+impl Timeout for ApptainerOperation {
     fn default_timeout(&self) -> Duration {
-        match &self.api_call {
+        match &self.operation {
             // Images of inference servers weigh several GB
-            ApptainerInternalApiCall::Pull(_) => Duration::from_secs(3600),
+            ApptainerInternalOperation::Pull(_) => Duration::from_secs(3600),
             _ => Duration::from_secs(180),
         }
     }
 }
 
-impl Check for ApptainerApiCall {
+impl Check for ApptainerOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_apptainer_host_compatibility(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_apptainer_host_compatibility(host_facts)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for ApptainerApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for ApptainerOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        match &self.api_call {
-            ApptainerInternalApiCall::Pull(pulled) => {
-                run_remediation(host_handler, &pull_command(pulled), &self.privilege, true).await
+        match &self.operation {
+            ApptainerInternalOperation::Pull(pulled) => {
+                run_remediation(transport, &pull_command(pulled), &self.r#become, true).await
             }
-            ApptainerInternalApiCall::WriteServiceFiles {
+            ApptainerInternalOperation::WriteServiceFiles {
                 unit,
                 config,
                 apptainer_path,
@@ -823,16 +817,16 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for ApptainerApiCall {
             } => {
                 let env = config.env_content(optional_secret_provider).await?;
                 write_files(
-                    host_handler,
+                    transport,
                     unit,
                     &config.unit_content(unit, apptainer_path),
                     &env,
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            ApptainerInternalApiCall::Service { unit, action } => {
-                run_action(host_handler, unit, *action, &self.privilege).await
+            ApptainerInternalOperation::Service { unit, action } => {
+                run_action(transport, unit, *action, &self.r#become).await
             }
         }
     }
@@ -848,8 +842,8 @@ fn pull_command(pulled: &ApptainerPulledImage) -> String {
     )
 }
 
-fn check_apptainer_host_compatibility(host_properties: &HostProperties) -> Result<(), RegentError> {
-    match host_properties.os_kind() {
+fn check_apptainer_host_compatibility(host_facts: &HostFacts) -> Result<(), RegentError> {
+    match host_facts.os_kind() {
         OsKind::Linux(_) => Ok(()),
         incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
             "Host is {:?} but Apptainer services are only supported on Linux",
@@ -897,10 +891,10 @@ State: !Running
     }
 
     fn full_config() -> ApptainerServiceConfig {
-        let state: ApptainerExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: ApptainerDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         match state.state {
             ApptainerServiceState::Running(config) => *config,
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
@@ -951,31 +945,31 @@ State: !Running
     Gpu: !NvidiaContainerCli
     Isolation: !ContainAll
 ";
-        let states: Vec<ApptainerExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let states: Vec<ApptainerDesiredState> = yaml_serde::from_str(raw).unwrap();
         assert_eq!(states[0].state, ApptainerServiceState::Absent);
         match &states[1].state {
             ApptainerServiceState::Stopped(config) => {
                 assert_eq!(config.process, ApptainerProcess::RunScript(vec![]));
                 assert_eq!(config.restart_policy, UnitRestartPolicy::OnFailure);
             }
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
         match &states[2].state {
             ApptainerServiceState::Running(config) => {
                 assert_eq!(config.gpu, Some(ApptainerGpu::NvidiaContainerCli));
                 assert_eq!(config.isolation, Some(ApptainerIsolation::ContainAll));
             }
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
     #[test]
     fn serialization_round_trip_preserves_state() {
         // Templating (Attribute::consider_context) relies on a JSON round trip
-        let state: ApptainerExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: ApptainerDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
-            serde_json::from_str::<ApptainerExpectedState>(&json).unwrap(),
+            serde_json::from_str::<ApptainerDesiredState>(&json).unwrap(),
             state
         );
     }
@@ -1034,7 +1028,7 @@ State: !Running
             ("Name: /llm\nState: Absent\n", "container name"),
         ];
         for (raw, reason) in rejected {
-            let error = yaml_serde::from_str::<ApptainerExpectedState>(raw)
+            let error = yaml_serde::from_str::<ApptainerDesiredState>(raw)
                 .expect_err(&format!("should be rejected: {}", raw))
                 .to_string();
             assert!(
@@ -1121,14 +1115,14 @@ State: !Running
 
     #[test]
     fn remediations_never_show_secret_values() {
-        let call = ApptainerApiCall::from(
-            ApptainerInternalApiCall::WriteServiceFiles {
+        let call = ApptainerOperation::from(
+            ApptainerInternalOperation::WriteServiceFiles {
                 unit: system_id(),
                 config: Box::new(full_config()),
                 apptainer_path: "/usr/bin/apptainer".to_string(),
                 reasons: vec!["environment file differs".to_string()],
             },
-            Privilege::WithSudo,
+            Become::Sudo,
         );
         assert_eq!(
             call.display(),

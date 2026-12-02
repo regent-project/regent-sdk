@@ -7,7 +7,7 @@
 //! (`"...".parse()`) or `TryFrom`.
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
+use crate::hosts::transports::shell_quote;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -114,7 +114,7 @@ pub(super) fn normalize_capability(capability: &str) -> String {
 }
 
 pub(crate) fn invalid(what: &str, value: &str, details: &str) -> RegentError {
-    RegentError::IncoherentExpectedState(format!("Invalid {} {:?}: {}", what, value, details))
+    RegentError::IncoherentDesiredState(format!("Invalid {} {:?}: {}", what, value, details))
 }
 
 /// Implements `FromStr`, `Display` and `From<Self> for String` for a type implementing
@@ -242,7 +242,7 @@ impl TryFrom<Vec<String>> for ContainerCommand {
 
     fn try_from(command: Vec<String>) -> Result<Self, Self::Error> {
         if command.is_empty() {
-            Err(RegentError::IncoherentExpectedState(
+            Err(RegentError::IncoherentDesiredState(
                 "Command can't be empty, omit it to use the image default command".to_string(),
             ))
         } else {
@@ -355,7 +355,7 @@ impl TryFrom<Vec<NetworkName>> for NetworkList {
 
     fn try_from(networks: Vec<NetworkName>) -> Result<Self, Self::Error> {
         if networks.is_empty() {
-            Err(RegentError::IncoherentExpectedState(
+            Err(RegentError::IncoherentDesiredState(
                 "Networks can't be empty, omit it to keep the default network".to_string(),
             ))
         } else {
@@ -785,7 +785,7 @@ impl TryFrom<Vec<GpuId>> for GpuList {
 
     fn try_from(gpus: Vec<GpuId>) -> Result<Self, Self::Error> {
         if gpus.is_empty() {
-            Err(RegentError::IncoherentExpectedState(
+            Err(RegentError::IncoherentDesiredState(
                 "GPU list can't be empty, use All or remove the option".to_string(),
             ))
         } else {

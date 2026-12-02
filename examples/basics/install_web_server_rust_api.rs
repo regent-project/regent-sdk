@@ -1,10 +1,10 @@
-use regent_sdk::Privilege;
-use regent_sdk::attribute::package::apt::AptExpectedState;
-use regent_sdk::hosts::handlers::ConnectionMethod;
-use regent_sdk::hosts::handlers::TargetUser;
+use regent_sdk::Become;
+use regent_sdk::attribute::package::apt::AptDesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::Connection;
+use regent_sdk::hosts::transports::TargetUser;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
-use regent_sdk::{Attribute, ExpectedState};
+use regent_sdk::{Attribute, DesiredState};
 
 #[tokio::main]
 async fn main() {
@@ -14,7 +14,7 @@ async fn main() {
     let mut managed_host = ManagedHostBuilder::new(
         "<host-id>",
         "<host-endpoint>:<port>",
-        Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+        Some(Connection::Localhost(TargetUser::current_user())),
     )
     .build(Some(secret_providers))
     .await
@@ -22,19 +22,15 @@ async fn main() {
 
     assert!(managed_host.connect().await.is_ok());
 
-    let apache_expected_state = AptExpectedState::package_present("apache2");
+    let apache_desired_state = AptDesiredState::package_present("apache2");
 
-    let expected_state = ExpectedState::new()
-        .with_attribute(Attribute::apt(
-            apache_expected_state,
-            Privilege::WithSudo,
-            None,
-        ))
+    let desired_state = DesiredState::new()
+        .with_attribute(Attribute::apt(apache_desired_state, Become::Sudo, None))
         .build();
 
-    match managed_host.assess_compliance(&expected_state, true).await {
+    match managed_host.assess_compliance(&desired_state, true).await {
         Ok(compliance_status) => {
-            if compliance_status.is_already_compliant() {
+            if compliance_status.is_compliant() {
                 println!("Congratulations, host is already compliant !");
             } else {
                 println!(
@@ -42,16 +38,16 @@ async fn main() {
                     compliance_status.all_remediations()
                 );
 
-                // If not, try once to reach compliance
-                match managed_host.reach_compliance(&expected_state).await {
+                // If not, try once to apply the desired state
+                match managed_host.apply_desired_state(&desired_state).await {
                     Ok(outcome) => {
-                        println!(
-                            "Try reach compliance outcome : {:#?}",
-                            outcome.actions_taken()
-                        );
+                        println!("Apply outcome : {:#?}", outcome.changes());
                     }
                     Err(error_detail) => {
-                        println!("Unable to try to reach compliance : {:#?}", error_detail);
+                        println!(
+                            "Unable to try to apply the desired state : {:#?}",
+                            error_detail
+                        );
                     }
                 }
             }

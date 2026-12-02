@@ -1,4 +1,4 @@
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::hosts::inventory::Inventory;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder};
 use tracing_subscriber;
@@ -8,7 +8,7 @@ async fn main() {
     tracing_subscriber::fmt().init();
 
     let yaml_inventory_builder = r#"---
-DefaultConnectionMethod: !Localhost
+DefaultConnection: !Localhost
     UserKind: !CurrentUser
 
 Hosts:
@@ -18,10 +18,10 @@ Hosts:
 
     let mut inventory = Inventory::from_raw_yaml(yaml_inventory_builder).unwrap();
 
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: first line from AWS...
-    Privilege: !None
+    Become: !None
     Detail: !LineInFile
       FilePath: ~/.my_app_conf_file
       State: !Present
@@ -31,7 +31,7 @@ Attributes:
         Provider: aws_prod_account
 
   - Name: ...second line from GCP...
-    Privilege: !None
+    Become: !None
     Detail: !LineInFile
       FilePath: ~/.my_app_conf_file
       State: !Present
@@ -41,7 +41,7 @@ Attributes:
         Provider: gcp_regent_project
 
   - Name: ...and the 3rd line taken out of an environment variable (default provider)
-    Privilege: !None
+    Become: !None
     Detail: !LineInFile
       FilePath: ~/.my_app_conf_file
       State: !Present
@@ -50,7 +50,7 @@ Attributes:
         SecRef: THIRD_LINE_CONTENT
 "#;
 
-    let expected_state = ExpectedState::from_raw_yaml(expected_state_description).unwrap();
+    let desired_state = DesiredState::from_raw_yaml(desired_state_description).unwrap();
 
     // By default, secrets will be taken from environment variables...
     let default_secrets_provider = SecretProvider::env_var("env_var");
@@ -72,10 +72,10 @@ Attributes:
         .build()
         .unwrap();
 
-    let mut living_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
+    let mut connected_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
 
-    living_inventory
-        .reach_compliance(&expected_state)
+    connected_inventory
+        .apply_desired_state(&desired_state)
         .await
         .unwrap();
 }

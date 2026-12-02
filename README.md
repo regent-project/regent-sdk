@@ -38,12 +38,12 @@ Regent SDK provides an engine for declarative configuration management, allowing
 
 Regent is built around three key concepts:
 
-- **Expected State**: The desired configuration of your system, defined via [`ExpectedState`](https://docs.rs/regent-sdk/latest/regent_sdk/struct.ExpectedState.html)
+- **Desired state**: The desired configuration of your system, defined via [`DesiredState`](https://docs.rs/regent-sdk/latest/regent_sdk/struct.DesiredState.html)
 - **Attributes**: Building blocks that describe that state (see [`attribute`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/index.html) module)
-- **Compliance**: Whether a host matches its expected state, with methods to **assess** or **enforce** it
+- **Compliance**: Whether a host matches its desired state, with methods to **assess** or **apply** it
 
 On top of these concepts, Regent is developped with the following goals in mind :
-- **Declarative State Management**: Describe the expected state of a host using [`ExpectedState`](https://docs.rs/regent-sdk/latest/regent_sdk/struct.ExpectedState.html) and [`Attribute`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/index.html). Regent is not a scripting tool.
+- **Declarative State Management**: Describe the desired state of a host using [`DesiredState`](https://docs.rs/regent-sdk/latest/regent_sdk/struct.DesiredState.html) and [`Attribute`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/index.html). Regent is not a scripting tool.
 - **Idempotency when possible**: All operations are designed to be idempotent, meaning a strong focus on the initial assessment of the host's state. However some operations can't be idempotent by nature (a shell command).
 - **Multi-Protocol Host Connection**: Regent can connect to hosts using SSH2 or direct access (localhost) so nothing new for now but we abstracted away the connection protocol and we intend to add more protocols and ways to connect to hosts (like this [cool project](https://github.com/h4sh5/sshoq))
 - **Secret Management**: For secrets, we rely on modern specialized platforms instead. Regent has the [`SecretProvider`](https://docs.rs/regent-sdk/latest/regent_sdk/secrets/enum.SecretProvider.html) abstraction for this.
@@ -57,9 +57,9 @@ Enable the following Cargo features for additional capabilities: `cargo add rege
 - `aws-secretsmanager`: dynamically retrieve secrets from AWS Secrets Manager
 - `gcp-secretmanager`: dynamically retrieve secrets from Google Cloud Secret Manager
 - `windows`: Enable Windows support (not every attribute will be compatible, see [Usage](#usage))
-- `proto`: protobuf form of `RegentTaskResult` (`regent_sdk::proto`), to exchange outcomes between different regent-sdk versions. Building it requires `protoc` **36.1** exactly (on `PATH`, or set `PROTOC`). See [proto/README.md](proto/README.md).
+- `proto`: protobuf form of `RegentTaskReport` (`regent_sdk::proto`), to exchange run reports between different regent-sdk versions. Building it requires `protoc` **36.1** exactly (on `PATH`, or set `PROTOC`). See [proto/README.md](proto/README.md).
 - `grpc` (implies `proto`): client and server stubs of the outcome `Reporting` service (tonic)
-- `schema`: JSON Schema of expected states and attributes (`regent_sdk::schema`, via schemars), e.g. to build attribute forms in a UI that follow the SDK's types
+- `schema`: JSON Schema of desired states and attributes (`regent_sdk::schema`, via schemars), e.g. to build attribute forms in a UI that follow the SDK's types
 - `logging`: flat JSON log lines (`regent_sdk::logging::JsonLayer`, for Grafana Loki, Elasticsearch...) and a non-blocking log writer (`non_blocking_stdout`), see [Live view and logs](#live-view-and-logs)
 
 
@@ -76,7 +76,7 @@ async fn main() {
 
     // Define inventory
     let yaml_inventory = r#"---
-DefaultConnectionMethod: !Localhost
+DefaultConnection: !Localhost
     UserKind: !CurrentUser
 Hosts:
   - Id: my_managed_host
@@ -85,11 +85,11 @@ Hosts:
 
     let mut inventory = Inventory::from_raw_yaml(yaml_inventory).unwrap();
 
-    // Define expected state
-    let expected_state = r#"---
+    // Define desired state
+    let desired_state = r#"---
 Attributes:
   - Name: token value set in conf file
-    Privilege: !None
+    Become: !None
     Detail: !LineInFile
       FilePath: ~/my_token
       Line: !Raw !Secret arn:aws:secretsmanager:eu-central-1:658712556498:secret:MY_TOKEN_CONTENT-xyz
@@ -97,7 +97,7 @@ Attributes:
         Position: !InsertBefore BOF
 "#;
 
-    let expected_state = ExpectedState::from_raw_yaml(expected_state).unwrap();
+    let desired_state = DesiredState::from_raw_yaml(desired_state).unwrap();
 
     // Build secret providers pool
     let config_aws = aws_config::load_from_env().await;
@@ -106,9 +106,9 @@ Attributes:
         .build()
         .unwrap();
 
-    // Initialize and reach compliance
-    let mut living_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
-    living_inventory.reach_compliance(&expected_state).await.unwrap();
+    // Initialize and apply the desired state
+    let mut connected_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
+    connected_inventory.apply_desired_state(&desired_state).await.unwrap();
 }
 ```
 
@@ -123,7 +123,7 @@ async fn main() {
     let mut managed_host = ManagedHostBuilder::new(
         "<host-id>",
         "<host-endpoint>:<port>",
-        Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+        Some(Connection::Localhost(TargetUser::current_user())),
     )
     .build(None)
     .await
@@ -131,24 +131,24 @@ async fn main() {
 
     managed_host.connect().await.unwrap();
 
-    // Define expected state programmatically
-    let apache_expected_state = AptBlockExpectedState::package_state(
+    // Define desired state programmatically
+    let apache_desired_state = AptBlockDesiredState::package_state(
         "apache2", 
-        PackageExpectedState::Present
+        PackageState::Present
     );
 
-    let expected_state = ExpectedState::new()
+    let desired_state = DesiredState::new()
         .with_attribute(Attribute::apt(
-            apache_expected_state,
-            Privilege::WithSudo,
+            apache_desired_state,
+            Become::Sudo,
             None,
         ))
         .build();
 
-    // Assess and reach compliance
-    if let Ok(compliance_status) = managed_host.assess_compliance(&expected_state).await {
-        if !compliance_status.is_already_compliant() {
-            managed_host.reach_compliance(&expected_state).await.unwrap();
+    // Assess and apply the desired state
+    if let Ok(compliance_status) = managed_host.assess_compliance(&desired_state).await {
+        if !compliance_status.is_compliant() {
+            managed_host.apply_desired_state(&desired_state).await.unwrap();
         }
     }
 }
@@ -171,7 +171,7 @@ tokio::spawn(async move {
         println!("[{}] #{} {:?}", update.host_id, update.seq, update.event);
     }
 });
-let status = managed_host.reach_compliance(&expected_state).await;
+let status = managed_host.apply_desired_state(&desired_state).await;
 managed_host.disable_live();
 ```
 
@@ -193,7 +193,7 @@ documentation for the fields and an example Loki query.
 
 ## Attribute Categories
 
-Available attribute modules for defining expected state:
+Available attribute modules for defining desired state:
 
 - **[`system`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/system/index.html)**: System resources (services, users, groups, cron, hostname)
 - **[`package`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/package/index.html)**: Package management (apt, yum/dnf, pacman, repositories)

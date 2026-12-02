@@ -1,6 +1,6 @@
 [package]
 name        = "regent-sdk"
-version     = "0.26.1"
+version     = "0.27.0"
 edition     = "2024"
 authors     = ["Romain SUZANNE <romzorus591@gmail.com>"]
 repository  = "https://github.com/regent-project/regent-sdk"
@@ -64,11 +64,11 @@ chrono              = "0.4.45"
 aws-secretsmanager  = ["dep:aws-config", "dep:aws-sdk-secretsmanager"]
 gcp-secretmanager   = ["dep:google-cloud-secretmanager-v1", "dep:google-cloud-gax"]
 windows            = ["dep:base64", "dep:regex"]
-# Protobuf mirror of RegentTaskResult (proto/regent/v1/model.proto). Needs protoc 36.1.
+# Protobuf mirror of RegentTaskReport (proto/regent/v1/model.proto). Needs protoc 36.1.
 proto              = ["dep:protobuf", "dep:protobuf-codegen"]
 # Reporting service (proto/regent/v1/reporting.proto): tonic client/server stubs.
 grpc               = ["proto", "dep:tonic", "dep:tonic-build"]
-# JSON Schema of expected states and attributes (schemars), e.g. to build
+# JSON Schema of desired states and attributes (schemars), e.g. to build
 # attribute forms in a UI: `regent_sdk::schema`.
 schema             = ["dep:schemars"]
 # Flat JSON log lines and a non-blocking writer for programs built on the SDK:
@@ -203,5 +203,5 @@ name = "sshoq_tls_config_yaml_api"
 path = "examples/connection/sshoq_tls_config_yaml_api.rs"
 
 [[example]]
-name = "sshoq_low_level_handler_rust_api"
-path = "examples/connection/sshoq_low_level_handler_rust_api.rs"
+name = "sshoq_low_level_transport_rust_api"
+path = "examples/connection/sshoq_low_level_transport_rust_api.rs"

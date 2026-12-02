@@ -1,9 +1,9 @@
-use regent_sdk::attribute::utilities::lineinfile::LineInFileExpectedState;
-use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
+use regent_sdk::attribute::utilities::lineinfile::LineInFileDesiredState;
 use regent_sdk::hosts::inventory::Inventory;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::{Connection, TargetUser};
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder, SecretReference};
-use regent_sdk::{Attribute, ExpectedState, Privilege};
+use regent_sdk::{Attribute, Become, DesiredState};
 use std::collections::HashMap;
 
 #[tokio::main]
@@ -13,7 +13,7 @@ async fn main() {
     let managed_host = ManagedHostBuilder::new(
         "my_managed_host",
         "localhost",
-        Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+        Some(Connection::Localhost(TargetUser::current_user())),
     );
 
     let mut inventory = Inventory::from(
@@ -21,26 +21,26 @@ async fn main() {
         HashMap::from([(managed_host.id().to_string(), managed_host)]),
     );
 
-    // Declare the secret providers first: the expected state refers to them directly.
+    // Declare the secret providers first: the desired state refers to them directly.
     // Authentication is handled outside of this crate. For GCP, we run '$ gcloud auth application-default login' prior to running this example.
     let env_vars = SecretProvider::env_var("env_vars");
     let gcp_secret_manager = SecretProvider::gcp_secretmanager("gpc_secret_manager")
         .await
         .unwrap();
 
-    let token_from_gcp = LineInFileExpectedState::present_at_top(
+    let token_from_gcp = LineInFileDesiredState::present_at_top(
         "~/my_token",
-        LineInFileExpectedState::raw_line_from_secret(SecretReference::from_provider(
+        LineInFileDesiredState::raw_line_from_secret(SecretReference::from_provider(
             "projects/1020394869318/secrets/MY_VERY_LONG_TOKEN/versions/latest",
             &gcp_secret_manager,
         )),
         None,
     );
 
-    let expected_state = ExpectedState::new()
+    let desired_state = DesiredState::new()
         .with_attribute(Attribute::lineinfile(
             token_from_gcp,
-            Privilege::None,
+            Become::None,
             Some("token value set in conf file".to_string()),
         ))
         .build();
@@ -51,10 +51,10 @@ async fn main() {
         .build()
         .unwrap();
 
-    let mut living_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
+    let mut connected_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
 
-    living_inventory
-        .reach_compliance(&expected_state)
+    connected_inventory
+        .apply_desired_state(&desired_state)
         .await
         .unwrap();
 }

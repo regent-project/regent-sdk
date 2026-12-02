@@ -13,35 +13,35 @@ use tracing::span;
 #[allow(unused)]
 use tracing::{debug, error, info, trace, warn};
 
-use crate::LocalHostHandler;
+use crate::LocalTransport;
 use crate::Ssh2AuthMethod;
-use crate::Ssh2HostHandler;
-use crate::SshoqHostHandler;
+use crate::Ssh2Transport;
+use crate::SshoqTransport;
 use crate::WhichUser;
 use crate::error::RegentError;
-use crate::hosts::handlers::ConnectionMethod;
-use crate::hosts::handlers::Handler;
-use crate::hosts::handlers::HostHandler;
-use crate::hosts::handlers::TargetUserKind;
-use crate::hosts::handlers::ssh2::Ssh2AuthReference;
-use crate::hosts::handlers::sshoq::{SshoqAuthReference, SshoqConnectionParams, SshoqTlsConfig};
+use crate::hosts::facts::HostFacts;
 use crate::hosts::live::{
     AttributeVerdict, LiveContext, LiveEvent, LiveHandler, LiveMode, LiveSink,
 };
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
+use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
-use crate::hosts::privilege::Privilege;
-use crate::hosts::properties::HostProperties;
+use crate::hosts::transports::Connection;
+use crate::hosts::transports::Handler;
+use crate::hosts::transports::TargetUserKind;
+use crate::hosts::transports::Transport;
+use crate::hosts::transports::ssh2::Ssh2AuthReference;
+use crate::hosts::transports::sshoq::{SshoqAuthReference, SshoqConnectionParams, SshoqTlsConfig};
 use crate::secrets::SecretProvidersPool;
 use crate::secrets::redact::Redactor;
-use crate::state::ExpectedState;
+use crate::state::DesiredState;
 use crate::state::attribute::Remediation;
-use crate::state::compliance::Action;
 use crate::state::compliance::AttributeComplianceAssessment;
+use crate::state::compliance::Change;
 use crate::state::compliance::HostStatus;
 use crate::state::compliance::ManagedHostStatus;
-use crate::task::{Job, random_key};
+use crate::task::{Mode, random_key};
 
 /// Represents the connection state of a managed host.
 ///
@@ -75,12 +75,12 @@ impl Default for ConnectionState {
 ///
 /// ```no_run
 /// use regent_sdk::hosts::managed_host::ManagedHostBuilder;
-/// use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
+/// use regent_sdk::hosts::transports::{Connection, TargetUser};
 ///
 /// let builder = ManagedHostBuilder::new(
 ///     "web-server-01",
 ///     "192.168.1.100:22",
-///     Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+///     Some(Connection::Localhost(TargetUser::current_user())),
 /// );
 ///
 /// let yaml = serde_yaml::to_string(&builder).unwrap();
@@ -91,13 +91,13 @@ impl Default for ConnectionState {
 ///
 /// ```no_run
 /// use regent_sdk::hosts::managed_host::ManagedHostBuilder;
-/// use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
+/// use regent_sdk::hosts::transports::{Connection, TargetUser};
 /// use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder};
 ///
 /// let builder = ManagedHostBuilder::new(
 ///     "web-server-01",
 ///     "192.168.1.100:22",
-///     Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+///     Some(Connection::Localhost(TargetUser::current_user())),
 /// );
 ///
 /// let secrets_pool = SecretProvidersPoolBuilder::new()
@@ -117,10 +117,10 @@ pub struct ManagedHostBuilder {
     pub id: String,
     /// The network endpoint for the host (e.g., "192.168.1.100:22" or "localhost").
     endpoint: String,
-    /// The connection method to use for connecting to the host.
-    pub host_connection_method: Option<ConnectionMethod>,
-    /// Optional host properties that have been collected.
-    host_properties: Option<HostProperties>,
+    /// The connection to use for connecting to the host.
+    pub connection: Option<Connection>,
+    /// Optional host facts that have been collected.
+    host_facts: Option<HostFacts>,
     /// Optional host-specific variables for templating.
     ///
     /// These variables are available during template rendering and can be used
@@ -143,20 +143,20 @@ impl ManagedHostBuilder {
     ///
     /// ```no_run
     /// use regent_sdk::hosts::managed_host::ManagedHostBuilder;
-    /// use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
+    /// use regent_sdk::hosts::transports::{Connection, TargetUser};
     ///
     /// let builder = ManagedHostBuilder::new(
     ///     "web-server-01",
     ///     "192.168.1.100:22",
-    ///     Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+    ///     Some(Connection::Localhost(TargetUser::current_user())),
     /// );
     /// ```
-    pub fn new(id: &str, endpoint: &str, connection_method: Option<ConnectionMethod>) -> Self {
+    pub fn new(id: &str, endpoint: &str, connection: Option<Connection>) -> Self {
         Self {
             id: id.to_string(),
             endpoint: endpoint.to_string(),
-            host_connection_method: connection_method,
-            host_properties: None,
+            connection: connection,
+            host_facts: None,
             host_vars: None,
             host_lock: default_host_lock(),
         }
@@ -178,19 +178,19 @@ impl ManagedHostBuilder {
         self.host_lock.as_ref()
     }
 
-    /// Set the connection method for this host.
+    /// Set the connection for this host.
     ///
     /// # Example
     ///
     /// ```no_run
     /// use regent_sdk::hosts::managed_host::ManagedHostBuilder;
-    /// use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
+    /// use regent_sdk::hosts::transports::{Connection, TargetUser};
     ///
     /// let mut builder = ManagedHostBuilder::new("host-01", "localhost", None);
-    /// builder.set_connection_method(ConnectionMethod::Localhost(TargetUser::current_user()));
+    /// builder.set_connection(Connection::Localhost(TargetUser::current_user()));
     /// ```
-    pub fn set_connection_method(&mut self, connection_method: ConnectionMethod) {
-        self.host_connection_method = Some(connection_method);
+    pub fn set_connection(&mut self, connection: Connection) {
+        self.connection = Some(connection);
     }
 
     /// Set the host variables for templating.
@@ -223,7 +223,7 @@ impl ManagedHostBuilder {
     /// let yaml = r#"
     /// Id: web-server-01
     /// Endpoint: 192.168.1.100:22
-    /// HostConnectionMethod:
+    /// Connection:
     ///   Localhost:
     ///     UserKind: CurrentUser
     /// "#;
@@ -269,28 +269,28 @@ impl ManagedHostBuilder {
         optional_secret_provider: Option<SecretProvidersPool>,
     ) -> Result<ManagedHost, RegentError> {
         // Check that each required field is set
-        if let None = self.host_connection_method {
+        if let None = self.connection {
             return Err(RegentError::WrongInitialization(format!(
-                "connection method unset"
+                "connection unset"
             )));
         }
 
         // Retrieve connection secrets when needed
-        match self.host_connection_method {
+        match self.connection {
             Some(connection) => {
                 match connection {
-                    ConnectionMethod::Localhost(target_user) => {
+                    Connection::Localhost(target_user) => {
                         match target_user.user_kind {
                             TargetUserKind::CurrentUser => {
                                 // No secret required
                                 Ok(ManagedHost::new(
                                     self.id,
                                     &self.endpoint,
-                                    Handler::localhost(LocalHostHandler::from(
+                                    Handler::localhost(LocalTransport::from(
                                         WhichUser::CurrentUser,
                                     )),
                                     self.host_vars,
-                                    self.host_properties,
+                                    self.host_facts,
                                     optional_secret_provider,
                                 ))
                             }
@@ -304,11 +304,11 @@ impl ManagedHostBuilder {
                                             Ok(secret) => Ok(ManagedHost::new(
                                                 self.id,
                                                 &self.endpoint,
-                                                Handler::localhost(LocalHostHandler::from(
+                                                Handler::localhost(LocalTransport::from(
                                                     WhichUser::UsernamePassword(secret.inner()),
                                                 )),
                                                 self.host_vars,
-                                                self.host_properties,
+                                                self.host_facts,
                                                 optional_secret_provider,
                                             )),
                                             Err(details) => Err(details),
@@ -324,17 +324,17 @@ impl ManagedHostBuilder {
                                 Ok(ManagedHost::new(
                                     self.id,
                                     &self.endpoint,
-                                    Handler::localhost(LocalHostHandler::from(
+                                    Handler::localhost(LocalTransport::from(
                                         WhichUser::UsernamePassword(credentials),
                                     )),
                                     self.host_vars,
-                                    self.host_properties,
+                                    self.host_facts,
                                     optional_secret_provider,
                                 ))
                             }
                         }
                     }
-                    ConnectionMethod::Ssh2(ssh2_auth_reference) => {
+                    Connection::Ssh2(ssh2_auth_reference) => {
                         let host_key = ssh2_auth_reference.host_key.clone();
                         match ssh2_auth_reference.auth_method {
                             Ssh2AuthReference::UsernamePassword(secret_reference) => {
@@ -347,14 +347,14 @@ impl ManagedHostBuilder {
                                             Ok(secret) => Ok(ManagedHost::new(
                                                 self.id,
                                                 &self.endpoint,
-                                                Handler::ss2(Ssh2HostHandler::NotConnected(
+                                                Handler::ss2(Ssh2Transport::NotConnected(
                                                     Ssh2AuthMethod::UsernamePassword(
                                                         secret.inner(),
                                                     ),
                                                     host_key,
                                                 )),
                                                 self.host_vars,
-                                                self.host_properties,
+                                                self.host_facts,
                                                 optional_secret_provider,
                                             )),
                                             Err(details) => Err(details),
@@ -375,7 +375,7 @@ impl ManagedHostBuilder {
                                             Ok(secret) => Ok(ManagedHost::new(
                                                 self.id,
                                                 &self.endpoint,
-                                                Handler::ss2(Ssh2HostHandler::NotConnected(
+                                                Handler::ss2(Ssh2Transport::NotConnected(
                                                     Ssh2AuthMethod::Key(LoginKey::from(
                                                         login_key_ref.username().to_string(),
                                                         secret.inner(),
@@ -383,7 +383,7 @@ impl ManagedHostBuilder {
                                                     host_key,
                                                 )),
                                                 self.host_vars,
-                                                self.host_properties,
+                                                self.host_facts,
                                                 optional_secret_provider,
                                             )),
                                             Err(details) => Err(details),
@@ -396,7 +396,7 @@ impl ManagedHostBuilder {
                             }
                         }
                     }
-                    ConnectionMethod::Sshoq(sshoq_auth_reference) => {
+                    Connection::Sshoq(sshoq_auth_reference) => {
                         let sshoq_tls = sshoq_auth_reference
                             .tls_config
                             .clone()
@@ -422,11 +422,11 @@ impl ManagedHostBuilder {
                                                 Ok(ManagedHost::new(
                                                     self.id,
                                                     &self.endpoint,
-                                                    Handler::sshoq(SshoqHostHandler::NotConnected(
+                                                    Handler::sshoq(SshoqTransport::NotConnected(
                                                         params,
                                                     )),
                                                     self.host_vars,
-                                                    self.host_properties,
+                                                    self.host_facts,
                                                     optional_secret_provider,
                                                 ))
                                             }
@@ -459,11 +459,11 @@ impl ManagedHostBuilder {
                                                 Ok(ManagedHost::new(
                                                     self.id,
                                                     &self.endpoint,
-                                                    Handler::sshoq(SshoqHostHandler::NotConnected(
+                                                    Handler::sshoq(SshoqTransport::NotConnected(
                                                         params,
                                                     )),
                                                     self.host_vars,
-                                                    self.host_properties,
+                                                    self.host_facts,
                                                     optional_secret_provider,
                                                 ))
                                             }
@@ -494,11 +494,11 @@ impl ManagedHostBuilder {
                                                 Ok(ManagedHost::new(
                                                     self.id,
                                                     &self.endpoint,
-                                                    Handler::sshoq(SshoqHostHandler::NotConnected(
+                                                    Handler::sshoq(SshoqTransport::NotConnected(
                                                         params,
                                                     )),
                                                     self.host_vars,
-                                                    self.host_properties,
+                                                    self.host_facts,
                                                     optional_secret_provider,
                                                 ))
                                             }
@@ -515,7 +515,7 @@ impl ManagedHostBuilder {
                 }
             }
             None => Err(RegentError::WrongInitialization(format!(
-                "connection_method unset"
+                "connection unset"
             ))),
         }
     }
@@ -524,39 +524,39 @@ impl ManagedHostBuilder {
 /// A managed host that can execute compliance operations.
 ///
 /// `ManagedHost` represents a target system that can be connected to and managed.
-/// It provides methods for assessing and reaching compliance with expected states.
+/// It provides methods for assessing and applying the desired state with desired states.
 ///
 /// # Lifecycle
 ///
 /// 1. Create using [`ManagedHostBuilder::build()`]
 /// 2. Connect using [`ManagedHost::connect()`]
-/// 3. Execute operations (assess/reach compliance)
+/// 3. Execute operations (assess/apply)
 /// 4. Disconnect using [`ManagedHost::disconnect()`]
 ///
 /// # Example
 ///
 /// ```no_run
 /// use regent_sdk::hosts::managed_host::{ManagedHost, ManagedHostBuilder};
-/// use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
-/// use regent_sdk::state::ExpectedState;
+/// use regent_sdk::hosts::transports::{Connection, TargetUser};
+/// use regent_sdk::state::DesiredState;
 ///
 /// let builder = ManagedHostBuilder::new(
 ///     "web-server-01",
 ///     "192.168.1.100:22",
-///     Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+///     Some(Connection::Localhost(TargetUser::current_user())),
 /// );
 ///
 /// let mut host = builder.build(None).await.unwrap();
 /// host.connect().unwrap();
 ///
-/// let expected_state = ExpectedState::new();
-/// let status = host.assess_compliance(&expected_state).await.unwrap();
+/// let desired_state = DesiredState::new();
+/// let status = host.assess_compliance(&desired_state).await.unwrap();
 ///
 /// host.disconnect().unwrap();
 /// ```
 /// The span of one run of one host: its fields are on every log line of the run.
-pub(crate) fn run_span(run_id: &str, host_id: &str, job: Job) -> tracing::Span {
-    span!(Level::INFO, "run", run_id, host_id, job = job.as_str())
+pub(crate) fn run_span(run_id: &str, host_id: &str, mode: Mode) -> tracing::Span {
+    span!(Level::INFO, "run", run_id, host_id, mode = mode.as_str())
 }
 
 // #[derive(Clone)]
@@ -569,8 +569,8 @@ pub struct ManagedHost {
     pub handler: Handler,
     /// Tera context for template rendering with host variables.
     context: tera::Context,
-    /// Cached host properties (OS, architecture, etc.).
-    host_properties: Option<HostProperties>,
+    /// Cached host facts (OS, architecture, etc.).
+    host_facts: Option<HostFacts>,
     /// Secret providers pool for retrieving secrets.
     // TODO : how to avoid cloning the whole Pool for each Host ? Is it worth introducting Arc<Mutex<T>> ?
     secret_providers: Option<SecretProvidersPool>,
@@ -592,7 +592,7 @@ impl Clone for ManagedHost {
             endpoint: self.endpoint.clone(),
             handler: self.handler.clone(),
             context: self.context.clone(),
-            host_properties: self.host_properties.clone(),
+            host_facts: self.host_facts.clone(),
             secret_providers: self.secret_providers.clone(),
             connection_state: self.connection_state.clone(),
             host_lock: self.host_lock.clone(),
@@ -608,7 +608,7 @@ impl ManagedHost {
         endpoint: &str,
         handler: Handler,
         host_vars: Option<HashMap<String, String>>,
-        host_properties: Option<HostProperties>,
+        host_facts: Option<HostFacts>,
         secret_providers: Option<SecretProvidersPool>,
     ) -> ManagedHost {
         let context = match host_vars {
@@ -627,7 +627,7 @@ impl ManagedHost {
             endpoint: endpoint.to_string(),
             handler,
             context,
-            host_properties,
+            host_facts,
             secret_providers: secret_providers.clone(),
             connection_state: ConnectionState::Disconnected,
             host_lock: default_host_lock(),
@@ -644,7 +644,7 @@ impl ManagedHost {
         endpoint: &str,
         handler: Handler,
         vars: Option<impl IntoIterator<Item = (String, String)>>,
-        host_properties: Option<HostProperties>,
+        host_facts: Option<HostFacts>,
         secret_providers: Option<SecretProvidersPool>,
     ) -> ManagedHost {
         let final_vars = match vars {
@@ -665,7 +665,7 @@ impl ManagedHost {
             endpoint: endpoint.to_string(),
             handler,
             context: tera::Context::from_serialize(&final_vars).unwrap(),
-            host_properties,
+            host_facts,
             secret_providers: secret_providers.clone(),
             connection_state: ConnectionState::Disconnected,
             host_lock: default_host_lock(),
@@ -713,15 +713,15 @@ impl ManagedHost {
     }
 
     // The live view of one run, if the live mode is on
-    fn live_context(&self, run_id: &str, job: Job, redactor: &Redactor) -> Option<LiveContext> {
+    fn live_context(&self, run_id: &str, mode: Mode, redactor: &Redactor) -> Option<LiveContext> {
         self.live
             .as_ref()
-            .map(|mode| LiveContext::new(mode, run_id, &self.id, job, redactor.clone()))
+            .map(|live| LiveContext::new(live, run_id, &self.id, mode, redactor.clone()))
     }
 
     // Acquire the host lock in the given mode, or a no-op lock when locking is
     // disabled. Kept private: a caller holding it and then calling
-    // assess_compliance/reach_compliance would wait on its own lock.
+    // assess_compliance/apply_desired_state would wait on its own lock.
     async fn acquire_host_lock(&mut self, mode: HostLockMode) -> Result<HostLock, RegentError> {
         match &self.host_lock {
             Some(settings) => self.handler.acquire_host_lock(settings, mode).await,
@@ -747,16 +747,16 @@ impl ManagedHost {
         self.context.insert(key, &value);
     }
 
-    /// Set the host properties.
+    /// Set the host facts.
     ///
-    /// This replaces any existing host properties with the provided value.
-    pub fn set_host_properties(&mut self, host_properties: Option<HostProperties>) {
-        self.host_properties = host_properties;
+    /// This replaces any existing host facts with the provided value.
+    pub fn set_host_facts(&mut self, host_facts: Option<HostFacts>) {
+        self.host_facts = host_facts;
     }
 
     /// Enable secret caching for this managed host.
     ///
-    /// This ensures that secrets retrieved during assessment and enforcement
+    /// This ensures that secrets retrieved during assess and apply runs
     /// phases are the same, even if the underlying secrets are rotated.
     /// This is crucial for idempotency in compliance operations.
     pub fn enable_secret_caching(&mut self) {
@@ -772,30 +772,30 @@ impl ManagedHost {
         }
     }
 
-    /// Collect host properties dynamically from the host.
+    /// Collect host facts dynamically from the host.
     ///
     /// This method connects to the host and collects information about its
     /// operating system, architecture, and other properties.
     ///
-    pub async fn collect_properties(&mut self) -> Result<(), RegentError> {
-        if matches!(self.host_properties, None) {
-            match HostProperties::collect_dynamically(&mut self.handler).await {
-                Ok(host_properties) => {
-                    self.host_properties = Some(host_properties);
+    pub async fn gather_facts(&mut self) -> Result<(), RegentError> {
+        if matches!(self.host_facts, None) {
+            match HostFacts::collect_dynamically(&mut self.handler).await {
+                Ok(host_facts) => {
+                    self.host_facts = Some(host_facts);
                 }
                 Err(details) => {
                     return Err(details);
                 }
             }
         } else {
-            warn!("HostProperties already collected. Logic error ?");
+            warn!("HostFacts already collected. Logic error ?");
         }
         Ok(())
     }
 
-    /// Get the host properties.
-    pub fn get_host_properties(&self) -> &Option<HostProperties> {
-        &self.host_properties
+    /// Get the host facts.
+    pub fn get_host_facts(&self) -> &Option<HostFacts> {
+        &self.host_facts
     }
 
     /// Connect to the host.
@@ -865,25 +865,25 @@ impl ManagedHost {
         result
     }
 
-    /// Assess compliance of the host with the expected state.
+    /// Assess compliance of the host with the desired state.
     ///
-    /// This method checks each attribute in the expected state and determines
+    /// This method checks each attribute in the desired state and determines
     /// whether the host is compliant. It does not make any changes to the host.
     ///
     /// # Example
     ///
     /// ```no_run
     /// use regent_sdk::hosts::managed_host::ManagedHost;
-    /// use regent_sdk::state::{ExpectedState, Attribute};
+    /// use regent_sdk::state::{DesiredState, Attribute};
     ///
     /// let mut host = /* create and connect host */;
-    /// let expected_state = ExpectedState::new()
+    /// let desired_state = DesiredState::new()
     ///     .with_attribute(Attribute::service(/* ... */))
     ///     .build();
     ///
-    /// let status = host.assess_compliance(&expected_state).await.unwrap();
+    /// let status = host.assess_compliance(&desired_state).await.unwrap();
     ///
-    /// if status.is_already_compliant() {
+    /// if status.is_compliant() {
     ///     println!("Host is compliant!");
     /// } else {
     ///     println!("Host needs remediation");
@@ -896,30 +896,30 @@ impl ManagedHost {
     // Defaults to sequential assessment
     pub async fn assess_compliance(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
         logging: bool,
     ) -> Result<ManagedHostStatus, RegentError> {
-        self.assess_compliance_cancellable(expected_state, logging, &CancellationToken::new())
+        self.assess_compliance_cancellable(desired_state, logging, &CancellationToken::new())
             .await
     }
 
-    /// Same as [`ManagedHost::assess_compliance`], but can be aborted through `cancel`.
+    /// Same as [`ManagedHost::assess_compliance`], but can be cancelled through `cancel`.
     ///
     /// An assessment is read-only, so it stops as soon as `cancel` is triggered, even
     /// in the middle of an attribute (also while waiting for the host lock). It then
-    /// returns [`ManagedHostStatus::aborted`] with the remediations found so far.
+    /// returns [`ManagedHostStatus::cancelled`] with the remediations found so far.
     ///
     /// After an abort in the middle of an attribute, the state of the connection is
     /// unspecified: drop this `ManagedHost` (or reconnect) rather than reusing it.
     pub async fn assess_compliance_cancellable(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
         logging: bool,
         cancel: &CancellationToken,
     ) -> Result<ManagedHostStatus, RegentError> {
         let run_id = random_key();
-        let span = run_span(&run_id, &self.id, Job::Assess);
-        self.assess_in_run(expected_state, logging, cancel, &run_id)
+        let span = run_span(&run_id, &self.id, Mode::Assess);
+        self.assess_in_run(desired_state, logging, cancel, &run_id)
             .instrument(span)
             .await
     }
@@ -927,7 +927,7 @@ impl ManagedHost {
     /// The assessment of run `run_id` (the caller provides the `run` span).
     pub(crate) async fn assess_in_run(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
         logging: bool,
         cancel: &CancellationToken,
         run_id: &str,
@@ -938,11 +938,11 @@ impl ManagedHost {
 
         let host_lock = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Ok(ManagedHostStatus::aborted(Vec::new())),
+            _ = cancel.cancelled() => return Ok(ManagedHostStatus::cancelled(Vec::new())),
             lock = self.acquire_host_lock(HostLockMode::Shared) => lock?,
         };
         let result = self
-            .assess_compliance_locked(expected_state, logging, cancel, run_id)
+            .assess_compliance_locked(desired_state, logging, cancel, run_id)
             .await;
         host_lock.release().await;
         result
@@ -950,7 +950,7 @@ impl ManagedHost {
 
     async fn assess_compliance_locked(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
         logging: bool,
         cancel: &CancellationToken,
         run_id: &str,
@@ -958,10 +958,10 @@ impl ManagedHost {
         // Enable secret caching to ensure idempotency
         self.enable_secret_caching();
 
-        let mut already_compliant = true;
+        let mut compliant = true;
         let mut final_remediations_list: Vec<Remediation> = Vec::new();
         let redactor = self.redactor();
-        let live = self.live_context(run_id, Job::Assess, &redactor);
+        let live = self.live_context(run_id, Mode::Assess, &redactor);
         let live = live.as_ref();
         let emit = |event| {
             if let Some(live) = live {
@@ -969,7 +969,7 @@ impl ManagedHost {
             }
         };
 
-        for (index, attribute) in expected_state.attributes.clone().iter_mut().enumerate() {
+        for (index, attribute) in desired_state.attributes.clone().iter_mut().enumerate() {
             let attribute_span = span!(Level::INFO, "attribute", attr_name = attribute.name());
 
             // We execute the entire loop iteration inside an instrumented async block for tracing consistency
@@ -985,7 +985,7 @@ impl ManagedHost {
                         match context_aware_attribute
                             .assess(
                                 &mut handler,
-                                &self.host_properties,
+                                &self.host_facts,
                                 &self.secret_providers,
                             )
                             .await
@@ -1063,12 +1063,12 @@ impl ManagedHost {
                 result = iteration => Some(result),
             };
             let Some(iteration_result) = iteration_result else {
-                info!(target: "run", "Assessment aborted");
-                emit(LiveEvent::Aborted);
-                return Ok(ManagedHostStatus::aborted(
+                info!(target: "run", "Assessment cancelled");
+                emit(LiveEvent::Cancelled);
+                return Ok(ManagedHostStatus::cancelled(
                     final_remediations_list
                         .into_iter()
-                        .map(|remediation| Action::from(remediation, None))
+                        .map(|remediation| Change::from(remediation, None))
                         .collect(),
                 ));
             };
@@ -1077,12 +1077,12 @@ impl ManagedHost {
             match iteration_result {
                 Ok(Some(remediations)) => {
                     if !remediations.is_empty() {
-                        already_compliant = false;
+                        compliant = false;
                         final_remediations_list.extend(remediations);
                     }
                 }
                 Ok(None) => {
-                    already_compliant = false;
+                    compliant = false;
                 }
                 Err(details) => {
                     return Err(details);
@@ -1090,36 +1090,36 @@ impl ManagedHost {
             }
         }
 
-        if already_compliant {
-            Ok(ManagedHostStatus::already_compliant())
+        if compliant {
+            Ok(ManagedHostStatus::compliant())
         } else {
-            Ok(ManagedHostStatus::not_compliant(final_remediations_list))
+            Ok(ManagedHostStatus::non_compliant(final_remediations_list))
         }
     }
 
-    /// Automatically reach compliance with the expected state.
+    /// Apply the desired state: remediate every non-compliant attribute.
     ///
     /// This method assesses compliance and then automatically performs the necessary
-    /// remediations to bring the host into the expected state. It will stop at the
+    /// remediations to bring the host into the desired state. It will stop at the
     /// first failure unless all remediations are marked as allowed to fail.
     ///
     /// # Example
     ///
     /// ```no_run
     /// use regent_sdk::hosts::managed_host::ManagedHost;
-    /// use regent_sdk::state::{ExpectedState, Attribute};
+    /// use regent_sdk::state::{DesiredState, Attribute};
     ///
     /// let mut host = /* create and connect host */;
-    /// let expected_state = ExpectedState::new()
+    /// let desired_state = DesiredState::new()
     ///     .with_attribute(Attribute::service(/* ... */))
     ///     .build();
     ///
-    /// let result = host.reach_compliance(&expected_state).await.unwrap();
+    /// let result = host.apply_desired_state(&desired_state).await.unwrap();
     ///
-    /// if result.is_reach_compliance_success() {
-    ///     println!("Compliance reached successfully!");
-    /// } else if result.is_reach_compliance_failed() {
-    ///     println!("Failed to reach compliance");
+    /// if result.is_remediated() {
+    ///     println!("Desired state applied successfully!");
+    /// } else if result.is_failed() {
+    ///     println!("Failed to apply the desired state");
     /// }
     /// ```
     ///
@@ -1130,37 +1130,37 @@ impl ManagedHost {
     ///
     /// The details of the actions taken (often the output of a command) have the
     /// run's secrets redacted (see [`crate::secrets::redact`]).
-    pub async fn reach_compliance(
+    pub async fn apply_desired_state(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
     ) -> Result<ManagedHostStatus, RegentError> {
-        self.reach_compliance_cancellable(expected_state, &CancellationToken::new())
+        self.apply_desired_state_cancellable(desired_state, &CancellationToken::new())
             .await
     }
 
-    /// Same as [`ManagedHost::reach_compliance`], but can be aborted through `cancel`.
+    /// Same as [`ManagedHost::apply_desired_state`], but can be cancelled through `cancel`.
     ///
     /// Cancellation is **cooperative**: it is checked before each attribute and
     /// before each remediation action, never in the middle of one, so the host is
     /// never left halfway through an action. While waiting for the host lock, it
-    /// stops at once. It then returns [`ManagedHostStatus::aborted`] with the actions
+    /// stops at once. It then returns [`ManagedHostStatus::cancelled`] with the actions
     /// performed so far.
-    pub async fn reach_compliance_cancellable(
+    pub async fn apply_desired_state_cancellable(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
         cancel: &CancellationToken,
     ) -> Result<ManagedHostStatus, RegentError> {
         let run_id = random_key();
-        let span = run_span(&run_id, &self.id, Job::Reach);
-        self.reach_in_run(expected_state, cancel, &run_id)
+        let span = run_span(&run_id, &self.id, Mode::Apply);
+        self.apply_in_run(desired_state, cancel, &run_id)
             .instrument(span)
             .await
     }
 
-    /// The enforcement of run `run_id` (the caller provides the `run` span).
-    pub(crate) async fn reach_in_run(
+    /// The apply run `run_id` (the caller provides the `run` span).
+    pub(crate) async fn apply_in_run(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
         cancel: &CancellationToken,
         run_id: &str,
     ) -> Result<ManagedHostStatus, RegentError> {
@@ -1170,31 +1170,31 @@ impl ManagedHost {
 
         let host_lock = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Ok(ManagedHostStatus::aborted(Vec::new())),
+            _ = cancel.cancelled() => return Ok(ManagedHostStatus::cancelled(Vec::new())),
             lock = self.acquire_host_lock(HostLockMode::Exclusive) => lock?,
         };
         let result = self
-            .reach_compliance_locked(expected_state, cancel, run_id)
+            .apply_desired_state_locked(desired_state, cancel, run_id)
             .await;
         host_lock.release().await;
         result
     }
 
-    async fn reach_compliance_locked(
+    async fn apply_desired_state_locked(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
         cancel: &CancellationToken,
         run_id: &str,
     ) -> Result<ManagedHostStatus, RegentError> {
         // Enable secret caching to ensure idempotency
         self.enable_secret_caching();
 
-        let mut final_host_status = HostStatus::AlreadyCompliant;
-        let mut actions_taken: Vec<Action> = Vec::new();
+        let mut final_host_status = HostStatus::Compliant;
+        let mut changes: Vec<Change> = Vec::new();
 
-        let mut aborted = false;
+        let mut cancelled = false;
         let redactor = self.redactor();
-        let live = self.live_context(run_id, Job::Reach, &redactor);
+        let live = self.live_context(run_id, Mode::Apply, &redactor);
         let live = live.as_ref();
         let emit = |event| {
             if let Some(live) = live {
@@ -1202,9 +1202,9 @@ impl ManagedHost {
             }
         };
 
-        for (index, attribute) in expected_state.attributes.iter().enumerate() {
+        for (index, attribute) in desired_state.attributes.iter().enumerate() {
             if cancel.is_cancelled() {
-                aborted = true;
+                cancelled = true;
                 break;
             }
 
@@ -1224,7 +1224,7 @@ impl ManagedHost {
                         match context_aware_attribute
                             .assess(
                                 &mut handler,
-                                &self.host_properties,
+                                &self.host_facts,
                                 &self.secret_providers,
                             )
                             .await
@@ -1256,7 +1256,7 @@ impl ManagedHost {
                                         for remediation in remediations.iter() {
                                             // Cooperative cancellation: between actions only
                                             if cancel.is_cancelled() {
-                                                return Ok(LoopControl::Aborted {
+                                                return Ok(LoopControl::Cancelled {
                                                     actions: local_actions,
                                                 });
                                             }
@@ -1272,9 +1272,9 @@ impl ManagedHost {
                                                 remediation: remediation.clone(),
                                             });
                                             let remediation_result = remediation
-                                                .reach_compliance(
+                                                .apply_desired_state(
                                                     &mut handler,
-                                                    &self.host_properties,
+                                                    &self.host_facts,
                                                     &self.secret_providers,
                                                     timeout_duration,
                                                 )
@@ -1293,20 +1293,20 @@ impl ManagedHost {
                                             });
 
                                             match remediation_result {
-                                                Ok(internal_api_call_outcome) => {
-                                                    local_actions.push(Action::from(
+                                                Ok(internal_operation_outcome) => {
+                                                    local_actions.push(Change::from(
                                                         remediation.clone(),
-                                                        Some(internal_api_call_outcome.clone()),
+                                                        Some(internal_operation_outcome.clone()),
                                                     ));
 
-                                                    match &internal_api_call_outcome {
-                                                        InternalApiCallOutcome::Success(details) => {
+                                                    match &internal_operation_outcome {
+                                                        InternalOperationOutcome::Success(details) => {
                                                             info!(target: "run", remediation_outcome = "Success", details = details.clone().unwrap_or("none".to_string()));
                                                         }
-                                                        InternalApiCallOutcome::AllowedFailure(details) => {
+                                                        InternalOperationOutcome::AllowedFailure(details) => {
                                                             info!(target: "run", remediation_outcome = "AllowedFailure", details);
                                                         }
-                                                        InternalApiCallOutcome::Failure(details) => {
+                                                        InternalOperationOutcome::Failure(details) => {
                                                             local_failed = true;
                                                             warn!(remediation_outcome = "Failure", details);
                                                             // Break the local remediation sub-loop
@@ -1369,21 +1369,21 @@ impl ManagedHost {
             // Process loop control and state changes outside of the tracing block context
             match iteration_result {
                 Ok(LoopControl::Continue) => {}
-                Ok(LoopControl::Aborted { actions }) => {
-                    actions_taken.extend(actions);
-                    aborted = true;
+                Ok(LoopControl::Cancelled { actions }) => {
+                    changes.extend(actions);
+                    cancelled = true;
                     break;
                 }
                 Ok(LoopControl::Fatal) => {
-                    final_host_status = HostStatus::ReachComplianceFailed;
+                    final_host_status = HostStatus::Failed;
                 }
                 Ok(LoopControl::Remediated { failed, actions }) => {
-                    actions_taken.extend(actions);
+                    changes.extend(actions);
                     if failed {
-                        final_host_status = HostStatus::ReachComplianceFailed;
+                        final_host_status = HostStatus::Failed;
                         break; // Stop processing further attributes due to failure
                     } else {
-                        final_host_status = HostStatus::ReachComplianceSuccess;
+                        final_host_status = HostStatus::Remediated;
                     }
                 }
                 Err(details) => {
@@ -1392,18 +1392,16 @@ impl ManagedHost {
             }
         }
 
-        if aborted {
-            info!(target: "run", "Remediation aborted");
-            emit(LiveEvent::Aborted);
-            return Ok(ManagedHostStatus::aborted(actions_taken));
+        if cancelled {
+            info!(target: "run", "Remediation cancelled");
+            emit(LiveEvent::Cancelled);
+            return Ok(ManagedHostStatus::cancelled(changes));
         }
 
         match final_host_status {
-            HostStatus::AlreadyCompliant => Ok(ManagedHostStatus::already_compliant()),
-            HostStatus::ReachComplianceFailed => {
-                Ok(ManagedHostStatus::reach_compliance_failed(actions_taken))
-            }
-            _ => Ok(ManagedHostStatus::reach_compliance_success(actions_taken)),
+            HostStatus::Compliant => Ok(ManagedHostStatus::compliant()),
+            HostStatus::Failed => Ok(ManagedHostStatus::failed(changes)),
+            _ => Ok(ManagedHostStatus::remediated(changes)),
         }
     }
 }
@@ -1416,18 +1414,18 @@ impl ManagedHost {
 /// # Type Parameters
 ///
 /// * `Handler` - The type of host handler
-pub trait AssessCompliance<Handler: HostHandler> {
+pub trait AssessCompliance<Handler: Transport> {
     /// Assess whether the host is compliant.
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError>;
 }
 
-/// Trait for types that can perform remediation to reach compliance.
+/// Trait for types that can perform remediation to apply the desired state.
 ///
 /// Implement this trait for custom remediation types that need to make
 /// changes to a host to bring it into compliance.
@@ -1435,14 +1433,14 @@ pub trait AssessCompliance<Handler: HostHandler> {
 /// # Type Parameters
 ///
 /// * `Handler` - The type of host handler
-pub trait ReachCompliance<Handler: HostHandler> {
+pub trait ApplyDesiredState<Handler: Transport> {
     /// Perform remediation on the host.
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError>;
+    ) -> Result<InternalOperationOutcome, RegentError>;
 }
 
 /// Trait for types that have a default timeout.
@@ -1460,31 +1458,31 @@ pub trait Timeout {
 ///
 /// # Variants
 ///
-/// - `AlreadyCompliant`: The attribute was already compliant
-/// - `NotCompliant`: The attribute was not compliant, with list of required remediations
-/// - `ReachComplianceFailed`: Attempt to reach compliance failed
-/// - `ComplianceReachedWithAllowedFailure`: Compliance reached but with allowed failures
-/// - `ComplianceReached`: Compliance successfully reached with list of actions taken
+/// - `Compliant`: The attribute was already compliant
+/// - `NonCompliant`: The attribute was not compliant, with list of required remediations
+/// - `Failed`: Attempt to apply the desired state failed
+/// - `RemediatedWithAllowedFailure`: Desired state applied but with allowed failures
+/// - `Remediated`: Compliance successfully reached with list of actions taken
 #[derive(Serialize, Deserialize)]
 pub enum AttributeLevelOperationOutcome {
     /// The attribute was already compliant.
-    AlreadyCompliant,
+    Compliant,
     /// The attribute was not compliant.
     ///
-    /// Contains the list of remediations that would be needed to reach compliance.
-    NotCompliant(Vec<Remediation>),
-    /// Attempt to reach compliance failed.
+    /// Contains the list of remediations that would be needed to apply the desired state.
+    NonCompliant(Vec<Remediation>),
+    /// Attempt to apply the desired state failed.
     ///
     /// Contains the failure outcome.
-    ReachComplianceFailed(InternalApiCallOutcome),
-    /// Compliance reached but with allowed failures.
+    Failed(InternalOperationOutcome),
+    /// Desired state applied but with allowed failures.
     ///
     /// Some remediations failed but were marked as allowed to fail.
-    ComplianceReachedWithAllowedFailure(InternalApiCallOutcome),
+    RemediatedWithAllowedFailure(InternalOperationOutcome),
     /// Compliance successfully reached.
     ///
     /// Contains the list of remediations performed and their outcomes.
-    ComplianceReached(Vec<(Remediation, InternalApiCallOutcome)>),
+    Remediated(Vec<(Remediation, InternalOperationOutcome)>),
 }
 
 /// Outcome of an internal API call (remediation execution).
@@ -1497,7 +1495,7 @@ pub enum AttributeLevelOperationOutcome {
 /// - `Failure`: The remediation failed, with error details
 /// - `AllowedFailure`: The remediation failed but was allowed to fail
 #[derive(Debug, Serialize, Deserialize, Clone)]
-pub enum InternalApiCallOutcome {
+pub enum InternalOperationOutcome {
     /// The remediation succeeded.
     ///
     /// Contains optional details about the success.
@@ -1517,11 +1515,11 @@ enum LoopControl {
     Continue,
     Remediated {
         failed: bool,
-        actions: Vec<Action>,
+        actions: Vec<Change>,
     },
     /// Cancellation seen between two actions; carries the actions already done
-    Aborted {
-        actions: Vec<Action>,
+    Cancelled {
+        actions: Vec<Change>,
     },
     Fatal,
 }

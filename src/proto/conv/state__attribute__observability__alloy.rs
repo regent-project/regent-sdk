@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for AlloyApiCall {
-    type Out = crate::proto::AlloyApiCall;
+impl crate::proto::convert::IntoProtoValue for AlloyOperation {
+    type Out = crate::proto::AlloyOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::AlloyApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::AlloyOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for AlloyApiCall {
-    type In = ::protobuf::View<'a, crate::proto::AlloyApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for AlloyOperation {
+    type In = ::protobuf::View<'a, crate::proto::AlloyOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "AlloyApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "AlloyOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "AlloyApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "AlloyOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for AlloyApiCall {
+impl crate::proto::convert::ProtoSample for AlloyOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for AlloyApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_alloy_api_call() {
-    for sample in <AlloyApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_alloy_operation() {
+    for sample in <AlloyOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for AlloyInternalApiCall {
-    type Out = crate::proto::AlloyInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for AlloyInternalOperation {
+    type Out = crate::proto::AlloyInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::AlloyInternalApiCall::new();
+        let mut m = crate::proto::AlloyInternalOperation::new();
         match self {
             Self::AddRepository(a0) => {
                 m.set_add_repository(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
@@ -75,7 +75,7 @@ impl crate::proto::convert::IntoProtoValue for AlloyInternalApiCall {
                 version,
                 change,
             } => {
-                let mut c = crate::proto::AlloyInternalApiCall_Install::new();
+                let mut c = crate::proto::AlloyInternalOperation_Install::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -88,18 +88,18 @@ impl crate::proto::convert::IntoProtoValue for AlloyInternalApiCall {
                 m.set_install(c);
             }
             Self::WriteEnvironment { path, content } => {
-                let mut c = crate::proto::AlloyInternalApiCall_WriteEnvironment::new();
+                let mut c = crate::proto::AlloyInternalOperation_WriteEnvironment::new();
                 c.set_path(::std::clone::Clone::clone(path));
                 c.set_content(::std::clone::Clone::clone(content));
                 m.set_write_environment(c);
             }
             Self::WriteConfig { content } => {
-                let mut c = crate::proto::AlloyInternalApiCall_WriteConfig::new();
+                let mut c = crate::proto::AlloyInternalOperation_WriteConfig::new();
                 c.set_content(::std::clone::Clone::clone(content));
                 m.set_write_config(c);
             }
             Self::Remove { family } => {
-                let mut c = crate::proto::AlloyInternalApiCall_Remove::new();
+                let mut c = crate::proto::AlloyInternalOperation_Remove::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -110,9 +110,9 @@ impl crate::proto::convert::IntoProtoValue for AlloyInternalApiCall {
     }
 }
 
-impl AlloyInternalApiCall {
+impl AlloyInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::AlloyInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::AlloyInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.add_repository_opt() {
             return ::std::result::Result::Ok(Self::AddRepository(
@@ -124,7 +124,7 @@ impl AlloyInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "AlloyInternalApiCall_Install.family",
+                        "AlloyInternalOperation_Install.family",
                     )?,
                 )?,
                 version: match c.version_opt() {
@@ -136,7 +136,7 @@ impl AlloyInternalApiCall {
                 change: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.change_opt(),
-                        "AlloyInternalApiCall_Install.change",
+                        "AlloyInternalOperation_Install.change",
                     )?,
                 )?,
             });
@@ -157,26 +157,26 @@ impl AlloyInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "AlloyInternalApiCall_Remove.family",
+                        "AlloyInternalOperation_Remove.family",
                     )?,
                 )?,
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "AlloyInternalApiCall",
+            "AlloyInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for AlloyInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::AlloyInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for AlloyInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::AlloyInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for AlloyInternalApiCall {
+impl crate::proto::convert::ProtoSample for AlloyInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::AddRepository(crate::proto::convert::first_sample()));
@@ -201,8 +201,8 @@ impl crate::proto::convert::ProtoSample for AlloyInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_alloy_internal_api_call() {
-    for sample in <AlloyInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_alloy_internal_operation() {
+    for sample in <AlloyInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

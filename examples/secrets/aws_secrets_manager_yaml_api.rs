@@ -1,4 +1,4 @@
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::hosts::inventory::Inventory;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder};
 use tracing_subscriber;
@@ -8,7 +8,7 @@ async fn main() {
     tracing_subscriber::fmt().init();
 
     let yaml_inventory_builder = r#"---
-DefaultConnectionMethod: !Localhost
+DefaultConnection: !Localhost
     UserKind: !CurrentUser
 
 Hosts:
@@ -18,10 +18,10 @@ Hosts:
 
     let mut inventory = Inventory::from_raw_yaml(yaml_inventory_builder).unwrap();
 
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: token value set in conf file
-    Privilege: !None
+    Become: !None
     Detail: !LineInFile
       FilePath: ~/my_token
       State: !Present
@@ -31,7 +31,7 @@ Attributes:
         Provider: aws_prod_account
 
   - Name: last line from a file
-    Privilege: !None
+    Become: !None
     Detail: !LineInFile
       FilePath: ~/my_token
       State: !Present
@@ -41,7 +41,7 @@ Attributes:
         Provider: env_vars
 "#;
 
-    let expected_state = ExpectedState::from_raw_yaml(expected_state_description).unwrap();
+    let desired_state = DesiredState::from_raw_yaml(desired_state_description).unwrap();
 
     // We need to provide an AWS SdkConfig object for the Regent SecretProvider to be able to connect to AWS Secretsmanager.
     // This part is not handled by the Regent crate. Refer to official aws_config crate documentation for this.
@@ -56,10 +56,10 @@ Attributes:
         .build()
         .unwrap();
 
-    let mut living_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
+    let mut connected_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
 
-    living_inventory
-        .reach_compliance(&expected_state)
+    connected_inventory
+        .apply_desired_state(&desired_state)
         .await
         .unwrap();
 }

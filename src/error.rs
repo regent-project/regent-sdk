@@ -22,7 +22,7 @@ use thiserror::Error;
 /// - `FailedTcpBinding`: TCP binding failed
 /// - `FailedTaskDryRun`: Dry run of a task failed
 /// - `FailedDryRunEvaluation`: Evaluation during dry run failed
-/// - `FailedToApplyExpectedState`: Could not apply the expected state
+/// - `FailedToApplyDesiredState`: Could not apply the desired state
 /// - `FailedToGetSecret`: Secret retrieval failed
 /// - `FailureToConsiderContext`: Template context rendering failed
 /// - `MissingInitialization`: Required initialization was missing
@@ -31,7 +31,7 @@ use thiserror::Error;
 /// - `WorkFlowNotFollowed`: Required workflow was not followed
 /// - `WrongInitialization`: Initialization was incorrect
 /// - `AnyOtherError`: Generic error wrapper
-/// - `IncoherentExpectedState`: Expected state definition was inconsistent
+/// - `IncoherentDesiredState`: Desired state definition was inconsistent
 /// - `InternalLogicError`: Internal library error (please report)
 /// - `NotConnectedToHost`: Operation attempted without active connection
 /// - `ProblemWithHostConnection`: Connection issue with host
@@ -67,8 +67,8 @@ pub enum RegentError {
     #[error("Failed dry run evaluation: '{0}'")]
     FailedDryRunEvaluation(String),
 
-    #[error("Failed to apply expected state: '{0}'")]
-    FailedToApplyExpectedState(String),
+    #[error("Failed to apply desired state: '{0}'")]
+    FailedToApplyDesiredState(String),
 
     #[error("Failed to get secret: '{0}'")]
     FailedToGetSecret(String),
@@ -92,8 +92,8 @@ pub enum RegentError {
 
     #[error("Any other error: '{0}'")]
     AnyOtherError(String),
-    #[error("Incoherent expected state: '{0}'")]
-    IncoherentExpectedState(String),
+    #[error("Incoherent desired state: '{0}'")]
+    IncoherentDesiredState(String),
 
     #[error("Internal logic error: '{0}'")]
     InternalLogicError(String),

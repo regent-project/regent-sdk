@@ -1,4 +1,4 @@
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
 use tracing::{error, info, warn};
@@ -14,7 +14,7 @@ async fn main() {
     let host_description = r#"---
 Id: srv-web
 Endpoint: <host-address>
-HostConnectionMethod: !Ssh2
+Connection: !Ssh2
   AuthMethod: !Key
     Username: admin
     Key:
@@ -32,10 +32,10 @@ HostConnectionMethod: !Ssh2
 
     // A single agent for the host metrics (Mimir) and the journal (Loki).
     // MIMIR_TOKEN is read by Alloy (sys.env) from the environment of its service: the token is never written to the configuration.
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: Alloy sends the host metrics and logs to Grafana
-    Privilege: !WithSudo
+    Become: !Sudo
     Timeout: 15m
     Detail: !Alloy
       State: Present
@@ -60,7 +60,7 @@ Attributes:
 
         loki.source.journal "journal" {
           forward_to = [loki.write.loki.receiver]
-          labels     = { job = "journal", host = "srv-web" }
+          labels     = { mode = "journal", host = "srv-web" }
         }
 
         loki.write "loki" {
@@ -69,18 +69,18 @@ Attributes:
           }
         }
   - Name: Alloy runs
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Service
       Name: alloy
       State: Started
       Enabled: true
 "#;
 
-    let expected_state = ExpectedState::from_raw_yaml(expected_state_description).unwrap();
+    let desired_state = DesiredState::from_raw_yaml(desired_state_description).unwrap();
 
-    match managed_host.assess_compliance(&expected_state, true).await {
+    match managed_host.assess_compliance(&desired_state, true).await {
         Ok(compliance_status) => {
-            if compliance_status.is_already_compliant() {
+            if compliance_status.is_compliant() {
                 info!("Congratulations, host is already compliant !");
             } else {
                 warn!(
@@ -88,16 +88,16 @@ Attributes:
                     compliance_status.all_remediations()
                 );
 
-                // If not, try once to reach compliance
-                match managed_host.reach_compliance(&expected_state).await {
+                // If not, try once to apply the desired state
+                match managed_host.apply_desired_state(&desired_state).await {
                     Ok(outcome) => {
-                        info!(
-                            "Try reach compliance outcome : {:#?}",
-                            outcome.actions_taken()
-                        );
+                        info!("Apply outcome : {:#?}", outcome.changes());
                     }
                     Err(error_detail) => {
-                        error!("Unable to try to reach compliance : {:#?}", error_detail);
+                        error!(
+                            "Unable to try to apply the desired state : {:#?}",
+                            error_detail
+                        );
                     }
                 }
             }

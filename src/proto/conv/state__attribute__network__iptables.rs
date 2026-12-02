@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for IptablesApiCall {
-    type Out = crate::proto::IptablesApiCall;
+impl crate::proto::convert::IntoProtoValue for IptablesOperation {
+    type Out = crate::proto::IptablesOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::IptablesApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::IptablesOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for IptablesApiCall {
-    type In = ::protobuf::View<'a, crate::proto::IptablesApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for IptablesOperation {
+    type In = ::protobuf::View<'a, crate::proto::IptablesOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "IptablesApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "IptablesOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "IptablesApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "IptablesOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for IptablesApiCall {
+impl crate::proto::convert::ProtoSample for IptablesOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,23 +56,23 @@ impl crate::proto::convert::ProtoSample for IptablesApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_iptables_api_call() {
-    for sample in <IptablesApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_iptables_operation() {
+    for sample in <IptablesOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for IptablesModuleInternalApiCall {
-    type Out = crate::proto::IptablesModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for IptablesInternalOperation {
+    type Out = crate::proto::IptablesInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::IptablesModuleInternalApiCall::new();
+        let mut m = crate::proto::IptablesInternalOperation::new();
         match self {
             Self::CreateChain {
                 binary,
                 table_arg,
                 chain,
             } => {
-                let mut c = crate::proto::IptablesModuleInternalApiCall_CreateChain::new();
+                let mut c = crate::proto::IptablesInternalOperation_CreateChain::new();
                 c.set_binary(::std::clone::Clone::clone(binary));
                 c.set_table_arg(::std::clone::Clone::clone(table_arg));
                 c.set_chain(::std::clone::Clone::clone(chain));
@@ -83,7 +83,7 @@ impl crate::proto::convert::IntoProtoValue for IptablesModuleInternalApiCall {
                 table_arg,
                 chain,
             } => {
-                let mut c = crate::proto::IptablesModuleInternalApiCall_FlushAndDeleteChain::new();
+                let mut c = crate::proto::IptablesInternalOperation_FlushAndDeleteChain::new();
                 c.set_binary(::std::clone::Clone::clone(binary));
                 c.set_table_arg(::std::clone::Clone::clone(table_arg));
                 c.set_chain(::std::clone::Clone::clone(chain));
@@ -95,7 +95,7 @@ impl crate::proto::convert::IntoProtoValue for IptablesModuleInternalApiCall {
                 chain,
                 policy,
             } => {
-                let mut c = crate::proto::IptablesModuleInternalApiCall_SetPolicy::new();
+                let mut c = crate::proto::IptablesInternalOperation_SetPolicy::new();
                 c.set_binary(::std::clone::Clone::clone(binary));
                 c.set_table_arg(::std::clone::Clone::clone(table_arg));
                 c.set_chain(::std::clone::Clone::clone(chain));
@@ -108,7 +108,7 @@ impl crate::proto::convert::IntoProtoValue for IptablesModuleInternalApiCall {
                 chain,
                 rule_args,
             } => {
-                let mut c = crate::proto::IptablesModuleInternalApiCall_AppendRule::new();
+                let mut c = crate::proto::IptablesInternalOperation_AppendRule::new();
                 c.set_binary(::std::clone::Clone::clone(binary));
                 c.set_table_arg(::std::clone::Clone::clone(table_arg));
                 c.set_chain(::std::clone::Clone::clone(chain));
@@ -122,7 +122,7 @@ impl crate::proto::convert::IntoProtoValue for IptablesModuleInternalApiCall {
                 rule_num,
                 rule_args,
             } => {
-                let mut c = crate::proto::IptablesModuleInternalApiCall_InsertRule::new();
+                let mut c = crate::proto::IptablesInternalOperation_InsertRule::new();
                 c.set_binary(::std::clone::Clone::clone(binary));
                 c.set_table_arg(::std::clone::Clone::clone(table_arg));
                 c.set_chain(::std::clone::Clone::clone(chain));
@@ -138,7 +138,7 @@ impl crate::proto::convert::IntoProtoValue for IptablesModuleInternalApiCall {
                 chain,
                 rule_args,
             } => {
-                let mut c = crate::proto::IptablesModuleInternalApiCall_DeleteRule::new();
+                let mut c = crate::proto::IptablesInternalOperation_DeleteRule::new();
                 c.set_binary(::std::clone::Clone::clone(binary));
                 c.set_table_arg(::std::clone::Clone::clone(table_arg));
                 c.set_chain(::std::clone::Clone::clone(chain));
@@ -150,9 +150,9 @@ impl crate::proto::convert::IntoProtoValue for IptablesModuleInternalApiCall {
     }
 }
 
-impl IptablesModuleInternalApiCall {
+impl IptablesInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::IptablesModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::IptablesInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.create_chain_opt() {
             return ::std::result::Result::Ok(Self::CreateChain {
@@ -205,20 +205,20 @@ impl IptablesModuleInternalApiCall {
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "IptablesModuleInternalApiCall",
+            "IptablesInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for IptablesModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::IptablesModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for IptablesInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::IptablesInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for IptablesModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for IptablesInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::CreateChain {
@@ -262,9 +262,8 @@ impl crate::proto::convert::ProtoSample for IptablesModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_iptables_module_internal_api_call() {
-    for sample in
-        <IptablesModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+fn proto_roundtrip_iptables_internal_operation() {
+    for sample in <IptablesInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

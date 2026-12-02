@@ -10,10 +10,10 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for TemplateApiCall {
-    type Out = crate::proto::TemplateApiCall;
+impl crate::proto::convert::IntoProtoValue for TemplateOperation {
+    type Out = crate::proto::TemplateOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::TemplateApiCall::new();
+        let mut m = crate::proto::TemplateOperation::new();
         m.set_template(crate::proto::convert::IntoProtoValue::into_proto_value(
             &self.template,
         ));
@@ -33,19 +33,19 @@ impl crate::proto::convert::IntoProtoValue for TemplateApiCall {
                 w
             });
         }
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for TemplateApiCall {
-    type In = ::protobuf::View<'a, crate::proto::TemplateApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for TemplateOperation {
+    type In = ::protobuf::View<'a, crate::proto::TemplateOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
             template: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.template_opt(), "TemplateApiCall.template")?,
+                crate::proto::convert::required(p.template_opt(), "TemplateOperation.template")?,
             )?,
             destination: ::std::path::PathBuf::from(crate::proto::convert::string_from(
                 p.destination(),
@@ -53,7 +53,7 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for TemplateApiCall {
             destination_action: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(
                     p.destination_action_opt(),
-                    "TemplateApiCall.destination_action",
+                    "TemplateOperation.destination_action",
                 )?,
             )?,
             context: match p.context_opt() {
@@ -72,15 +72,15 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for TemplateApiCall {
                 ),
                 ::std::option::Option::None => ::std::option::Option::None,
             },
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "TemplateApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "TemplateOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for TemplateApiCall {
+impl crate::proto::convert::ProtoSample for TemplateOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
@@ -95,14 +95,14 @@ impl crate::proto::convert::ProtoSample for TemplateApiCall {
                     .into_iter()
                     .collect()
                 ),
-                privilege: crate::proto::convert::first_sample()
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
                 template: crate::proto::convert::first_sample(),
                 destination: ::std::path::PathBuf::from("/tmp/sample"),
                 destination_action: crate::proto::convert::first_sample(),
                 context: ::std::option::Option::None,
-                privilege: crate::proto::convert::first_sample()
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -110,8 +110,8 @@ impl crate::proto::convert::ProtoSample for TemplateApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_template_api_call() {
-    for sample in <TemplateApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_template_operation() {
+    for sample in <TemplateOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

@@ -1,9 +1,9 @@
 use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::properties::{HostProperties, LinuxFlavor, OsKind};
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::hosts::facts::{HostFacts, LinuxFlavor, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::state::attribute::Become;
+use crate::state::attribute::Transport;
 use crate::state::attribute::container::container_spec::quoted_command;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -329,46 +329,46 @@ impl CudaRepository {
     }
 
     /// Configure the repository (cuda-keyring for apt, `.repo` file for dnf and zypper)
-    pub(crate) async fn setup<Handler: HostHandler>(
+    pub(crate) async fn setup<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        privilege: &Privilege,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
+        transport: &mut Handler,
+        r#become: &Become,
+    ) -> Result<InternalOperationOutcome, RegentError> {
         let family = self.distro.package_family();
         if family != PackageFamily::Apt {
             return add_repo_file(
-                host_handler,
+                transport,
                 family,
                 &format!("{}cuda-{}.repo", self.base_url(), self.distro_name),
                 &format!("cuda-{}.repo", self.distro_name),
-                privilege,
+                r#become,
             )
             .await;
         }
-        let tmp = match make_temp_dir(host_handler, privilege).await? {
+        let tmp = match make_temp_dir(transport, r#become).await? {
             Ok(tmp) => tmp,
             Err(failure) => return Ok(failure),
         };
         let keyring = format!("{}/cuda-keyring.deb", tmp);
         let mut outcome = download(
-            host_handler,
+            transport,
             &format!("{}cuda-keyring_1.1-1_all.deb", self.base_url()),
             &keyring,
-            privilege,
+            r#become,
         )
         .await;
         if is_success(&outcome) {
             outcome = run_steps(
-                host_handler,
+                transport,
                 &[
                     quoted_command(&["dpkg", "-i", &keyring]),
                     quoted_command(&["apt-get", "update"]),
                 ],
-                privilege,
+                r#become,
             )
             .await;
         }
-        remove_temp_dir(host_handler, &tmp, privilege).await;
+        remove_temp_dir(transport, &tmp, r#become).await;
         Ok(outcome)
     }
 }
@@ -572,14 +572,14 @@ pub fn parse_loaded_driver(proc_version: &str) -> Option<LoadedDriver> {
 }
 
 /// Read the loaded NVIDIA driver, `None` if the module is not loaded
-pub(crate) async fn loaded_driver<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+pub(crate) async fn loaded_driver<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<Option<LoadedDriver>, RegentError> {
     let result = query(
-        host_handler,
+        transport,
         &quoted_command(&["cat", PROC_DRIVER_VERSION]),
-        privilege,
+        r#become,
     )
     .await?;
     if result.return_code != 0 {
@@ -589,11 +589,8 @@ pub(crate) async fn loaded_driver<Handler: HostHandler>(
 }
 
 /// Linux only: other OS kinds are rejected
-pub(crate) fn check_linux_host(
-    host_properties: &HostProperties,
-    attribute: &str,
-) -> Result<(), RegentError> {
-    match host_properties.os_kind() {
+pub(crate) fn check_linux_host(host_facts: &HostFacts, attribute: &str) -> Result<(), RegentError> {
+    match host_facts.os_kind() {
         OsKind::Linux(specifics) => match specifics.linux_flavor {
             LinuxFlavor::Arch | LinuxFlavor::Gentoo => Err(RegentError::IncompatibleHost(format!(
                 "Host is {:?} Linux but {} only supports distributions with an NVIDIA network repository (apt, dnf or zypper based)",
@@ -610,26 +607,23 @@ pub(crate) fn check_linux_host(
 
 /// Run a read-only command during assessment. Only a failure to run the command is an error:
 /// the caller interprets the return code.
-pub(crate) async fn query<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn query<Handler: Transport>(
+    transport: &mut Handler,
     command: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<CommandResult, RegentError> {
-    host_handler
-        .run_command(command, privilege)
-        .await
-        .map_err(|e| {
-            RegentError::FailedDryRunEvaluation(format!("Unable to run {:?}: {:?}", command, e))
-        })
+    transport.run_command(command, r#become).await.map_err(|e| {
+        RegentError::FailedDryRunEvaluation(format!("Unable to run {:?}: {:?}", command, e))
+    })
 }
 
 /// Run a command during assessment and return its output, failing on a non-zero return code
-pub(crate) async fn query_output<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn query_output<Handler: Transport>(
+    transport: &mut Handler,
     command: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<String, RegentError> {
-    let result = query(host_handler, command, privilege).await?;
+    let result = query(transport, command, r#become).await?;
     if result.return_code != 0 {
         return Err(RegentError::FailedDryRunEvaluation(format!(
             "{:?} failed (RC {}): {}{}",
@@ -640,67 +634,67 @@ pub(crate) async fn query_output<Handler: HostHandler>(
 }
 
 /// Installed packages matching the given names or glob patterns: name -> version
-pub(crate) async fn installed_packages<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn installed_packages<Handler: Transport>(
+    transport: &mut Handler,
     family: PackageFamily,
     patterns: &[&str],
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<BTreeMap<String, String>, RegentError> {
     // dpkg-query returns 1 when a pattern matches nothing: the output is what matters
     let result = query(
-        host_handler,
+        transport,
         &family.installed_packages_command(patterns),
-        privilege,
+        r#become,
     )
     .await?;
     Ok(parse_installed_packages(&result.stdout))
 }
 
-pub(crate) async fn is_repository_configured<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn is_repository_configured<Handler: Transport>(
+    transport: &mut Handler,
     family: PackageFamily,
     url_fragment: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<bool, RegentError> {
     let result = query(
-        host_handler,
+        transport,
         &family.repository_check_command(url_fragment),
-        privilege,
+        r#become,
     )
     .await?;
     Ok(result.return_code == 0 && !result.stdout.trim().is_empty())
 }
 
-pub(crate) async fn unit_state<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn unit_state<Handler: Transport>(
+    transport: &mut Handler,
     unit: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<UnitState, RegentError> {
     // Both commands return non-zero for disabled or inactive units: the output is what matters
     let is_enabled = query(
-        host_handler,
+        transport,
         &quoted_command(&["systemctl", "is-enabled", unit]),
-        privilege,
+        r#become,
     )
     .await?;
     let is_active = query(
-        host_handler,
+        transport,
         &quoted_command(&["systemctl", "is-active", unit]),
-        privilege,
+        r#become,
     )
     .await?;
     Ok(parse_unit_state(&is_enabled.stdout, &is_active.stdout))
 }
 
 /// Names of the loaded kernel modules, from `/proc/modules`
-pub(crate) async fn loaded_kernel_modules<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+pub(crate) async fn loaded_kernel_modules<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<Vec<String>, RegentError> {
     let modules = query_output(
-        host_handler,
+        transport,
         &quoted_command(&["cat", "/proc/modules"]),
-        privilege,
+        r#become,
     )
     .await?;
     Ok(parse_proc_modules(&modules))
@@ -714,39 +708,37 @@ pub fn parse_proc_modules(content: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) async fn host_os_release<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+pub(crate) async fn host_os_release<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<OsRelease, RegentError> {
     Ok(parse_os_release(
         &query_output(
-            host_handler,
+            transport,
             &quoted_command(&["cat", "/etc/os-release"]),
-            privilege,
+            r#become,
         )
         .await?,
     ))
 }
 
 /// Package family of the host, from `/etc/os-release`
-pub(crate) async fn host_package_family<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+pub(crate) async fn host_package_family<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<Option<PackageFamily>, RegentError> {
-    Ok(package_family(
-        &host_os_release(host_handler, privilege).await?,
-    ))
+    Ok(package_family(&host_os_release(transport, r#become).await?))
 }
 
 /// Download `url` to `destination` with curl, or wget if curl is missing
-pub(crate) async fn download<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn download<Handler: Transport>(
+    transport: &mut Handler,
     url: &str,
     destination: &str,
-    privilege: &Privilege,
-) -> InternalApiCallOutcome {
-    let has_curl = host_handler
-        .is_this_command_available("curl", privilege)
+    r#become: &Become,
+) -> InternalOperationOutcome {
+    let has_curl = transport
+        .is_this_command_available("curl", r#become)
         .await
         .unwrap_or(false);
     let command = if has_curl {
@@ -754,18 +746,18 @@ pub(crate) async fn download<Handler: HostHandler>(
     } else {
         quoted_command(&["wget", "-q", "-O", destination, url])
     };
-    run_step(host_handler, &command, privilege).await
+    run_step(transport, &command, r#become).await
 }
 
 /// Create a private temporary directory: its path, or the failure outcome
-pub(crate) async fn make_temp_dir<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
-) -> Result<Result<String, InternalApiCallOutcome>, RegentError> {
-    let result = query(host_handler, &quoted_command(&["mktemp", "-d"]), privilege).await?;
+pub(crate) async fn make_temp_dir<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
+) -> Result<Result<String, InternalOperationOutcome>, RegentError> {
+    let result = query(transport, &quoted_command(&["mktemp", "-d"]), r#become).await?;
     let path = result.stdout.trim();
     if result.return_code != 0 || !path.starts_with('/') || path.contains(char::is_whitespace) {
-        return Ok(Err(InternalApiCallOutcome::Failure(format!(
+        return Ok(Err(InternalOperationOutcome::Failure(format!(
             "mktemp -d failed (RC {}): {}{}",
             result.return_code, result.stdout, result.stderr
         ))));
@@ -774,49 +766,49 @@ pub(crate) async fn make_temp_dir<Handler: HostHandler>(
 }
 
 /// Best effort: a leftover temporary directory doesn't change the outcome
-pub(crate) async fn remove_temp_dir<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn remove_temp_dir<Handler: Transport>(
+    transport: &mut Handler,
     path: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) {
-    let _ = host_handler
-        .run_command(&quoted_command(&["rm", "-rf", path]), privilege)
+    let _ = transport
+        .run_command(&quoted_command(&["rm", "-rf", path]), r#become)
         .await;
 }
 
 /// Add a repository described by a `.repo` file (dnf and zypper)
-pub(crate) async fn add_repo_file<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn add_repo_file<Handler: Transport>(
+    transport: &mut Handler,
     family: PackageFamily,
     repo_file_url: &str,
     repo_file_name: &str,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     Ok(match family {
-        PackageFamily::Apt => InternalApiCallOutcome::Failure(
+        PackageFamily::Apt => InternalOperationOutcome::Failure(
             "apt repositories are not described by a .repo file".to_string(),
         ),
         PackageFamily::Dnf => {
             let outcome = download(
-                host_handler,
+                transport,
                 repo_file_url,
                 &format!("/etc/yum.repos.d/{}", repo_file_name),
-                privilege,
+                r#become,
             )
             .await;
             if !is_success(&outcome) {
                 return Ok(outcome);
             }
             run_step(
-                host_handler,
+                transport,
                 &quoted_command(&["dnf", "clean", "expire-cache"]),
-                privilege,
+                r#become,
             )
             .await
         }
         PackageFamily::Zypper => {
             run_steps(
-                host_handler,
+                transport,
                 &[
                     quoted_command(&["zypper", "--non-interactive", "addrepo", repo_file_url]),
                     quoted_command(&[
@@ -826,46 +818,46 @@ pub(crate) async fn add_repo_file<Handler: HostHandler>(
                         "refresh",
                     ]),
                 ],
-                privilege,
+                r#become,
             )
             .await
         }
     })
 }
 
-pub(crate) fn is_success(outcome: &InternalApiCallOutcome) -> bool {
-    !matches!(outcome, InternalApiCallOutcome::Failure(_))
+pub(crate) fn is_success(outcome: &InternalOperationOutcome) -> bool {
+    !matches!(outcome, InternalOperationOutcome::Failure(_))
 }
 
 /// Run a remediation command: a non-zero return code is a failure carrying the output
-pub(crate) async fn run_step<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn run_step<Handler: Transport>(
+    transport: &mut Handler,
     command: &str,
-    privilege: &Privilege,
-) -> InternalApiCallOutcome {
-    match host_handler.run_command(command, privilege).await {
-        Ok(result) if result.return_code == 0 => InternalApiCallOutcome::Success(None),
-        Ok(result) => InternalApiCallOutcome::Failure(format!(
+    r#become: &Become,
+) -> InternalOperationOutcome {
+    match transport.run_command(command, r#become).await {
+        Ok(result) if result.return_code == 0 => InternalOperationOutcome::Success(None),
+        Ok(result) => InternalOperationOutcome::Failure(format!(
             "RC: {}, STDOUT: {}, STDERR: {}",
             result.return_code, result.stdout, result.stderr
         )),
-        Err(e) => InternalApiCallOutcome::Failure(format!("Command execution failed: {:?}", e)),
+        Err(e) => InternalOperationOutcome::Failure(format!("Command execution failed: {:?}", e)),
     }
 }
 
 /// Run remediation commands in order, stopping at the first failure
-pub(crate) async fn run_steps<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn run_steps<Handler: Transport>(
+    transport: &mut Handler,
     commands: &[String],
-    privilege: &Privilege,
-) -> InternalApiCallOutcome {
+    r#become: &Become,
+) -> InternalOperationOutcome {
     for command in commands {
-        let outcome = run_step(host_handler, command, privilege).await;
-        if let InternalApiCallOutcome::Failure(_) = outcome {
+        let outcome = run_step(transport, command, r#become).await;
+        if let InternalOperationOutcome::Failure(_) = outcome {
             return outcome;
         }
     }
-    InternalApiCallOutcome::Success(None)
+    InternalOperationOutcome::Success(None)
 }
 
 /// Packages of the NVIDIA Container Toolkit, never removed with the driver

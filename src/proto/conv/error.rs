@@ -35,8 +35,8 @@ impl crate::proto::convert::IntoProtoValue for RegentError {
             Self::FailedDryRunEvaluation(a0) => {
                 m.set_failed_dry_run_evaluation(::std::clone::Clone::clone(a0))
             }
-            Self::FailedToApplyExpectedState(a0) => {
-                m.set_failed_to_apply_expected_state(::std::clone::Clone::clone(a0))
+            Self::FailedToApplyDesiredState(a0) => {
+                m.set_failed_to_apply_desired_state(::std::clone::Clone::clone(a0))
             }
             Self::FailedToGetSecret(a0) => {
                 m.set_failed_to_get_secret(::std::clone::Clone::clone(a0))
@@ -56,8 +56,8 @@ impl crate::proto::convert::IntoProtoValue for RegentError {
                 m.set_wrong_initialization(::std::clone::Clone::clone(a0))
             }
             Self::AnyOtherError(a0) => m.set_any_other_error(::std::clone::Clone::clone(a0)),
-            Self::IncoherentExpectedState(a0) => {
-                m.set_incoherent_expected_state(::std::clone::Clone::clone(a0))
+            Self::IncoherentDesiredState(a0) => {
+                m.set_incoherent_desired_state(::std::clone::Clone::clone(a0))
             }
             Self::InternalLogicError(a0) => {
                 m.set_internal_logic_error(::std::clone::Clone::clone(a0))
@@ -122,8 +122,8 @@ impl RegentError {
                 crate::proto::convert::string_from(x)?,
             ));
         }
-        if let ::std::option::Option::Some(x) = p.failed_to_apply_expected_state_opt() {
-            return ::std::result::Result::Ok(Self::FailedToApplyExpectedState(
+        if let ::std::option::Option::Some(x) = p.failed_to_apply_desired_state_opt() {
+            return ::std::result::Result::Ok(Self::FailedToApplyDesiredState(
                 crate::proto::convert::string_from(x)?,
             ));
         }
@@ -163,8 +163,8 @@ impl RegentError {
                 crate::proto::convert::string_from(x)?,
             ));
         }
-        if let ::std::option::Option::Some(x) = p.incoherent_expected_state_opt() {
-            return ::std::result::Result::Ok(Self::IncoherentExpectedState(
+        if let ::std::option::Option::Some(x) = p.incoherent_desired_state_opt() {
+            return ::std::result::Result::Ok(Self::IncoherentDesiredState(
                 crate::proto::convert::string_from(x)?,
             ));
         }
@@ -261,7 +261,7 @@ impl crate::proto::convert::ProtoSample for RegentError {
         out.push(Self::FailedDryRunEvaluation(::std::string::String::from(
             "sample",
         )));
-        out.push(Self::FailedToApplyExpectedState(
+        out.push(Self::FailedToApplyDesiredState(
             ::std::string::String::from("sample"),
         ));
         out.push(Self::FailedToGetSecret(::std::string::String::from(
@@ -282,7 +282,7 @@ impl crate::proto::convert::ProtoSample for RegentError {
             "sample",
         )));
         out.push(Self::AnyOtherError(::std::string::String::from("sample")));
-        out.push(Self::IncoherentExpectedState(::std::string::String::from(
+        out.push(Self::IncoherentDesiredState(::std::string::String::from(
             "sample",
         )));
         out.push(Self::InternalLogicError(::std::string::String::from(

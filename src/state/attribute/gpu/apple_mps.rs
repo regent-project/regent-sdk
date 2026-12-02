@@ -1,6 +1,6 @@
 //! Apple MPS (Metal Performance Shaders) management attribute
 //!
-//! This module provides the `AppleMpsExpectedState` type for managing the MPS
+//! This module provides the `AppleMpsDesiredState` type for managing the MPS
 //! prerequisites on Apple hosts — the GPU compute backend used by PyTorch,
 //! Core ML and most local-inference stacks on Apple Silicon.
 //!
@@ -37,14 +37,14 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::gpu::apple_mps::AppleMpsExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::gpu::apple_mps::AppleMpsDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // The classic Apple-Silicon inference host
-//! let mps = AppleMpsExpectedState::inference_host("13.5");
+//! let mps = AppleMpsDesiredState::inference_host("13.5");
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::apple_mps(mps, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::apple_mps(mps, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -53,7 +53,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: MPS inference host prerequisites
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Timeout: 30m
 //!     Detail: !AppleMps
 //!       State: Present
@@ -68,21 +68,21 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 
 // ── Value enums ───────────────────────────────────────────────────────────────
 
-// ── ExpectedState ─────────────────────────────────────────────────────────────
+// ── DesiredState ─────────────────────────────────────────────────────────────
 
 /// Desired state of the Apple MPS (Metal) prerequisites.
 ///
@@ -99,7 +99,7 @@ use crate::state::compliance::AttributeComplianceAssessment;
     rename_all_fields = "PascalCase"
 )]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum AppleMpsExpectedState {
+pub enum AppleMpsDesiredState {
     /// The Xcode Command Line Tools must be removed. MPS itself is part of
     /// macOS and cannot be removed.
     Absent,
@@ -117,20 +117,20 @@ pub enum AppleMpsExpectedState {
 /// Path the Xcode Command Line Tools install to (and are removed from).
 const COMMAND_LINE_TOOLS_PATH: &str = "/Library/Developer/CommandLineTools";
 
-impl Timeout for AppleMpsExpectedState {
+impl Timeout for AppleMpsDesiredState {
     fn default_timeout(&self) -> Duration {
         match self {
-            AppleMpsExpectedState::Absent => Duration::from_secs(300),
+            AppleMpsDesiredState::Absent => Duration::from_secs(300),
             // Command Line Tools are a multi-GB download
-            AppleMpsExpectedState::Present { .. } => Duration::from_secs(1800),
+            AppleMpsDesiredState::Present { .. } => Duration::from_secs(1800),
         }
     }
 }
 
-impl AppleMpsExpectedState {
+impl AppleMpsDesiredState {
     /// Assert a Mac host (no further requirements).
-    pub fn present() -> AppleMpsExpectedState {
-        AppleMpsExpectedState::Present {
+    pub fn present() -> AppleMpsDesiredState {
+        AppleMpsDesiredState::Present {
             apple_silicon: None,
             min_macos_version: None,
             command_line_tools: None,
@@ -139,20 +139,20 @@ impl AppleMpsExpectedState {
 
     /// The classic Apple-Silicon inference host: arm64 + minimum macOS
     /// version + Xcode Command Line Tools (Metal toolchain).
-    pub fn inference_host(min_macos_version: &str) -> AppleMpsExpectedState {
-        AppleMpsExpectedState::Present {
+    pub fn inference_host(min_macos_version: &str) -> AppleMpsDesiredState {
+        AppleMpsDesiredState::Present {
             apple_silicon: Some(true),
             min_macos_version: Some(min_macos_version.to_string()),
             command_line_tools: Some(true),
         }
     }
 
-    pub fn absent() -> AppleMpsExpectedState {
-        AppleMpsExpectedState::Absent
+    pub fn absent() -> AppleMpsDesiredState {
+        AppleMpsDesiredState::Absent
     }
 
     pub fn with_apple_silicon(mut self, apple_silicon: bool) -> Self {
-        if let AppleMpsExpectedState::Present {
+        if let AppleMpsDesiredState::Present {
             apple_silicon: field,
             ..
         } = &mut self
@@ -163,7 +163,7 @@ impl AppleMpsExpectedState {
     }
 
     pub fn with_min_macos_version(mut self, version: &str) -> Self {
-        if let AppleMpsExpectedState::Present {
+        if let AppleMpsDesiredState::Present {
             min_macos_version, ..
         } = &mut self
         {
@@ -173,7 +173,7 @@ impl AppleMpsExpectedState {
     }
 
     pub fn with_command_line_tools(mut self, installed: bool) -> Self {
-        if let AppleMpsExpectedState::Present {
+        if let AppleMpsDesiredState::Present {
             command_line_tools, ..
         } = &mut self
         {
@@ -183,17 +183,17 @@ impl AppleMpsExpectedState {
     }
 }
 
-impl Check for AppleMpsExpectedState {
+impl Check for AppleMpsDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         match self {
-            AppleMpsExpectedState::Absent => Ok(()),
-            AppleMpsExpectedState::Present {
+            AppleMpsDesiredState::Absent => Ok(()),
+            AppleMpsDesiredState::Present {
                 apple_silicon,
                 min_macos_version,
                 ..
             } => {
                 if *apple_silicon == Some(false) {
-                    return Err(RegentError::IncoherentExpectedState(
+                    return Err(RegentError::IncoherentDesiredState(
                         "AppleMps AppleSilicon only accepts true: MPS requires Apple Silicon"
                             .to_string(),
                     ));
@@ -201,7 +201,7 @@ impl Check for AppleMpsExpectedState {
                 if let Some(version) = min_macos_version
                     && parse_macos_version(version).is_none()
                 {
-                    return Err(RegentError::IncoherentExpectedState(format!(
+                    return Err(RegentError::IncoherentDesiredState(format!(
                         "AppleMps state has an invalid MinMacosVersion (expected 13.5, 14.0, ...): {}",
                         version
                     )));
@@ -211,11 +211,8 @@ impl Check for AppleMpsExpectedState {
         }
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::MacOs(_) => Ok(()),
             incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
                 "Host is {:?} but the AppleMps attribute is only supported for macOS",
@@ -229,43 +226,40 @@ impl Check for AppleMpsExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum AppleMpsModuleInternalApiCall {
+pub enum AppleMpsInternalOperation {
     /// Install the Xcode Command Line Tools (headless, via softwareupdate).
     InstallCommandLineTools,
     RemoveCommandLineTools,
 }
 
-impl std::fmt::Display for AppleMpsModuleInternalApiCall {
+impl std::fmt::Display for AppleMpsInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AppleMpsModuleInternalApiCall::InstallCommandLineTools => {
+            AppleMpsInternalOperation::InstallCommandLineTools => {
                 write!(f, "install Xcode command line tools")
             }
-            AppleMpsModuleInternalApiCall::RemoveCommandLineTools => {
+            AppleMpsInternalOperation::RemoveCommandLineTools => {
                 write!(f, "remove Xcode command line tools")
             }
         }
     }
 }
 
-// ── ApiCall ───────────────────────────────────────────────────────────────────
+// ── Operation ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AppleMpsApiCall {
-    pub api_call: AppleMpsModuleInternalApiCall,
-    privilege: Privilege,
+pub struct AppleMpsOperation {
+    pub operation: AppleMpsInternalOperation,
+    r#become: Become,
 }
 
-impl Check for AppleMpsApiCall {
+impl Check for AppleMpsOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::MacOs(_) => Ok(()),
             incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
                 "Host is {:?} but the AppleMps attribute is only supported for macOS",
@@ -275,53 +269,53 @@ impl Check for AppleMpsApiCall {
     }
 }
 
-impl AppleMpsApiCall {
+impl AppleMpsOperation {
     pub fn display(&self) -> String {
-        format!("apple-mps: {}", self.api_call)
+        format!("apple-mps: {}", self.operation)
     }
 
-    pub fn from(api_call: AppleMpsModuleInternalApiCall, privilege: Privilege) -> AppleMpsApiCall {
-        AppleMpsApiCall {
-            api_call,
-            privilege,
+    pub fn from(operation: AppleMpsInternalOperation, r#become: Become) -> AppleMpsOperation {
+        AppleMpsOperation {
+            operation,
+            r#become,
         }
     }
 }
 
 // ── Assessment ───────────────────────────────────────────────────────────────
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for AppleMpsExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for AppleMpsDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
         let mut remediations: Vec<Remediation> = Vec::new();
-        let command_line_tools_installed = command_line_tools_present(host_handler).await?;
+        let command_line_tools_installed = command_line_tools_present(transport).await?;
 
         match self {
-            AppleMpsExpectedState::Absent => {
+            AppleMpsDesiredState::Absent => {
                 if command_line_tools_installed {
-                    remediations.push(Remediation::AppleMps(AppleMpsApiCall::from(
-                        AppleMpsModuleInternalApiCall::RemoveCommandLineTools,
-                        privilege.clone(),
+                    remediations.push(Remediation::AppleMps(AppleMpsOperation::from(
+                        AppleMpsInternalOperation::RemoveCommandLineTools,
+                        r#become.clone(),
                     )));
                 }
             }
-            AppleMpsExpectedState::Present {
+            AppleMpsDesiredState::Present {
                 apple_silicon,
                 min_macos_version,
                 command_line_tools,
             } => {
                 // 1. Apple Silicon assertion (hardware: fatal, not remediable)
                 if *apple_silicon == Some(true) {
-                    let arch = probe_architecture(host_handler).await?;
+                    let arch = probe_architecture(transport).await?;
                     if arch.as_deref() != Some("arm64") {
                         return Ok(AttributeComplianceAssessment::NonCompliantFatal(format!(
                             "MPS requires Apple Silicon; this Mac reports architecture {:?}",
@@ -332,7 +326,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for AppleMpsExpectedState {
 
                 // 2. Minimum macOS version assertion (OS: fatal, not remediable)
                 if let Some(minimum) = min_macos_version {
-                    let installed = probe_macos_version(host_handler).await?;
+                    let installed = probe_macos_version(transport).await?;
                     let installed = installed.ok_or_else(|| {
                         RegentError::FailedDryRunEvaluation(
                             "Unable to determine the macOS version (sw_vers)".to_string(),
@@ -359,20 +353,20 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for AppleMpsExpectedState {
                 match command_line_tools {
                     Some(true) => {
                         if !command_line_tools_installed {
-                            remediations.push(Remediation::AppleMps(AppleMpsApiCall::from(
-                                AppleMpsModuleInternalApiCall::InstallCommandLineTools,
-                                privilege.clone(),
+                            remediations.push(Remediation::AppleMps(AppleMpsOperation::from(
+                                AppleMpsInternalOperation::InstallCommandLineTools,
+                                r#become.clone(),
                             )));
-                        } else if !metal_toolchain_usable(host_handler).await? {
+                        } else if !metal_toolchain_usable(transport).await? {
                             return Ok(AttributeComplianceAssessment::NonCompliantFatal(
                                 "Xcode Command Line Tools are installed but the Metal toolchain is unusable (xcrun -f metal); reinstall them".to_string(),
                             ));
                         }
                     }
                     Some(false) if command_line_tools_installed => {
-                        remediations.push(Remediation::AppleMps(AppleMpsApiCall::from(
-                            AppleMpsModuleInternalApiCall::RemoveCommandLineTools,
-                            privilege.clone(),
+                        remediations.push(Remediation::AppleMps(AppleMpsOperation::from(
+                            AppleMpsInternalOperation::RemoveCommandLineTools,
+                            r#become.clone(),
                         )));
                     }
                     _ => {}
@@ -392,19 +386,19 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for AppleMpsExpectedState {
 
 // ── Remediation execution ─────────────────────────────────────────────────────
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for AppleMpsApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for AppleMpsOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        match &self.api_call {
-            AppleMpsModuleInternalApiCall::InstallCommandLineTools => {
+        match &self.operation {
+            AppleMpsInternalOperation::InstallCommandLineTools => {
                 // Headless install through the softwareupdate on-demand
                 // mechanism (`xcode-select --install` opens a GUI, unusable
                 // over SSH). The product title is parsed from the raw
@@ -412,25 +406,25 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for AppleMpsApiCall {
                 let flag = "/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress";
                 let cleanup = format!("rm -f {flag}");
 
-                let result = host_handler
-                    .run_command(&format!("touch {flag}"), &self.privilege)
+                let result = transport
+                    .run_command(&format!("touch {flag}"), &self.r#become)
                     .await
                     .map_err(|e| RegentError::FailureToRunCommand(format!("{:?}", e)))?;
                 if result.return_code != 0 {
-                    return Ok(InternalApiCallOutcome::Failure(format!(
+                    return Ok(InternalOperationOutcome::Failure(format!(
                         "softwareupdate on-demand flag creation failed (RC {}): {}",
                         result.return_code,
                         result.stderr.trim()
                     )));
                 }
 
-                let listing = host_handler
-                    .run_command("softwareupdate -l", &self.privilege)
+                let listing = transport
+                    .run_command("softwareupdate -l", &self.r#become)
                     .await
                     .map_err(|e| RegentError::FailureToRunCommand(format!("{:?}", e)))?;
                 if listing.return_code != 0 {
-                    let _ = host_handler.run_command(&cleanup, &self.privilege).await;
-                    return Ok(InternalApiCallOutcome::Failure(format!(
+                    let _ = transport.run_command(&cleanup, &self.r#become).await;
+                    return Ok(InternalOperationOutcome::Failure(format!(
                         "softwareupdate -l failed (RC {}): {}",
                         listing.return_code,
                         listing.stderr.trim()
@@ -453,57 +447,57 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for AppleMpsApiCall {
                     }
                 }
                 let Some(product) = product else {
-                    let _ = host_handler.run_command(&cleanup, &self.privilege).await;
-                    return Ok(InternalApiCallOutcome::Failure(
+                    let _ = transport.run_command(&cleanup, &self.r#become).await;
+                    return Ok(InternalOperationOutcome::Failure(
                         "no Command Line Tools update found in the softwareupdate output"
                             .to_string(),
                     ));
                 };
 
-                let result = host_handler
+                let result = transport
                     .run_command(
                         &format!("softwareupdate -i {} --verbose", shell_quote(&product)),
-                        &self.privilege,
+                        &self.r#become,
                     )
                     .await
                     .map_err(|e| RegentError::FailureToRunCommand(format!("{:?}", e)))?;
-                let _ = host_handler.run_command(&cleanup, &self.privilege).await;
+                let _ = transport.run_command(&cleanup, &self.r#become).await;
                 if result.return_code != 0 {
-                    return Ok(InternalApiCallOutcome::Failure(format!(
+                    return Ok(InternalOperationOutcome::Failure(format!(
                         "command line tools install failed (RC {}): {}",
                         result.return_code,
                         result.stderr.trim()
                     )));
                 }
-                if command_line_tools_present(host_handler).await? {
-                    Ok(InternalApiCallOutcome::Success(None))
+                if command_line_tools_present(transport).await? {
+                    Ok(InternalOperationOutcome::Success(None))
                 } else {
-                    Ok(InternalApiCallOutcome::Failure(
+                    Ok(InternalOperationOutcome::Failure(
                         "command line tools install succeeded but they are still not present"
                             .to_string(),
                     ))
                 }
             }
-            AppleMpsModuleInternalApiCall::RemoveCommandLineTools => {
+            AppleMpsInternalOperation::RemoveCommandLineTools => {
                 let cmd = format!("rm -rf {}", shell_quote(COMMAND_LINE_TOOLS_PATH));
-                let result = host_handler
-                    .run_command(&cmd, &self.privilege)
+                let result = transport
+                    .run_command(&cmd, &self.r#become)
                     .await
                     .map_err(|e| RegentError::FailureToRunCommand(format!("{:?}", e)))?;
                 if result.return_code != 0 {
-                    return Ok(InternalApiCallOutcome::Failure(format!(
+                    return Ok(InternalOperationOutcome::Failure(format!(
                         "command line tools removal failed (RC {}): {}",
                         result.return_code,
                         result.stderr.trim()
                     )));
                 }
-                if command_line_tools_present(host_handler).await? {
-                    Ok(InternalApiCallOutcome::Failure(format!(
+                if command_line_tools_present(transport).await? {
+                    Ok(InternalOperationOutcome::Failure(format!(
                         "removal succeeded but {} still exists",
                         COMMAND_LINE_TOOLS_PATH
                     )))
                 } else {
-                    Ok(InternalApiCallOutcome::Success(None))
+                    Ok(InternalOperationOutcome::Success(None))
                 }
             }
         }
@@ -550,11 +544,11 @@ fn compare_dotted_versions(a: &str, b: &str) -> Option<Ordering> {
 // ── Host interaction helpers ──────────────────────────────────────────────────
 
 /// The CPU architecture reported by `uname -m` (e.g. `arm64`).
-async fn probe_architecture<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn probe_architecture<Handler: Transport>(
+    transport: &mut Handler,
 ) -> Result<Option<String>, RegentError> {
-    let result = host_handler
-        .run_command("uname -m", &Privilege::None)
+    let result = transport
+        .run_command("uname -m", &Become::None)
         .await
         .map_err(|e| RegentError::FailedDryRunEvaluation(format!("{:?}", e)))?;
     let arch = result.stdout.trim();
@@ -567,11 +561,11 @@ async fn probe_architecture<Handler: HostHandler>(
 
 /// The macOS product version reported by `sw_vers -productVersion` (e.g.
 /// `14.5`).
-async fn probe_macos_version<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn probe_macos_version<Handler: Transport>(
+    transport: &mut Handler,
 ) -> Result<Option<String>, RegentError> {
-    let result = host_handler
-        .run_command("sw_vers -productVersion", &Privilege::None)
+    let result = transport
+        .run_command("sw_vers -productVersion", &Become::None)
         .await
         .map_err(|e| RegentError::FailedDryRunEvaluation(format!("{:?}", e)))?;
     let version = result.stdout.trim();
@@ -583,23 +577,23 @@ async fn probe_macos_version<Handler: HostHandler>(
 }
 
 /// Whether the Xcode Command Line Tools are installed at their standard path.
-async fn command_line_tools_present<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn command_line_tools_present<Handler: Transport>(
+    transport: &mut Handler,
 ) -> Result<bool, RegentError> {
     let cmd = format!("test -d {}", shell_quote(COMMAND_LINE_TOOLS_PATH));
-    let result = host_handler
-        .run_command(&cmd, &Privilege::None)
+    let result = transport
+        .run_command(&cmd, &Become::None)
         .await
         .map_err(|e| RegentError::FailedDryRunEvaluation(format!("{:?}", e)))?;
     Ok(result.return_code == 0)
 }
 
 /// Whether the Metal toolchain is usable (`xcrun -f metal`).
-async fn metal_toolchain_usable<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn metal_toolchain_usable<Handler: Transport>(
+    transport: &mut Handler,
 ) -> Result<bool, RegentError> {
-    let result = host_handler
-        .run_command("xcrun -f metal >/dev/null 2>&1", &Privilege::None)
+    let result = transport
+        .run_command("xcrun -f metal >/dev/null 2>&1", &Become::None)
         .await
         .map_err(|e| RegentError::FailedDryRunEvaluation(format!("{:?}", e)))?;
     Ok(result.return_code == 0)
@@ -622,9 +616,9 @@ MinMacosVersion: '13.5'
 CommandLineTools: true
 ";
 
-        let attribute: AppleMpsExpectedState = yaml_serde::from_str(raw_attribute).unwrap();
+        let attribute: AppleMpsDesiredState = yaml_serde::from_str(raw_attribute).unwrap();
 
-        let AppleMpsExpectedState::Present {
+        let AppleMpsDesiredState::Present {
             apple_silicon,
             min_macos_version,
             command_line_tools,
@@ -638,13 +632,13 @@ CommandLineTools: true
         assert!(attribute.check().is_ok());
 
         let raw_absent = "---\nState: Absent\n";
-        let absent: AppleMpsExpectedState = yaml_serde::from_str(raw_absent).unwrap();
-        assert_eq!(absent, AppleMpsExpectedState::Absent);
+        let absent: AppleMpsDesiredState = yaml_serde::from_str(raw_absent).unwrap();
+        assert_eq!(absent, AppleMpsDesiredState::Absent);
 
         // Bare Present: the hardware Ping
         let raw_bare = "---\nState: Present\n";
-        let bare: AppleMpsExpectedState = yaml_serde::from_str(raw_bare).unwrap();
-        assert_eq!(bare, AppleMpsExpectedState::present());
+        let bare: AppleMpsDesiredState = yaml_serde::from_str(raw_bare).unwrap();
+        assert_eq!(bare, AppleMpsDesiredState::present());
         assert!(bare.check().is_ok());
     }
 
@@ -652,11 +646,11 @@ CommandLineTools: true
     fn rejecting_incorrect_apple_mps_module_block_from_yaml_str() {
         // Missing State tag
         let raw = "---\nAppleSilicon: true\n";
-        assert!(yaml_serde::from_str::<AppleMpsExpectedState>(raw).is_err());
+        assert!(yaml_serde::from_str::<AppleMpsDesiredState>(raw).is_err());
 
         // Invalid state value
         let raw = "---\nState: Flying\n";
-        assert!(yaml_serde::from_str::<AppleMpsExpectedState>(raw).is_err());
+        assert!(yaml_serde::from_str::<AppleMpsDesiredState>(raw).is_err());
 
         // NOTE: unknown keys inside the `Present` variant are silently ignored
         // (serde's internally tagged enum buffering does not honor
@@ -666,19 +660,19 @@ CommandLineTools: true
     #[test]
     fn check_validates_spec_invariants() {
         // AppleSilicon: false makes no sense for MPS
-        let spec = AppleMpsExpectedState::present().with_apple_silicon(false);
+        let spec = AppleMpsDesiredState::present().with_apple_silicon(false);
         assert!(spec.check().is_err());
 
         // Invalid macOS version
-        let spec = AppleMpsExpectedState::present().with_min_macos_version("13.x");
+        let spec = AppleMpsDesiredState::present().with_min_macos_version("13.x");
         assert!(spec.check().is_err());
 
         // Valid inference host
-        let spec = AppleMpsExpectedState::inference_host("13.5");
+        let spec = AppleMpsDesiredState::inference_host("13.5");
         spec.check().unwrap();
 
         // Absent is always valid
-        AppleMpsExpectedState::absent().check().unwrap();
+        AppleMpsDesiredState::absent().check().unwrap();
     }
 
     #[test]
@@ -705,10 +699,10 @@ CommandLineTools: true
     }
 
     #[test]
-    fn api_call_display() {
-        let call = AppleMpsApiCall::from(
-            AppleMpsModuleInternalApiCall::InstallCommandLineTools,
-            Privilege::WithSudo,
+    fn operation_display() {
+        let call = AppleMpsOperation::from(
+            AppleMpsInternalOperation::InstallCommandLineTools,
+            Become::Sudo,
         );
         assert_eq!(
             call.display(),
@@ -720,7 +714,7 @@ CommandLineTools: true
     fn parsing_full_apple_mps_attribute_envelope_from_yaml_str() {
         let raw_attribute = "---
 Name: MPS inference host prerequisites
-Privilege: !WithSudo
+Become: !Sudo
 Timeout: 30m
 Detail: !AppleMps
   State: Present

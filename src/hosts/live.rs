@@ -1,9 +1,9 @@
 //! Live view of a run (opt-in)
 //!
-//! By default, an assessment or an enforcement only gives its outcome once it is
+//! By default, an assess or apply run only gives its outcome once it is
 //! over. With the live mode on ([`ManagedHost::enable_live`](crate::ManagedHost::enable_live),
 //! [`RegentTask::enable_live`](crate::RegentTask::enable_live) for a task, or
-//! [`LivingInventory::enable_live`](crate::hosts::inventory::LivingInventory::enable_live)
+//! [`ConnectedInventory::enable_live`](crate::hosts::inventory::ConnectedInventory::enable_live)
 //! for every host), the run also reports what it does as it goes: attributes being
 //! assessed, remediations being applied, and the commands they run on the host with
 //! their output, **line by line, while the command is running**.
@@ -24,14 +24,14 @@
 //!   showing the live view itself (a terminal, a UI).
 //!
 //! Fields of the tracing events (every run also runs inside a `run` span with
-//! `run_id`, `host_id` and `job`, so the SDK's other logs of the run carry them too):
+//! `run_id`, `host_id` and `mode`, so the SDK's other logs of the run carry them too):
 //!
 //! | Field | |
 //! |---|---|
 //! | `run_id` | one run of one host: the task's idempotency key for a [`RegentTask`](crate::RegentTask), a random id otherwise |
-//! | `host_id`, `job` | the host, `assess` / `reach` |
+//! | `host_id`, `mode` | the host, `assess` / `apply` |
 //! | `seq` | position of the event in the run (from 1): the exact order, even when timestamps tie |
-//! | `event` | `attribute_started`, `attribute_assessed`, `remediation_started`, `remediation_finished`, `command_started`, `output`, `command_finished`, `aborted` |
+//! | `event` | `attribute_started`, `attribute_assessed`, `remediation_started`, `remediation_finished`, `command_started`, `output`, `command_finished`, `cancelled` |
 //! | `attribute_index`, `attribute` | the attribute being handled (index from 0, name) |
 //! | `exec_id` | the command (from 1 within the run), on `command_*` and `output` |
 //! | `command`, `stream`, `line`, `return_code`, `verdict`, `remediations`, `remediation`, `outcome`, `details`, `error` | the content of the event |
@@ -70,7 +70,7 @@
 //!
 //! ```no_run
 //! use regent_sdk::hosts::live::{LiveEvent, LiveSink};
-//! # async fn example(mut host: regent_sdk::ManagedHost, state: regent_sdk::ExpectedState) {
+//! # async fn example(mut host: regent_sdk::ManagedHost, state: regent_sdk::DesiredState) {
 //! let (sink, mut updates) = LiveSink::channel(1024);
 //! host.enable_live(Some(sink));
 //!
@@ -97,13 +97,13 @@ use tracing::{info, warn};
 
 use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
-use crate::hosts::handlers::HostHandler;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::privilege::Privilege;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::privilege::Become;
+use crate::hosts::transports::Transport;
 use crate::secrets::redact::{Redaction, Redactor};
 use crate::state::attribute::Remediation;
-use crate::task::Job;
+use crate::task::Mode;
 
 pub use crate::secrets::redact::REDACTED;
 
@@ -156,29 +156,29 @@ pub enum AttributeVerdict {
 
 /// One step of a run.
 ///
-/// `index` is the position of the attribute in the expected state (from 0);
+/// `index` is the position of the attribute in the desired state (from 0);
 /// `exec_id` identifies a command within one host's run (from 1).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum LiveEvent {
-    /// The assessment of an attribute starts (also during an enforcement, which
+    /// The assessment of an attribute starts (also during an apply run, which
     /// assesses each attribute first).
     AttributeStarted {
-        /// Position of the attribute in the expected state.
+        /// Position of the attribute in the desired state.
         index: usize,
         /// Its name ([`Attribute::name`](crate::Attribute::name)).
         name: String,
     },
     /// The attribute has been assessed.
     AttributeAssessed {
-        /// Position of the attribute in the expected state.
+        /// Position of the attribute in the desired state.
         index: usize,
         /// The result.
         verdict: AttributeVerdict,
     },
-    /// A remediation of the attribute starts (enforcement only).
+    /// A remediation of the attribute starts (apply only).
     RemediationStarted {
-        /// Position of the attribute in the expected state.
+        /// Position of the attribute in the desired state.
         index: usize,
         /// The remediation being applied.
         remediation: Remediation,
@@ -186,10 +186,10 @@ pub enum LiveEvent {
     /// The remediation is over; `None` if it could not be applied at all (the
     /// run then ends with an error).
     RemediationFinished {
-        /// Position of the attribute in the expected state.
+        /// Position of the attribute in the desired state.
         index: usize,
         /// Its outcome (details redacted).
-        outcome: Option<InternalApiCallOutcome>,
+        outcome: Option<InternalOperationOutcome>,
     },
     /// A command starts on the host.
     CommandStarted {
@@ -216,8 +216,8 @@ pub enum LiveEvent {
         /// Its exit code.
         return_code: Option<i64>,
     },
-    /// The run was aborted (cancellation).
-    Aborted,
+    /// The run was cancelled (cancellation).
+    Cancelled,
     /// This many updates were lost because the sink's consumer did not keep up.
     /// They may come from any host sharing the sink. Sink only (not logged).
     Dropped {
@@ -233,8 +233,8 @@ pub struct LiveUpdate {
     pub run_id: String,
     /// The host it comes from.
     pub host_id: String,
-    /// The job of the run.
-    pub job: Job,
+    /// The mode of the run (assess or apply).
+    pub mode: Mode,
     /// Position of the event in the run (from 1); 0 for [`LiveEvent::Dropped`].
     pub seq: u64,
     /// When it happened.
@@ -424,7 +424,9 @@ impl LiveUpdate {
             LiveEvent::RemediationFinished { outcome, .. } => format!("{outcome:?}").len(),
             LiveEvent::CommandStarted { command, .. } => command.len(),
             LiveEvent::Output { line, .. } => line.len(),
-            LiveEvent::CommandFinished { .. } | LiveEvent::Aborted | LiveEvent::Dropped { .. } => 0,
+            LiveEvent::CommandFinished { .. }
+            | LiveEvent::Cancelled
+            | LiveEvent::Dropped { .. } => 0,
         };
         OVERHEAD + self.run_id.len() + self.host_id.len() + content
     }
@@ -441,7 +443,7 @@ pub(crate) struct LiveContext {
     sink: Option<LiveSink>,
     run_id: String,
     host_id: String,
-    job: Job,
+    mode: Mode,
     redactor: Redactor,
     seq: AtomicU64,
     next_exec_id: AtomicU64,
@@ -453,17 +455,17 @@ pub(crate) struct LiveContext {
 
 impl LiveContext {
     pub(crate) fn new(
-        mode: &LiveMode,
+        live: &LiveMode,
         run_id: &str,
         host_id: &str,
-        job: Job,
+        mode: Mode,
         redactor: Redactor,
     ) -> Self {
         Self {
-            sink: mode.sink.clone(),
+            sink: live.sink.clone(),
             run_id: run_id.to_string(),
             host_id: host_id.to_string(),
-            job,
+            mode,
             redactor,
             seq: AtomicU64::new(1),
             next_exec_id: AtomicU64::new(1),
@@ -491,7 +493,7 @@ impl LiveContext {
             sink.send(LiveUpdate {
                 run_id: self.run_id.clone(),
                 host_id: self.host_id.clone(),
-                job: self.job,
+                mode: self.mode,
                 seq,
                 at: Utc::now(),
                 event,
@@ -510,14 +512,14 @@ impl LiveContext {
         let attribute = attribute.as_ref().map(|(_, name)| name.as_str());
         let run_id = self.run_id.as_str();
         let host_id = self.host_id.as_str();
-        let job = self.job.as_str();
+        let mode = self.mode.as_str();
 
         // The common fields, then the event's own ones
         macro_rules! live {
             ($macro:ident, $target:literal, $event:literal, $message:literal $(, $($field:tt)*)?) => {
                 $macro!(
                     target: $target,
-                    run_id, host_id, job, seq, attribute_index, attribute,
+                    run_id, host_id, mode, seq, attribute_index, attribute,
                     event = $event,
                     $($($field)*,)?
                     $message
@@ -582,7 +584,7 @@ impl LiveContext {
                 )
             }
             LiveEvent::RemediationFinished { outcome, .. } => match outcome {
-                Some(InternalApiCallOutcome::Success(details)) => live!(
+                Some(InternalOperationOutcome::Success(details)) => live!(
                     info,
                     "regent_sdk::live",
                     "remediation_finished",
@@ -590,7 +592,7 @@ impl LiveContext {
                     outcome = "success",
                     details = details.as_deref()
                 ),
-                Some(InternalApiCallOutcome::AllowedFailure(details)) => live!(
+                Some(InternalOperationOutcome::AllowedFailure(details)) => live!(
                     info,
                     "regent_sdk::live",
                     "remediation_finished",
@@ -598,7 +600,7 @@ impl LiveContext {
                     outcome = "allowed_failure",
                     details = details.as_str()
                 ),
-                Some(InternalApiCallOutcome::Failure(details)) => live!(
+                Some(InternalOperationOutcome::Failure(details)) => live!(
                     warn,
                     "regent_sdk::live",
                     "remediation_finished",
@@ -646,7 +648,7 @@ impl LiveContext {
                 exec_id = *exec_id,
                 return_code = *return_code
             ),
-            LiveEvent::Aborted => live!(warn, "regent_sdk::live", "aborted", "run aborted"),
+            LiveEvent::Cancelled => live!(warn, "regent_sdk::live", "cancelled", "run cancelled"),
             LiveEvent::Dropped { .. } => {}
         }
     }
@@ -726,12 +728,12 @@ impl LineSplitter<'_> {
 
 /// The handler given to attributes: forwards everything to the real handler and,
 /// when the live mode is on, reports the commands it runs.
-pub(crate) struct LiveHandler<'a, H: HostHandler> {
+pub(crate) struct LiveHandler<'a, H: Transport> {
     inner: &'a mut H,
     live: Option<&'a LiveContext>,
 }
 
-impl<'a, H: HostHandler> LiveHandler<'a, H> {
+impl<'a, H: Transport> LiveHandler<'a, H> {
     pub(crate) fn new(inner: &'a mut H, live: Option<&'a LiveContext>) -> Self {
         Self { inner, live }
     }
@@ -756,7 +758,7 @@ impl LiveContext {
     }
 }
 
-impl<H: HostHandler> HostHandler for LiveHandler<'_, H> {
+impl<H: Transport> Transport for LiveHandler<'_, H> {
     async fn connect(&mut self, endpoint: &str) -> Result<(), RegentError> {
         self.inner.connect(endpoint).await
     }
@@ -772,26 +774,26 @@ impl<H: HostHandler> HostHandler for LiveHandler<'_, H> {
     async fn is_this_command_available(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<bool, RegentError> {
         self.inner
-            .is_this_command_available(command, privilege)
+            .is_this_command_available(command, r#become)
             .await
     }
 
     async fn run_command(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<CommandResult, RegentError> {
         let Some(live) = self.live else {
-            return self.inner.run_command(command, privilege).await;
+            return self.inner.run_command(command, r#become).await;
         };
         let (exec_id, redaction) = live.command_started(command).await;
         let mut lines = LineSplitter::new(live, &redaction, exec_id);
         let result = self
             .inner
-            .run_command_observed(command, privilege, &mut |stream, bytes| {
+            .run_command_observed(command, r#become, &mut |stream, bytes| {
                 lines.push(stream, bytes)
             })
             .await;
@@ -837,7 +839,7 @@ mod tests {
         let (sink, rx) = LiveSink::channel(capacity);
         let mode = LiveMode { sink: Some(sink) };
         (
-            LiveContext::new(&mode, "R1", "h1", Job::Assess, Redactor::default()),
+            LiveContext::new(&mode, "R1", "h1", Mode::Assess, Redactor::default()),
             rx,
         )
     }
@@ -875,35 +877,35 @@ mod tests {
             index: 0,
             name: "a".into(),
         });
-        live.emit(LiveEvent::Aborted);
+        live.emit(LiveEvent::Cancelled);
         let first = rx.try_recv().unwrap();
         let second = rx.try_recv().unwrap();
         assert_eq!((first.seq, second.seq), (1, 2));
-        assert_eq!((second.run_id.as_str(), second.job), ("R1", Job::Assess));
+        assert_eq!((second.run_id.as_str(), second.mode), ("R1", Mode::Assess));
     }
 
     #[test]
     fn never_blocks_and_reports_drops() {
         let (live, mut rx) = context(2);
         for _ in 0..5 {
-            live.emit(LiveEvent::Aborted);
+            live.emit(LiveEvent::Cancelled);
         }
         assert_eq!(rx.try_recv().unwrap().host_id, "h1");
         rx.try_recv().unwrap();
         assert!(rx.try_recv().is_err());
-        live.emit(LiveEvent::Aborted);
+        live.emit(LiveEvent::Cancelled);
         assert!(matches!(
             rx.try_recv().unwrap().event,
             LiveEvent::Dropped { updates: 3 }
         ));
-        assert!(matches!(rx.try_recv().unwrap().event, LiveEvent::Aborted));
+        assert!(matches!(rx.try_recv().unwrap().event, LiveEvent::Cancelled));
     }
 
     fn update(seq: u64, event: LiveEvent) -> LiveUpdate {
         LiveUpdate {
             run_id: "R1".into(),
             host_id: "h1".into(),
-            job: Job::Reach,
+            mode: Mode::Apply,
             seq,
             at: Utc::now(),
             event,

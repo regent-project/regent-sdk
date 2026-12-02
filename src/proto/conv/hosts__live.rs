@@ -16,8 +16,8 @@ impl crate::proto::convert::IntoProtoValue for LiveUpdate {
         let mut m = crate::proto::LiveUpdate::new();
         m.set_run_id(::std::clone::Clone::clone(&self.run_id));
         m.set_host_id(::std::clone::Clone::clone(&self.host_id));
-        m.set_job(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.job,
+        m.set_mode(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.mode,
         ));
         m.set_seq(*(&self.seq));
         m.set_at(crate::proto::convert::timestamp_to_proto(&self.at));
@@ -34,8 +34,8 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for LiveUpdate {
         ::std::result::Result::Ok(Self {
             run_id: crate::proto::convert::string_from(p.run_id())?,
             host_id: crate::proto::convert::string_from(p.host_id())?,
-            job: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.job_opt(), "LiveUpdate.job")?,
+            mode: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.mode_opt(), "LiveUpdate.mode")?,
             )?,
             seq: (p.seq()),
             at: crate::proto::convert::timestamp_from_proto(
@@ -56,7 +56,7 @@ impl crate::proto::convert::ProtoSample for LiveUpdate {
             Self {
                 run_id: ::std::string::String::from("sample"),
                 host_id: ::std::string::String::from("sample"),
-                job: crate::proto::convert::first_sample(),
+                mode: crate::proto::convert::first_sample(),
                 seq: 7,
                 at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 event: crate::proto::convert::first_sample()
@@ -64,7 +64,7 @@ impl crate::proto::convert::ProtoSample for LiveUpdate {
             Self {
                 run_id: ::std::string::String::from("sample"),
                 host_id: ::std::string::String::from("sample"),
-                job: crate::proto::convert::first_sample(),
+                mode: crate::proto::convert::first_sample(),
                 seq: 7,
                 at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 event: crate::proto::convert::first_sample()
@@ -146,7 +146,7 @@ impl crate::proto::convert::IntoProtoValue for LiveEvent {
                 }
                 m.set_command_finished(c);
             }
-            Self::Aborted => m.set_aborted(crate::proto::Unit::new()),
+            Self::Cancelled => m.set_cancelled(crate::proto::Unit::new()),
             Self::Dropped { updates } => {
                 let mut c = crate::proto::LiveEvent_Dropped::new();
                 c.set_updates(*(updates));
@@ -236,8 +236,8 @@ impl LiveEvent {
                 },
             });
         }
-        if p.has_aborted() {
-            return ::std::result::Result::Ok(Self::Aborted);
+        if p.has_cancelled() {
+            return ::std::result::Result::Ok(Self::Cancelled);
         }
         if let ::std::option::Option::Some(c) = p.dropped_opt() {
             return ::std::result::Result::Ok(Self::Dropped {
@@ -288,7 +288,7 @@ impl crate::proto::convert::ProtoSample for LiveEvent {
             exec_id: 7,
             return_code: ::std::option::Option::Some(7),
         });
-        out.push(Self::Aborted);
+        out.push(Self::Cancelled);
         out.push(Self::Dropped { updates: 7 });
         out
     }

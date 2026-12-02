@@ -1,6 +1,6 @@
 //! Template file management attribute
 //!
-//! This module provides the `TemplateExpectedState` type for rendering a
+//! This module provides the `TemplateDesiredState` type for rendering a
 //! [Tera](https://docs.rs/tera/latest/tera/) template and writing the result to a
 //! destination file on the managed host. The template source can be a file path
 //! (`TemplateOrigin::File`) or an inline string (`TemplateOrigin::InLine`), and
@@ -15,11 +15,11 @@
 //! ```no_run
 //! use std::path::PathBuf;
 //! use std::collections::HashMap;
-//! use regent_sdk::state::attribute::utilities::template::TemplateExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::utilities::template::TemplateDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Render a template file to /etc/nginx/nginx.conf
-//! let nginx = TemplateExpectedState::from_file(
+//! let nginx = TemplateDesiredState::from_file(
 //!     PathBuf::from("/etc/regent/templates/nginx.conf.j2"),
 //!     PathBuf::from("/etc/nginx/nginx.conf"),
 //! );
@@ -27,15 +27,15 @@
 //! // Render an inline template with a context map
 //! let context = HashMap::from([("port".to_string(), "8080".to_string())]);
 //!
-//! let server_block = TemplateExpectedState::from_inline_with_additional_context(
+//! let server_block = TemplateDesiredState::from_inline_with_additional_context(
 //!     "server { listen {{ port }}; }".to_string(),
 //!     PathBuf::from("/etc/nginx/conf.d/default.conf"),
 //!     context,
 //! );
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::template(nginx, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::template(server_block, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::template(nginx, Become::Sudo, None))
+//!     .with_attribute(Attribute::template(server_block, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -44,7 +44,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Render nginx config from template file
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Template
 //!       Template: !File /etc/regent/templates/nginx.conf.template
 //!       Destination: /etc/nginx/nginx.conf
@@ -58,7 +58,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Render server block inline
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Template
 //!       Template: !InLine |
 //!         [Server]
@@ -72,15 +72,15 @@
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -119,21 +119,21 @@ impl Serialize for TemplateOrigin {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct TemplateExpectedState {
+pub struct TemplateDesiredState {
     pub template: TemplateOrigin,
     pub destination: PathBuf,
     pub context: Option<HashMap<String, String>>,
 }
 
-impl Timeout for TemplateExpectedState {
+impl Timeout for TemplateDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(2)
     }
 }
 
-impl TemplateExpectedState {
-    pub fn from_file(file: PathBuf, destination: PathBuf) -> TemplateExpectedState {
-        TemplateExpectedState {
+impl TemplateDesiredState {
+    pub fn from_file(file: PathBuf, destination: PathBuf) -> TemplateDesiredState {
+        TemplateDesiredState {
             template: TemplateOrigin::File(file),
             destination,
             context: None,
@@ -144,16 +144,16 @@ impl TemplateExpectedState {
         file: PathBuf,
         destination: PathBuf,
         context: HashMap<String, String>,
-    ) -> TemplateExpectedState {
-        TemplateExpectedState {
+    ) -> TemplateDesiredState {
+        TemplateDesiredState {
             template: TemplateOrigin::File(file),
             destination,
             context: Some(context),
         }
     }
 
-    pub fn from_inline(inline: String, destination: PathBuf) -> TemplateExpectedState {
-        TemplateExpectedState {
+    pub fn from_inline(inline: String, destination: PathBuf) -> TemplateDesiredState {
+        TemplateDesiredState {
             template: TemplateOrigin::InLine(inline),
             destination,
             context: None,
@@ -164,8 +164,8 @@ impl TemplateExpectedState {
         inline: String,
         destination: PathBuf,
         context: HashMap<String, String>,
-    ) -> TemplateExpectedState {
-        TemplateExpectedState {
+    ) -> TemplateDesiredState {
+        TemplateDesiredState {
             template: TemplateOrigin::InLine(inline),
             destination,
             context: Some(context),
@@ -173,16 +173,13 @@ impl TemplateExpectedState {
     }
 }
 
-impl Check for TemplateExpectedState {
+impl Check for TemplateDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             // written through PowerShell
             #[cfg(feature = "windows")]
@@ -195,15 +192,15 @@ impl Check for TemplateExpectedState {
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for TemplateExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for TemplateDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
@@ -212,8 +209,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for TemplateExpectedState {
         let destination = self.destination.to_string_lossy();
 
         #[cfg(feature = "windows")]
-        if is_windows(host_properties) {
-            let current = crate::hosts::windows::read_file(host_handler, &destination)
+        if is_windows(host_facts) {
+            let current = crate::hosts::windows::read_file(transport, &destination)
                 .await
                 .map_err(|e| {
                     RegentError::FailedDryRunEvaluation(format!(
@@ -232,20 +229,20 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for TemplateExpectedState {
             return match action {
                 None => Ok(AttributeComplianceAssessment::Compliant),
                 Some(destination_action) => Ok(AttributeComplianceAssessment::NonCompliant(
-                    RemediationsList::from(vec![Remediation::Template(TemplateApiCall {
+                    RemediationsList::from(vec![Remediation::Template(TemplateOperation {
                         template: self.template.clone(),
                         destination: self.destination.clone(),
                         destination_action,
                         context: self.context.clone(),
-                        privilege: privilege.clone(),
+                        r#become: r#become.clone(),
                     })])?,
                 )),
             };
         }
 
         // Check whether the destination file already exists on the host.
-        let file_exists = host_handler
-            .run_command(&format!("test -f {}", destination), privilege)
+        let file_exists = transport
+            .run_command(&format!("test -f {}", destination), r#become)
             .await
             .map_err(|details| {
                 RegentError::FailedDryRunEvaluation(format!(
@@ -258,18 +255,18 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for TemplateExpectedState {
 
         if !file_exists {
             return Ok(AttributeComplianceAssessment::NonCompliant(
-                RemediationsList::from(vec![Remediation::Template(TemplateApiCall {
+                RemediationsList::from(vec![Remediation::Template(TemplateOperation {
                     template: self.template.clone(),
                     destination: self.destination.clone(),
                     destination_action: DestinationFileAction::CreateFile,
                     context: self.context.clone(),
-                    privilege: privilege.clone(),
+                    r#become: r#become.clone(),
                 })])?,
             ));
         }
 
-        let current_content = host_handler
-            .run_command(&format!("cat {}", destination), privilege)
+        let current_content = transport
+            .run_command(&format!("cat {}", destination), r#become)
             .await
             .map_err(|details| {
                 RegentError::FailedDryRunEvaluation(format!(
@@ -284,12 +281,12 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for TemplateExpectedState {
         } else {
             // Content differs: remediation is a full content replacement.
             Ok(AttributeComplianceAssessment::NonCompliant(
-                RemediationsList::from(vec![Remediation::Template(TemplateApiCall {
+                RemediationsList::from(vec![Remediation::Template(TemplateOperation {
                     template: self.template.clone(),
                     destination: self.destination.clone(),
                     destination_action: DestinationFileAction::WrongContent,
                     context: self.context.clone(),
-                    privilege: privilege.clone(),
+                    r#become: r#become.clone(),
                 })])?,
             ))
         }
@@ -303,24 +300,21 @@ enum DestinationFileAction {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TemplateApiCall {
+pub struct TemplateOperation {
     template: TemplateOrigin,
     destination: PathBuf,
     destination_action: DestinationFileAction,
     context: Option<HashMap<String, String>>,
-    privilege: Privilege,
+    r#become: Become,
 }
 
-impl Check for TemplateApiCall {
+impl Check for TemplateOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             // written through PowerShell
             #[cfg(feature = "windows")]
@@ -333,7 +327,7 @@ impl Check for TemplateApiCall {
     }
 }
 
-impl TemplateApiCall {
+impl TemplateOperation {
     pub fn display(&self) -> String {
         match &self.destination_action {
             DestinationFileAction::WrongContent => "Destination file content is wrong".to_string(),
@@ -342,14 +336,14 @@ impl TemplateApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for TemplateApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for TemplateOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
@@ -358,17 +352,17 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for TemplateApiCall {
         let destination = self.destination.to_string_lossy();
 
         #[cfg(feature = "windows")]
-        if is_windows(host_properties) {
+        if is_windows(host_facts) {
             if let Err(e) = crate::hosts::windows::write_file(
-                host_handler,
+                transport,
                 &destination,
                 expected_content.as_bytes(),
             )
             .await
             {
-                return Ok(InternalApiCallOutcome::Failure(e));
+                return Ok(InternalOperationOutcome::Failure(e));
             }
-            let written = crate::hosts::windows::read_file(host_handler, &destination)
+            let written = crate::hosts::windows::read_file(transport, &destination)
                 .await
                 .map_err(|e| {
                     RegentError::FailedDryRunEvaluation(format!(
@@ -379,9 +373,9 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for TemplateApiCall {
                 Some(bytes)
                     if same_content(&String::from_utf8_lossy(&bytes), &expected_content) =>
                 {
-                    InternalApiCallOutcome::Success(None)
+                    InternalOperationOutcome::Success(None)
                 }
-                other => InternalApiCallOutcome::Failure(format!(
+                other => InternalOperationOutcome::Failure(format!(
                     "post-verification failed (expected: {expected_content:?}, real: {:?})",
                     other.map(|b| String::from_utf8_lossy(&b).to_string())
                 )),
@@ -399,8 +393,8 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for TemplateApiCall {
             destination
         );
 
-        let cmd_result = host_handler
-            .run_command(cmd.as_str(), &self.privilege)
+        let cmd_result = transport
+            .run_command(cmd.as_str(), &self.r#become)
             .await
             .map_err(|details| {
                 RegentError::FailureToRunCommand(format!(
@@ -410,14 +404,14 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for TemplateApiCall {
             })?;
 
         if cmd_result.return_code != 0 {
-            return Ok(InternalApiCallOutcome::Failure(format!(
+            return Ok(InternalOperationOutcome::Failure(format!(
                 "RC: {}, STDOUT: {}, STDERR: {}",
                 cmd_result.return_code, cmd_result.stdout, cmd_result.stderr
             )));
         }
 
-        let verification = host_handler
-            .run_command(&format!("cat {}", destination), &self.privilege)
+        let verification = transport
+            .run_command(&format!("cat {}", destination), &self.r#become)
             .await
             .map_err(|details| {
                 RegentError::FailedDryRunEvaluation(format!(
@@ -428,9 +422,9 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for TemplateApiCall {
             .stdout;
 
         if verification.trim_end_matches('\n') == expected_content.trim_end_matches('\n') {
-            Ok(InternalApiCallOutcome::Success(None))
+            Ok(InternalOperationOutcome::Success(None))
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "Command succeeded but post-verification failed (expected : {:?}, real : {:?}",
                 expected_content, verification
             )))
@@ -469,8 +463,8 @@ fn render_template_content(
 
 /// Whether the host is Windows (feature `windows`).
 #[cfg(feature = "windows")]
-fn is_windows(host_properties: &Option<HostProperties>) -> bool {
-    host_properties
+fn is_windows(host_facts: &Option<HostFacts>) -> bool {
+    host_facts
         .as_ref()
         .is_some_and(|props| matches!(props.os_kind(), OsKind::Windows(_)))
 }

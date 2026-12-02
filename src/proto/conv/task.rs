@@ -10,14 +10,14 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for RegentTaskResult {
-    type Out = crate::proto::RegentTaskResult;
+impl crate::proto::convert::IntoProtoValue for RegentTaskReport {
+    type Out = crate::proto::RegentTaskReport;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::RegentTaskResult::new();
+        let mut m = crate::proto::RegentTaskReport::new();
         m.set_idempotency_key(::std::clone::Clone::clone(&self.idempotency_key));
         m.set_host_id(::std::clone::Clone::clone(&self.host_id));
-        m.set_job(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.job,
+        m.set_mode(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.mode,
         ));
         m.set_started_at(crate::proto::convert::timestamp_to_proto(&self.started_at));
         m.set_finished_at(crate::proto::convert::timestamp_to_proto(&self.finished_at));
@@ -33,25 +33,25 @@ impl crate::proto::convert::IntoProtoValue for RegentTaskResult {
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for RegentTaskResult {
-    type In = ::protobuf::View<'a, crate::proto::RegentTaskResult>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for RegentTaskReport {
+    type In = ::protobuf::View<'a, crate::proto::RegentTaskReport>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
             idempotency_key: crate::proto::convert::string_from(p.idempotency_key())?,
             host_id: crate::proto::convert::string_from(p.host_id())?,
-            job: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.job_opt(), "RegentTaskResult.job")?,
+            mode: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.mode_opt(), "RegentTaskReport.mode")?,
             )?,
             started_at: crate::proto::convert::timestamp_from_proto(
-                crate::proto::convert::required(p.started_at_opt(), "RegentTaskResult.started_at")?,
-                "RegentTaskResult.started_at",
+                crate::proto::convert::required(p.started_at_opt(), "RegentTaskReport.started_at")?,
+                "RegentTaskReport.started_at",
             )?,
             finished_at: crate::proto::convert::timestamp_from_proto(
                 crate::proto::convert::required(
                     p.finished_at_opt(),
-                    "RegentTaskResult.finished_at",
+                    "RegentTaskReport.finished_at",
                 )?,
-                "RegentTaskResult.finished_at",
+                "RegentTaskReport.finished_at",
             )?,
             outcome: if let ::std::option::Option::Some(x0) = p.outcome_ok_opt() {
                 ::std::result::Result::Ok(crate::proto::convert::FromProtoValue::from_proto_value(
@@ -63,7 +63,7 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for RegentTaskResult {
                 )?)
             } else {
                 return ::std::result::Result::Err(crate::proto::ProtoError::MissingField(
-                    "RegentTaskResult.outcome",
+                    "RegentTaskReport.outcome",
                 ));
             },
         })
@@ -71,13 +71,13 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for RegentTaskResult {
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for RegentTaskResult {
+impl crate::proto::convert::ProtoSample for RegentTaskReport {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
                 idempotency_key: ::std::string::String::from("sample"),
                 host_id: ::std::string::String::from("sample"),
-                job: crate::proto::convert::first_sample(),
+                mode: crate::proto::convert::first_sample(),
                 started_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 finished_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 outcome: ::std::result::Result::Ok(crate::proto::convert::first_sample())
@@ -85,7 +85,7 @@ impl crate::proto::convert::ProtoSample for RegentTaskResult {
             Self {
                 idempotency_key: ::std::string::String::from("sample"),
                 host_id: ::std::string::String::from("sample"),
-                job: crate::proto::convert::first_sample(),
+                mode: crate::proto::convert::first_sample(),
                 started_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 finished_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 outcome: ::std::result::Result::Err(crate::proto::convert::first_sample())
@@ -96,59 +96,59 @@ impl crate::proto::convert::ProtoSample for RegentTaskResult {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_regent_task_result() {
-    for sample in <RegentTaskResult as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_regent_task_report() {
+    for sample in <RegentTaskReport as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for Job {
-    type Out = crate::proto::Job;
+impl crate::proto::convert::IntoProtoValue for Mode {
+    type Out = crate::proto::Mode;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::Job::new();
+        let mut m = crate::proto::Mode::new();
         match self {
             Self::Assess => m.set_assess(crate::proto::Unit::new()),
-            Self::Reach => m.set_reach(crate::proto::Unit::new()),
+            Self::Apply => m.set_apply(crate::proto::Unit::new()),
         }
         m
     }
 }
 
-impl Job {
+impl Mode {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::Job>,
+        p: ::protobuf::View<'_, crate::proto::Mode>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if p.has_assess() {
             return ::std::result::Result::Ok(Self::Assess);
         }
-        if p.has_reach() {
-            return ::std::result::Result::Ok(Self::Reach);
+        if p.has_apply() {
+            return ::std::result::Result::Ok(Self::Apply);
         }
-        ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("Job"))
+        ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("Mode"))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for Job {
-    type In = ::protobuf::View<'a, crate::proto::Job>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for Mode {
+    type In = ::protobuf::View<'a, crate::proto::Mode>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for Job {
+impl crate::proto::convert::ProtoSample for Mode {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Assess);
-        out.push(Self::Reach);
+        out.push(Self::Apply);
         out
     }
 }
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_job() {
-    for sample in <Job as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_mode() {
+    for sample in <Mode as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

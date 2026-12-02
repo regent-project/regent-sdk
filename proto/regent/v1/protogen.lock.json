@@ -6,14 +6,6 @@
       "fields": {},
       "retired": {}
     },
-    "Action": {
-      "repr": "message",
-      "fields": {
-        "action_result": 2,
-        "remediation": 1
-      },
-      "retired": {}
-    },
     "AgentRepository": {
       "repr": "oneof",
       "fields": {
@@ -57,15 +49,7 @@
       },
       "retired": {}
     },
-    "AlloyApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "AlloyInternalApiCall": {
+    "AlloyInternalOperation": {
       "repr": "oneof",
       "fields": {
         "add_repository": 1,
@@ -76,7 +60,7 @@
       },
       "retired": {}
     },
-    "AlloyInternalApiCall_Install": {
+    "AlloyInternalOperation_Install": {
       "repr": "message",
       "fields": {
         "change": 3,
@@ -85,21 +69,21 @@
       },
       "retired": {}
     },
-    "AlloyInternalApiCall_Remove": {
+    "AlloyInternalOperation_Remove": {
       "repr": "message",
       "fields": {
         "family": 1
       },
       "retired": {}
     },
-    "AlloyInternalApiCall_WriteConfig": {
+    "AlloyInternalOperation_WriteConfig": {
       "repr": "message",
       "fields": {
         "content": 1
       },
       "retired": {}
     },
-    "AlloyInternalApiCall_WriteEnvironment": {
+    "AlloyInternalOperation_WriteEnvironment": {
       "repr": "message",
       "fields": {
         "content": 2,
@@ -107,15 +91,15 @@
       },
       "retired": {}
     },
-    "AppleMpsApiCall": {
+    "AlloyOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
-    "AppleMpsModuleInternalApiCall": {
+    "AppleMpsInternalOperation": {
       "repr": "oneof",
       "fields": {
         "install_command_line_tools": 1,
@@ -123,11 +107,11 @@
       },
       "retired": {}
     },
-    "ApptainerApiCall": {
+    "AppleMpsOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -153,7 +137,7 @@
       "fields": {},
       "retired": {}
     },
-    "ApptainerInternalApiCall": {
+    "ApptainerInternalOperation": {
       "repr": "oneof",
       "fields": {
         "pull": 1,
@@ -162,7 +146,7 @@
       },
       "retired": {}
     },
-    "ApptainerInternalApiCall_Service": {
+    "ApptainerInternalOperation_Service": {
       "repr": "message",
       "fields": {
         "action": 2,
@@ -170,7 +154,7 @@
       },
       "retired": {}
     },
-    "ApptainerInternalApiCall_WriteServiceFiles": {
+    "ApptainerInternalOperation_WriteServiceFiles": {
       "repr": "message",
       "fields": {
         "apptainer_path": 3,
@@ -185,6 +169,14 @@
       "fields": {
         "contain": 1,
         "contain_all": 2
+      },
+      "retired": {}
+    },
+    "ApptainerOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -223,15 +215,7 @@
       },
       "retired": {}
     },
-    "AptApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "AptModuleInternalApiCall": {
+    "AptInternalOperation": {
       "repr": "oneof",
       "fields": {
         "install": 1,
@@ -240,15 +224,15 @@
       },
       "retired": {}
     },
-    "AptRepoApiCall": {
+    "AptOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
-    "AptRepoModuleInternalApiCall": {
+    "AptRepoInternalOperation": {
       "repr": "oneof",
       "fields": {
         "remove_file": 2,
@@ -257,18 +241,26 @@
       },
       "retired": {}
     },
-    "AptRepoModuleInternalApiCall_RemoveFile": {
+    "AptRepoInternalOperation_RemoveFile": {
       "repr": "message",
       "fields": {
         "path": 1
       },
       "retired": {}
     },
-    "AptRepoModuleInternalApiCall_WriteFile": {
+    "AptRepoInternalOperation_WriteFile": {
       "repr": "message",
       "fields": {
         "content": 2,
         "path": 1
+      },
+      "retired": {}
+    },
+    "AptRepoOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -303,6 +295,15 @@
       },
       "retired": {}
     },
+    "Become": {
+      "repr": "oneof",
+      "fields": {
+        "none": 1,
+        "sudo": 2,
+        "sudo_rs": 3
+      },
+      "retired": {}
+    },
     "BindMount": {
       "repr": "message",
       "fields": {
@@ -326,11 +327,19 @@
       "fields": {},
       "retired": {}
     },
-    "CommandApiCall": {
+    "Change": {
       "repr": "message",
       "fields": {
-        "cmd": 1,
-        "privilege": 2
+        "remediation": 1,
+        "result": 2
+      },
+      "retired": {}
+    },
+    "CommandOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "cmd": 1
       },
       "retired": {}
     },
@@ -389,15 +398,7 @@
       "fields": {},
       "retired": {}
     },
-    "CronApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "CronModuleInternalApiCall": {
+    "CronInternalOperation": {
       "repr": "oneof",
       "fields": {
         "remove": 2,
@@ -405,7 +406,7 @@
       },
       "retired": {}
     },
-    "CronModuleInternalApiCall_Remove": {
+    "CronInternalOperation_Remove": {
       "repr": "message",
       "fields": {
         "cron_file": 3,
@@ -414,13 +415,21 @@
       },
       "retired": {}
     },
-    "CronModuleInternalApiCall_Upsert": {
+    "CronInternalOperation_Upsert": {
       "repr": "message",
       "fields": {
         "cron_file": 4,
         "cron_line": 2,
         "name": 1,
         "user": 3
+      },
+      "retired": {}
+    },
+    "CronOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -449,7 +458,7 @@
       },
       "retired": {}
     },
-    "DebugApiCall": {
+    "DebugOperation": {
       "repr": "message",
       "fields": {},
       "retired": {}
@@ -462,15 +471,7 @@
       },
       "retired": {}
     },
-    "DnfRepoApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "DnfRepoModuleInternalApiCall": {
+    "DnfRepoInternalOperation": {
       "repr": "oneof",
       "fields": {
         "remove_section": 2,
@@ -478,7 +479,7 @@
       },
       "retired": {}
     },
-    "DnfRepoModuleInternalApiCall_RemoveSection": {
+    "DnfRepoInternalOperation_RemoveSection": {
       "repr": "message",
       "fields": {
         "file_name": 1,
@@ -486,7 +487,7 @@
       },
       "retired": {}
     },
-    "DnfRepoModuleInternalApiCall_UpsertSection": {
+    "DnfRepoInternalOperation_UpsertSection": {
       "repr": "message",
       "fields": {
         "file_name": 1,
@@ -495,17 +496,17 @@
       },
       "retired": {}
     },
-    "DnsApiCall": {
-      "repr": "message",
-      "fields": {},
-      "retired": {}
-    },
-    "DockerApiCall": {
+    "DnfRepoOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
+      "retired": {}
+    },
+    "DnsOperation": {
+      "repr": "message",
+      "fields": {},
       "retired": {}
     },
     "DockerAttachedNetworking": {
@@ -549,7 +550,7 @@
       },
       "retired": {}
     },
-    "DockerInternalApiCall": {
+    "DockerInternalOperation": {
       "repr": "oneof",
       "fields": {
         "create": 2,
@@ -563,7 +564,7 @@
       },
       "retired": {}
     },
-    "DockerInternalApiCall_Create": {
+    "DockerInternalOperation_Create": {
       "repr": "message",
       "fields": {
         "config": 2,
@@ -571,7 +572,7 @@
       },
       "retired": {}
     },
-    "DockerInternalApiCall_Recreate": {
+    "DockerInternalOperation_Recreate": {
       "repr": "message",
       "fields": {
         "config": 2,
@@ -580,7 +581,7 @@
       },
       "retired": {}
     },
-    "DockerInternalApiCall_UpdateRestartPolicy": {
+    "DockerInternalOperation_UpdateRestartPolicy": {
       "repr": "message",
       "fields": {
         "name": 1,
@@ -597,6 +598,14 @@
       },
       "retired": {}
     },
+    "DockerOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
+      },
+      "retired": {}
+    },
     "DriverDistro": {
       "repr": "oneof",
       "fields": {
@@ -607,14 +616,6 @@
         "rhel_modular": 3,
         "suse": 7,
         "ubuntu": 1
-      },
-      "retired": {}
-    },
-    "EnrootApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
       },
       "retired": {}
     },
@@ -639,7 +640,7 @@
       },
       "retired": {}
     },
-    "EnrootInternalApiCall": {
+    "EnrootInternalOperation": {
       "repr": "oneof",
       "fields": {
         "create_container": 2,
@@ -650,7 +651,7 @@
       },
       "retired": {}
     },
-    "EnrootInternalApiCall_CreateContainer": {
+    "EnrootInternalOperation_CreateContainer": {
       "repr": "message",
       "fields": {
         "image": 2,
@@ -659,7 +660,7 @@
       },
       "retired": {}
     },
-    "EnrootInternalApiCall_RemoveContainer": {
+    "EnrootInternalOperation_RemoveContainer": {
       "repr": "message",
       "fields": {
         "is_container_present": 2,
@@ -667,7 +668,7 @@
       },
       "retired": {}
     },
-    "EnrootInternalApiCall_Service": {
+    "EnrootInternalOperation_Service": {
       "repr": "message",
       "fields": {
         "action": 2,
@@ -675,7 +676,7 @@
       },
       "retired": {}
     },
-    "EnrootInternalApiCall_WriteServiceFiles": {
+    "EnrootInternalOperation_WriteServiceFiles": {
       "repr": "message",
       "fields": {
         "config": 2,
@@ -683,6 +684,14 @@
         "home": 4,
         "reasons": 5,
         "unit": 1
+      },
+      "retired": {}
+    },
+    "EnrootOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -713,14 +722,6 @@
       },
       "retired": {}
     },
-    "FluentBitApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
     "FluentBitConfig": {
       "repr": "message",
       "fields": {
@@ -737,7 +738,7 @@
       },
       "retired": {}
     },
-    "FluentBitInternalApiCall": {
+    "FluentBitInternalOperation": {
       "repr": "oneof",
       "fields": {
         "add_repository": 1,
@@ -747,7 +748,7 @@
       },
       "retired": {}
     },
-    "FluentBitInternalApiCall_Install": {
+    "FluentBitInternalOperation_Install": {
       "repr": "message",
       "fields": {
         "change": 3,
@@ -756,10 +757,18 @@
       },
       "retired": {}
     },
-    "FluentBitInternalApiCall_Remove": {
+    "FluentBitInternalOperation_Remove": {
       "repr": "message",
       "fields": {
         "family": 1
+      },
+      "retired": {}
+    },
+    "FluentBitOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -783,15 +792,7 @@
       },
       "retired": {}
     },
-    "GroupApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "GroupModuleInternalApiCall": {
+    "GroupInternalOperation": {
       "repr": "oneof",
       "fields": {
         "add": 1,
@@ -801,7 +802,7 @@
       },
       "retired": {}
     },
-    "GroupModuleInternalApiCall_Add": {
+    "GroupInternalOperation_Add": {
       "repr": "message",
       "fields": {
         "gid": 2,
@@ -812,7 +813,7 @@
       },
       "retired": {}
     },
-    "GroupModuleInternalApiCall_Delete": {
+    "GroupInternalOperation_Delete": {
       "repr": "message",
       "fields": {
         "groupname": 1,
@@ -820,7 +821,7 @@
       },
       "retired": {}
     },
-    "GroupModuleInternalApiCall_ModifyGid": {
+    "GroupInternalOperation_ModifyGid": {
       "repr": "message",
       "fields": {
         "gid": 2,
@@ -828,11 +829,19 @@
       },
       "retired": {}
     },
-    "GroupModuleInternalApiCall_ModifyMembers": {
+    "GroupInternalOperation_ModifyMembers": {
       "repr": "message",
       "fields": {
         "groupname": 1,
         "members": 2
+      },
+      "retired": {}
+    },
+    "GroupOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -873,19 +882,26 @@
     "HostStatus": {
       "repr": "oneof",
       "fields": {
-        "aborted": 5,
-        "already_compliant": 1,
-        "not_compliant": 2,
-        "reach_compliance_failed": 3,
-        "reach_compliance_success": 4
+        "cancelled": 5,
+        "compliant": 1,
+        "failed": 3,
+        "non_compliant": 2,
+        "remediated": 4
       },
       "retired": {}
     },
-    "HostnameApiCall": {
+    "HostnameInternalOperation": {
+      "repr": "oneof",
+      "fields": {
+        "set_hostname": 1
+      },
+      "retired": {}
+    },
+    "HostnameInternalOperation_SetHostname": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "method": 2,
+        "name": 1
       },
       "retired": {}
     },
@@ -898,22 +914,15 @@
       },
       "retired": {}
     },
-    "HostnameModuleInternalApiCall": {
-      "repr": "oneof",
-      "fields": {
-        "set_hostname": 1
-      },
-      "retired": {}
-    },
-    "HostnameModuleInternalApiCall_SetHostname": {
+    "HostnameOperation": {
       "repr": "message",
       "fields": {
-        "method": 2,
-        "name": 1
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
-    "InternalApiCallOutcome": {
+    "InternalOperationOutcome": {
       "repr": "oneof",
       "fields": {
         "allowed_failure": 3,
@@ -931,15 +940,7 @@
       },
       "retired": {}
     },
-    "IptablesApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "IptablesModuleInternalApiCall": {
+    "IptablesInternalOperation": {
       "repr": "oneof",
       "fields": {
         "append_rule": 4,
@@ -951,7 +952,7 @@
       },
       "retired": {}
     },
-    "IptablesModuleInternalApiCall_AppendRule": {
+    "IptablesInternalOperation_AppendRule": {
       "repr": "message",
       "fields": {
         "binary": 1,
@@ -961,7 +962,7 @@
       },
       "retired": {}
     },
-    "IptablesModuleInternalApiCall_CreateChain": {
+    "IptablesInternalOperation_CreateChain": {
       "repr": "message",
       "fields": {
         "binary": 1,
@@ -970,7 +971,7 @@
       },
       "retired": {}
     },
-    "IptablesModuleInternalApiCall_DeleteRule": {
+    "IptablesInternalOperation_DeleteRule": {
       "repr": "message",
       "fields": {
         "binary": 1,
@@ -980,7 +981,7 @@
       },
       "retired": {}
     },
-    "IptablesModuleInternalApiCall_FlushAndDeleteChain": {
+    "IptablesInternalOperation_FlushAndDeleteChain": {
       "repr": "message",
       "fields": {
         "binary": 1,
@@ -989,7 +990,7 @@
       },
       "retired": {}
     },
-    "IptablesModuleInternalApiCall_InsertRule": {
+    "IptablesInternalOperation_InsertRule": {
       "repr": "message",
       "fields": {
         "binary": 1,
@@ -1000,7 +1001,7 @@
       },
       "retired": {}
     },
-    "IptablesModuleInternalApiCall_SetPolicy": {
+    "IptablesInternalOperation_SetPolicy": {
       "repr": "message",
       "fields": {
         "binary": 1,
@@ -1010,11 +1011,11 @@
       },
       "retired": {}
     },
-    "Job": {
-      "repr": "oneof",
+    "IptablesOperation": {
+      "repr": "message",
       "fields": {
-        "assess": 1,
-        "reach": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -1036,17 +1037,7 @@
       },
       "retired": {}
     },
-    "LineInFileApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 3,
-        "file_path": 1,
-        "line": 2,
-        "privilege": 4
-      },
-      "retired": {}
-    },
-    "LineInFileModuleInternalApiCall": {
+    "LineInFileInternalOperation": {
       "repr": "oneof",
       "fields": {
         "create_file": 9,
@@ -1061,28 +1052,28 @@
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_CreateFile": {
+    "LineInFileInternalOperation_CreateFile": {
       "repr": "message",
       "fields": {
         "line_content": 1
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_DeleteByRegexp": {
+    "LineInFileInternalOperation_DeleteByRegexp": {
       "repr": "message",
       "fields": {
         "regexp": 1
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_DeleteLines": {
+    "LineInFileInternalOperation_DeleteLines": {
       "repr": "message",
       "fields": {
         "line_numbers": 1
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_InsertAfterLine": {
+    "LineInFileInternalOperation_InsertAfterLine": {
       "repr": "message",
       "fields": {
         "line_content": 1,
@@ -1090,7 +1081,7 @@
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_InsertBeforeLine": {
+    "LineInFileInternalOperation_InsertBeforeLine": {
       "repr": "message",
       "fields": {
         "line_content": 1,
@@ -1098,21 +1089,21 @@
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_InsertBottom": {
+    "LineInFileInternalOperation_InsertBottom": {
       "repr": "message",
       "fields": {
         "line_content": 1
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_InsertTop": {
+    "LineInFileInternalOperation_InsertTop": {
       "repr": "message",
       "fields": {
         "line_content": 1
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_ReplaceLine": {
+    "LineInFileInternalOperation_ReplaceLine": {
       "repr": "message",
       "fields": {
         "line_content": 1,
@@ -1120,12 +1111,22 @@
       },
       "retired": {}
     },
-    "LineInFileModuleInternalApiCall_ReplaceWithBackrefs": {
+    "LineInFileInternalOperation_ReplaceWithBackrefs": {
       "repr": "message",
       "fields": {
         "line_content": 1,
         "line_number": 2,
         "regexp": 3
+      },
+      "retired": {}
+    },
+    "LineInFileOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 4,
+        "file_path": 1,
+        "line": 2,
+        "operation": 3
       },
       "retired": {}
     },
@@ -1140,9 +1141,9 @@
     "LiveEvent": {
       "repr": "oneof",
       "fields": {
-        "aborted": 8,
         "attribute_assessed": 2,
         "attribute_started": 1,
+        "cancelled": 8,
         "command_finished": 7,
         "command_started": 5,
         "dropped": 9,
@@ -1222,7 +1223,7 @@
         "at": 5,
         "event": 6,
         "host_id": 2,
-        "job": 3,
+        "mode": 3,
         "run_id": 1,
         "seq": 4
       },
@@ -1231,7 +1232,7 @@
     "ManagedHostStatus": {
       "repr": "message",
       "fields": {
-        "actions_taken": 2,
+        "changes": 2,
         "state": 1
       },
       "retired": {}
@@ -1241,6 +1242,14 @@
       "fields": {
         "bytes": 2,
         "spec": 1
+      },
+      "retired": {}
+    },
+    "Mode": {
+      "repr": "oneof",
+      "fields": {
+        "apply": 2,
+        "assess": 1
       },
       "retired": {}
     },
@@ -1256,15 +1265,7 @@
       "fields": {},
       "retired": {}
     },
-    "NodeExporterApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "NodeExporterInternalApiCall": {
+    "NodeExporterInternalOperation": {
       "repr": "oneof",
       "fields": {
         "create_textfile_directory": 3,
@@ -1275,7 +1276,7 @@
       },
       "retired": {}
     },
-    "NodeExporterInternalApiCall_Install": {
+    "NodeExporterInternalOperation_Install": {
       "repr": "message",
       "fields": {
         "arch": 2,
@@ -1284,22 +1285,22 @@
       },
       "retired": {}
     },
-    "NodeExporterInternalApiCall_WriteUnit": {
+    "NodeExporterInternalOperation_WriteUnit": {
       "repr": "message",
       "fields": {
         "content": 1
       },
       "retired": {}
     },
-    "NvidiaContainerToolkitApiCall": {
+    "NodeExporterOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
-    "NvidiaContainerToolkitInternalApiCall": {
+    "NvidiaContainerToolkitInternalOperation": {
       "repr": "oneof",
       "fields": {
         "add_repository": 1,
@@ -1312,7 +1313,7 @@
       },
       "retired": {}
     },
-    "NvidiaContainerToolkitInternalApiCall_Install": {
+    "NvidiaContainerToolkitInternalOperation_Install": {
       "repr": "message",
       "fields": {
         "downgrades": 4,
@@ -1322,7 +1323,7 @@
       },
       "retired": {}
     },
-    "NvidiaContainerToolkitInternalApiCall_RemovePackages": {
+    "NvidiaContainerToolkitInternalOperation_RemovePackages": {
       "repr": "message",
       "fields": {
         "family": 1,
@@ -1330,15 +1331,15 @@
       },
       "retired": {}
     },
-    "NvidiaDriverApiCall": {
+    "NvidiaContainerToolkitOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
-    "NvidiaDriverInternalApiCall": {
+    "NvidiaDriverInternalOperation": {
       "repr": "oneof",
       "fields": {
         "add_repository": 1,
@@ -1351,7 +1352,7 @@
       },
       "retired": {}
     },
-    "NvidiaDriverInternalApiCall_InstallCudaToolkit": {
+    "NvidiaDriverInternalOperation_InstallCudaToolkit": {
       "repr": "message",
       "fields": {
         "family": 1,
@@ -1359,7 +1360,7 @@
       },
       "retired": {}
     },
-    "NvidiaDriverInternalApiCall_InstallDriver": {
+    "NvidiaDriverInternalOperation_InstallDriver": {
       "repr": "message",
       "fields": {
         "family": 1,
@@ -1367,7 +1368,7 @@
       },
       "retired": {}
     },
-    "NvidiaDriverInternalApiCall_LoadKernelModule": {
+    "NvidiaDriverInternalOperation_LoadKernelModule": {
       "repr": "message",
       "fields": {
         "branch": 2,
@@ -1376,7 +1377,7 @@
       },
       "retired": {}
     },
-    "NvidiaDriverInternalApiCall_RemoveDriver": {
+    "NvidiaDriverInternalOperation_RemoveDriver": {
       "repr": "message",
       "fields": {
         "distro": 1,
@@ -1385,7 +1386,7 @@
       },
       "retired": {}
     },
-    "NvidiaDriverInternalApiCall_SelectBranch": {
+    "NvidiaDriverInternalOperation_SelectBranch": {
       "repr": "message",
       "fields": {
         "distro": 1,
@@ -1394,15 +1395,15 @@
       },
       "retired": {}
     },
-    "OllamaApiCall": {
+    "NvidiaDriverOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
-    "OllamaModuleInternalApiCall": {
+    "OllamaInternalOperation": {
       "repr": "oneof",
       "fields": {
         "install": 1,
@@ -1416,7 +1417,7 @@
       },
       "retired": {}
     },
-    "OllamaModuleInternalApiCall_PullModel": {
+    "OllamaInternalOperation_PullModel": {
       "repr": "message",
       "fields": {
         "host": 2,
@@ -1424,7 +1425,7 @@
       },
       "retired": {}
     },
-    "OllamaModuleInternalApiCall_RemoveModel": {
+    "OllamaInternalOperation_RemoveModel": {
       "repr": "message",
       "fields": {
         "host": 2,
@@ -1432,36 +1433,36 @@
       },
       "retired": {}
     },
-    "OllamaModuleInternalApiCall_SetVersion": {
+    "OllamaInternalOperation_SetVersion": {
       "repr": "message",
       "fields": {
         "version": 1
       },
       "retired": {}
     },
-    "OllamaModuleInternalApiCall_Uninstall": {
+    "OllamaInternalOperation_Uninstall": {
       "repr": "message",
       "fields": {
         "binary_path": 1
       },
       "retired": {}
     },
-    "OllamaModuleInternalApiCall_WriteApiConfig": {
+    "OllamaInternalOperation_WriteApiConfig": {
       "repr": "message",
       "fields": {
         "content": 1
       },
       "retired": {}
     },
-    "OnnxApiCall": {
+    "OllamaOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
-    "OnnxModuleInternalApiCall": {
+    "OnnxInternalOperation": {
       "repr": "oneof",
       "fields": {
         "install_runtime": 1,
@@ -1469,7 +1470,7 @@
       },
       "retired": {}
     },
-    "OnnxModuleInternalApiCall_InstallRuntime": {
+    "OnnxInternalOperation_InstallRuntime": {
       "repr": "message",
       "fields": {
         "gpu": 2,
@@ -1478,18 +1479,18 @@
       },
       "retired": {}
     },
-    "OnnxModuleInternalApiCall_RemoveRuntime": {
+    "OnnxInternalOperation_RemoveRuntime": {
       "repr": "message",
       "fields": {
         "python": 1
       },
       "retired": {}
     },
-    "OtelCollectorApiCall": {
+    "OnnxOperation": {
       "repr": "message",
       "fields": {
-        "api_call": 1,
-        "privilege": 2
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -1501,7 +1502,7 @@
       },
       "retired": {}
     },
-    "OtelCollectorInternalApiCall": {
+    "OtelCollectorInternalOperation": {
       "repr": "oneof",
       "fields": {
         "install": 1,
@@ -1510,7 +1511,7 @@
       },
       "retired": {}
     },
-    "OtelCollectorInternalApiCall_Install": {
+    "OtelCollectorInternalOperation_Install": {
       "repr": "message",
       "fields": {
         "arch": 4,
@@ -1521,7 +1522,7 @@
       },
       "retired": {}
     },
-    "OtelCollectorInternalApiCall_Remove": {
+    "OtelCollectorInternalOperation_Remove": {
       "repr": "message",
       "fields": {
         "family": 1,
@@ -1529,11 +1530,19 @@
       },
       "retired": {}
     },
-    "OtelCollectorInternalApiCall_WriteConfig": {
+    "OtelCollectorInternalOperation_WriteConfig": {
       "repr": "message",
       "fields": {
         "content": 2,
         "distribution": 1
+      },
+      "retired": {}
+    },
+    "OtelCollectorOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -1554,20 +1563,20 @@
       },
       "retired": {}
     },
-    "PacmanApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "PacmanModuleInternalApiCall": {
+    "PacmanInternalOperation": {
       "repr": "oneof",
       "fields": {
         "install": 1,
         "remove": 2,
         "upgrade": 3
+      },
+      "retired": {}
+    },
+    "PacmanOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -1579,24 +1588,16 @@
       },
       "retired": {}
     },
-    "PingApiCall": {
+    "PingOperation": {
       "repr": "message",
       "fields": {
-        "privilege": 1
+        "become_": 1
       },
       "retired": {}
     },
     "PodName": {
       "repr": "transparent",
       "fields": {},
-      "retired": {}
-    },
-    "PodmanApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
       "retired": {}
     },
     "PodmanAttachedNetworking": {
@@ -1637,7 +1638,7 @@
       },
       "retired": {}
     },
-    "PodmanInternalApiCall": {
+    "PodmanInternalOperation": {
       "repr": "oneof",
       "fields": {
         "create": 2,
@@ -1650,7 +1651,7 @@
       },
       "retired": {}
     },
-    "PodmanInternalApiCall_Create": {
+    "PodmanInternalOperation_Create": {
       "repr": "message",
       "fields": {
         "config": 2,
@@ -1658,7 +1659,7 @@
       },
       "retired": {}
     },
-    "PodmanInternalApiCall_Recreate": {
+    "PodmanInternalOperation_Recreate": {
       "repr": "message",
       "fields": {
         "config": 2,
@@ -1673,6 +1674,14 @@
         "attached": 3,
         "host": 1,
         "isolated": 2
+      },
+      "retired": {}
+    },
+    "PodmanOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -1721,15 +1730,6 @@
       },
       "retired": {}
     },
-    "Privilege": {
-      "repr": "oneof",
-      "fields": {
-        "none": 1,
-        "with_sudo": 2,
-        "with_sudo_rs": 3
-      },
-      "retired": {}
-    },
     "PublishedPort": {
       "repr": "message",
       "fields": {
@@ -1763,7 +1763,7 @@
         "failed_initialization": 5,
         "failed_task_dry_run": 7,
         "failed_tcp_binding": 6,
-        "failed_to_apply_expected_state": 9,
+        "failed_to_apply_desired_state": 9,
         "failed_to_get_file": 25,
         "failed_to_get_secret": 10,
         "failure_to_consider_context": 11,
@@ -1774,7 +1774,7 @@
         "group_not_found": 13,
         "host_busy": 27,
         "host_lock_unavailable": 28,
-        "incoherent_expected_state": 18,
+        "incoherent_desired_state": 18,
         "incompatible_host": 26,
         "internal_logic_error": 19,
         "missing_groups_list": 14,
@@ -1788,13 +1788,13 @@
       },
       "retired": {}
     },
-    "RegentTaskResult": {
+    "RegentTaskReport": {
       "repr": "message",
       "fields": {
         "finished_at": 5,
         "host_id": 2,
         "idempotency_key": 1,
-        "job": 3,
+        "mode": 3,
         "outcome_err": 7,
         "outcome_ok": 6,
         "started_at": 4
@@ -1876,14 +1876,6 @@
       },
       "retired": {}
     },
-    "ServiceApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
     "ServiceEngine": {
       "repr": "oneof",
       "fields": {
@@ -1897,7 +1889,7 @@
       "fields": {},
       "retired": {}
     },
-    "ServiceModuleInternalApiCall": {
+    "ServiceInternalOperation": {
       "repr": "oneof",
       "fields": {
         "disable": 6,
@@ -1906,6 +1898,14 @@
         "restart": 3,
         "start": 1,
         "stop": 2
+      },
+      "retired": {}
+    },
+    "ServiceOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
       },
       "retired": {}
     },
@@ -1932,20 +1932,20 @@
       },
       "retired": {}
     },
-    "StorageApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 3,
-        "privilege": 4,
-        "target": 1,
-        "threshold": 2
-      },
-      "retired": {}
-    },
-    "StorageModuleInternalApiCall": {
+    "StorageInternalOperation": {
       "repr": "message",
       "fields": {
         "cleanup": 1
+      },
+      "retired": {}
+    },
+    "StorageOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 4,
+        "operation": 3,
+        "target": 1,
+        "threshold": 2
       },
       "retired": {}
     },
@@ -1957,13 +1957,13 @@
       },
       "retired": {}
     },
-    "TemplateApiCall": {
+    "TemplateOperation": {
       "repr": "message",
       "fields": {
+        "become_": 5,
         "context": 4,
         "destination": 2,
         "destination_action": 3,
-        "privilege": 5,
         "template": 1
       },
       "retired": {}
@@ -2013,15 +2013,7 @@
       },
       "retired": {}
     },
-    "UserApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "privilege": 2
-      },
-      "retired": {}
-    },
-    "UserModuleInternalApiCall": {
+    "UserInternalOperation": {
       "repr": "oneof",
       "fields": {
         "add": 1,
@@ -2030,7 +2022,7 @@
       },
       "retired": {}
     },
-    "UserModuleInternalApiCall_Add": {
+    "UserInternalOperation_Add": {
       "repr": "message",
       "fields": {
         "comment": 7,
@@ -2046,7 +2038,7 @@
       },
       "retired": {}
     },
-    "UserModuleInternalApiCall_Delete": {
+    "UserInternalOperation_Delete": {
       "repr": "message",
       "fields": {
         "remove_home": 2,
@@ -2054,7 +2046,7 @@
       },
       "retired": {}
     },
-    "UserModuleInternalApiCall_Modify": {
+    "UserInternalOperation_Modify": {
       "repr": "message",
       "fields": {
         "append": 5,
@@ -2069,6 +2061,14 @@
       },
       "retired": {}
     },
+    "UserOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 2,
+        "operation": 1
+      },
+      "retired": {}
+    },
     "VersionChange": {
       "repr": "oneof",
       "fields": {
@@ -2078,21 +2078,21 @@
       },
       "retired": {}
     },
-    "YumDnfApiCall": {
-      "repr": "message",
-      "fields": {
-        "api_call": 1,
-        "package_manager": 2,
-        "privilege": 3
-      },
-      "retired": {}
-    },
-    "YumDnfModuleInternalApiCall": {
+    "YumDnfInternalOperation": {
       "repr": "oneof",
       "fields": {
         "install": 1,
         "remove": 2,
         "upgrade": 3
+      },
+      "retired": {}
+    },
+    "YumDnfOperation": {
+      "repr": "message",
+      "fields": {
+        "become_": 3,
+        "operation": 1,
+        "package_manager": 2
       },
       "retired": {}
     }

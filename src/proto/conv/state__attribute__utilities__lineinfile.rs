@@ -10,57 +10,60 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for LineInFileApiCall {
-    type Out = crate::proto::LineInFileApiCall;
+impl crate::proto::convert::IntoProtoValue for LineInFileOperation {
+    type Out = crate::proto::LineInFileOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::LineInFileApiCall::new();
+        let mut m = crate::proto::LineInFileOperation::new();
         m.set_file_path(::std::clone::Clone::clone(&self.file_path));
         m.set_line(crate::proto::convert::IntoProtoValue::into_proto_value(
             &self.line,
         ));
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for LineInFileApiCall {
-    type In = ::protobuf::View<'a, crate::proto::LineInFileApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for LineInFileOperation {
+    type In = ::protobuf::View<'a, crate::proto::LineInFileOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
             file_path: crate::proto::convert::string_from(p.file_path())?,
             line: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.line_opt(), "LineInFileApiCall.line")?,
+                crate::proto::convert::required(p.line_opt(), "LineInFileOperation.line")?,
             )?,
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "LineInFileApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(
+                    p.operation_opt(),
+                    "LineInFileOperation.operation",
+                )?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "LineInFileApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "LineInFileOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for LineInFileApiCall {
+impl crate::proto::convert::ProtoSample for LineInFileOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
                 file_path: ::std::string::String::from("sample"),
                 line: crate::proto::convert::first_sample(),
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
                 file_path: ::std::string::String::from("sample"),
                 line: crate::proto::convert::first_sample(),
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -68,8 +71,8 @@ impl crate::proto::convert::ProtoSample for LineInFileApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_line_in_file_api_call() {
-    for sample in <LineInFileApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_line_in_file_operation() {
+    for sample in <LineInFileOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
@@ -153,18 +156,18 @@ fn proto_roundtrip_line() {
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for LineInFileModuleInternalApiCall {
-    type Out = crate::proto::LineInFileModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for LineInFileInternalOperation {
+    type Out = crate::proto::LineInFileInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::LineInFileModuleInternalApiCall::new();
+        let mut m = crate::proto::LineInFileInternalOperation::new();
         match self {
             Self::InsertTop { line_content } => {
-                let mut c = crate::proto::LineInFileModuleInternalApiCall_InsertTop::new();
+                let mut c = crate::proto::LineInFileInternalOperation_InsertTop::new();
                 c.set_line_content(::std::clone::Clone::clone(line_content));
                 m.set_insert_top(c);
             }
             Self::InsertBottom { line_content } => {
-                let mut c = crate::proto::LineInFileModuleInternalApiCall_InsertBottom::new();
+                let mut c = crate::proto::LineInFileInternalOperation_InsertBottom::new();
                 c.set_line_content(::std::clone::Clone::clone(line_content));
                 m.set_insert_bottom(c);
             }
@@ -172,7 +175,7 @@ impl crate::proto::convert::IntoProtoValue for LineInFileModuleInternalApiCall {
                 line_content,
                 line_number,
             } => {
-                let mut c = crate::proto::LineInFileModuleInternalApiCall_InsertAfterLine::new();
+                let mut c = crate::proto::LineInFileInternalOperation_InsertAfterLine::new();
                 c.set_line_content(::std::clone::Clone::clone(line_content));
                 c.set_line_number(*(line_number));
                 m.set_insert_after_line(c);
@@ -181,7 +184,7 @@ impl crate::proto::convert::IntoProtoValue for LineInFileModuleInternalApiCall {
                 line_content,
                 line_number,
             } => {
-                let mut c = crate::proto::LineInFileModuleInternalApiCall_InsertBeforeLine::new();
+                let mut c = crate::proto::LineInFileInternalOperation_InsertBeforeLine::new();
                 c.set_line_content(::std::clone::Clone::clone(line_content));
                 c.set_line_number(*(line_number));
                 m.set_insert_before_line(c);
@@ -190,7 +193,7 @@ impl crate::proto::convert::IntoProtoValue for LineInFileModuleInternalApiCall {
                 line_content,
                 line_number,
             } => {
-                let mut c = crate::proto::LineInFileModuleInternalApiCall_ReplaceLine::new();
+                let mut c = crate::proto::LineInFileInternalOperation_ReplaceLine::new();
                 c.set_line_content(::std::clone::Clone::clone(line_content));
                 c.set_line_number(*(line_number));
                 m.set_replace_line(c);
@@ -200,27 +203,26 @@ impl crate::proto::convert::IntoProtoValue for LineInFileModuleInternalApiCall {
                 line_number,
                 regexp,
             } => {
-                let mut c =
-                    crate::proto::LineInFileModuleInternalApiCall_ReplaceWithBackrefs::new();
+                let mut c = crate::proto::LineInFileInternalOperation_ReplaceWithBackrefs::new();
                 c.set_line_content(::std::clone::Clone::clone(line_content));
                 c.set_line_number(*(line_number));
                 c.set_regexp(::std::clone::Clone::clone(regexp));
                 m.set_replace_with_backrefs(c);
             }
             Self::DeleteLines { line_numbers } => {
-                let mut c = crate::proto::LineInFileModuleInternalApiCall_DeleteLines::new();
+                let mut c = crate::proto::LineInFileInternalOperation_DeleteLines::new();
                 for x0 in (line_numbers).iter() {
                     c.line_numbers_mut().push(*(x0));
                 }
                 m.set_delete_lines(c);
             }
             Self::DeleteByRegexp { regexp } => {
-                let mut c = crate::proto::LineInFileModuleInternalApiCall_DeleteByRegexp::new();
+                let mut c = crate::proto::LineInFileInternalOperation_DeleteByRegexp::new();
                 c.set_regexp(::std::clone::Clone::clone(regexp));
                 m.set_delete_by_regexp(c);
             }
             Self::CreateFile { line_content } => {
-                let mut c = crate::proto::LineInFileModuleInternalApiCall_CreateFile::new();
+                let mut c = crate::proto::LineInFileInternalOperation_CreateFile::new();
                 c.set_line_content(::std::clone::Clone::clone(line_content));
                 m.set_create_file(c);
             }
@@ -229,9 +231,9 @@ impl crate::proto::convert::IntoProtoValue for LineInFileModuleInternalApiCall {
     }
 }
 
-impl LineInFileModuleInternalApiCall {
+impl LineInFileInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::LineInFileModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::LineInFileInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.insert_top_opt() {
             return ::std::result::Result::Ok(Self::InsertTop {
@@ -290,20 +292,20 @@ impl LineInFileModuleInternalApiCall {
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "LineInFileModuleInternalApiCall",
+            "LineInFileInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for LineInFileModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::LineInFileModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for LineInFileInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::LineInFileInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for LineInFileModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for LineInFileInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::InsertTop {
@@ -344,9 +346,9 @@ impl crate::proto::convert::ProtoSample for LineInFileModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_line_in_file_module_internal_api_call() {
+fn proto_roundtrip_line_in_file_internal_operation() {
     for sample in
-        <LineInFileModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+        <LineInFileInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

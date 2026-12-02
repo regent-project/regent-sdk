@@ -1,6 +1,6 @@
 //! Fluent Bit attribute
 //!
-//! This module provides the `FluentBitExpectedState` type for installing the
+//! This module provides the `FluentBitDesiredState` type for installing the
 //! [Fluent Bit](https://docs.fluentbit.io) log collector and forwarder from its official package
 //! repository (`https://packages.fluentbit.io`) and managing its configuration.
 //!
@@ -9,7 +9,7 @@
 //! Rocky Linux packages) and Amazon Linux. The repository is picked from `/etc/os-release` at
 //! assessment time.
 //!
-//! **Privilege:** installing packages and writing to `/etc` needs root, use `!WithSudo`.
+//! **Become:** installing packages and writing to `/etc` needs root, use `!Sudo`.
 //!
 //! # How compliance is assessed
 //!
@@ -36,13 +36,13 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::observability::fluentbit::{
-//!     FluentBitConfig, FluentBitExpectedState,
+//!     FluentBitConfig, FluentBitDesiredState,
 //! };
-//! use regent_sdk::state::attribute::system::service::ServiceExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::state::attribute::system::service::ServiceDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn log_shipping() -> Result<ExpectedState, RegentError> {
-//!     let fluentbit = FluentBitExpectedState::present()
+//! fn log_shipping() -> Result<DesiredState, RegentError> {
+//!     let fluentbit = FluentBitDesiredState::present()
 //!         .with_version("4.0.3".parse()?)
 //!         .with_config(FluentBitConfig::yaml(
 //!             r#"service:
@@ -60,11 +60,11 @@
 //! "#,
 //!         ));
 //!
-//!     Ok(ExpectedState::new()
-//!         .with_attribute(Attribute::fluentbit(fluentbit, Privilege::WithSudo, None))
+//!     Ok(DesiredState::new()
+//!         .with_attribute(Attribute::fluentbit(fluentbit, Become::Sudo, None))
 //!         .with_attribute(Attribute::service(
-//!             ServiceExpectedState::started_and_enabled("fluent-bit"),
-//!             Privilege::WithSudo,
+//!             ServiceDesiredState::started_and_enabled("fluent-bit"),
+//!             Become::Sudo,
 //!             None,
 //!         ))
 //!         .build())
@@ -76,7 +76,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Fluent Bit ships the journal to Loki
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !FluentBit
 //!       State: Present
 //!       Version: '4.0.3'           # optional, pins the fluent-bit package
@@ -95,7 +95,7 @@
 //!                 host: loki.example.com
 //!                 port: 3100
 //!   - Name: Fluent Bit runs
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Service
 //!       Name: fluent-bit
 //!       State: Started
@@ -107,21 +107,21 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Fluent Bit must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !FluentBit
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::attribute::container::container_spec::quoted_command;
 use crate::state::attribute::observability::{
     AgentRepository, AgentVersion, VersionChange, as_remediation_error, check_config_content,
@@ -158,7 +158,7 @@ const DROP_IN_FILE: &str = "/etc/systemd/system/fluent-bit.service.d/regent.conf
     deny_unknown_fields
 )]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum FluentBitExpectedState {
+pub enum FluentBitDesiredState {
     Present {
         version: Option<AgentVersion>,
         config: Option<FluentBitConfig>,
@@ -221,28 +221,28 @@ impl FluentBitConfig {
     }
 }
 
-impl Timeout for FluentBitExpectedState {
+impl Timeout for FluentBitDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(600)
     }
 }
 
-impl FluentBitExpectedState {
+impl FluentBitDesiredState {
     /// Fluent Bit installed, in any version, with its configuration left alone
     pub fn present() -> Self {
-        FluentBitExpectedState::Present {
+        FluentBitDesiredState::Present {
             version: None,
             config: None,
         }
     }
 
     pub fn absent() -> Self {
-        FluentBitExpectedState::Absent
+        FluentBitDesiredState::Absent
     }
 
     /// Pin the `fluent-bit` package to a version (no effect on `Absent`)
     pub fn with_version(mut self, expected_version: AgentVersion) -> Self {
-        if let FluentBitExpectedState::Present { version, .. } = &mut self {
+        if let FluentBitDesiredState::Present { version, .. } = &mut self {
             *version = Some(expected_version);
         }
         self
@@ -250,7 +250,7 @@ impl FluentBitExpectedState {
 
     /// Manage the main configuration file (no effect on `Absent`)
     pub fn with_config(mut self, expected_config: FluentBitConfig) -> Self {
-        if let FluentBitExpectedState::Present { config, .. } = &mut self {
+        if let FluentBitDesiredState::Present { config, .. } = &mut self {
             *config = Some(expected_config);
         }
         self
@@ -327,10 +327,10 @@ fn repository(os_release: &OsRelease, family: PackageFamily) -> Result<AgentRepo
     }
 }
 
-impl Check for FluentBitExpectedState {
+impl Check for FluentBitDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         match self {
-            FluentBitExpectedState::Present {
+            FluentBitDesiredState::Present {
                 config: Some(config),
                 ..
             } => check_config_content(ATTRIBUTE, &config.content),
@@ -338,53 +338,45 @@ impl Check for FluentBitExpectedState {
         }
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for FluentBitExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for FluentBitDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let os_release = host_os_release(host_handler, privilege).await?;
+        let os_release = host_os_release(transport, r#become).await?;
         let Some(family) = package_family(&os_release) else {
             return Ok(AttributeComplianceAssessment::NonCompliantFatal(
                 "the distribution (/etc/os-release) is not based on apt-get, dnf or zypper: Fluent Bit can't be installed".to_string(),
             ));
         };
-        let installed = installed_packages(host_handler, family, &[PACKAGE], privilege).await?;
+        let installed = installed_packages(transport, family, &[PACKAGE], r#become).await?;
 
-        let mut api_calls = Vec::new();
+        let mut operations = Vec::new();
         match self {
-            FluentBitExpectedState::Absent => {
+            FluentBitDesiredState::Absent => {
                 if installed.contains_key(PACKAGE) {
-                    api_calls.push(FluentBitInternalApiCall::Remove { family });
+                    operations.push(FluentBitInternalOperation::Remove { family });
                 }
             }
-            FluentBitExpectedState::Present { version, config } => {
-                if !is_repository_configured(
-                    host_handler,
-                    family,
-                    REPOSITORY_URL_FRAGMENT,
-                    privilege,
-                )
-                .await?
+            FluentBitDesiredState::Present { version, config } => {
+                if !is_repository_configured(transport, family, REPOSITORY_URL_FRAGMENT, r#become)
+                    .await?
                 {
                     match repository(&os_release, family) {
                         Ok(repository) => {
-                            api_calls.push(FluentBitInternalApiCall::AddRepository(repository))
+                            operations.push(FluentBitInternalOperation::AddRepository(repository))
                         }
                         Err(reason) => {
                             return Ok(AttributeComplianceAssessment::NonCompliantFatal(reason));
@@ -395,7 +387,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for FluentBitExpectedState 
                 if let Some(change) =
                     version_change(installed.get(PACKAGE).map(String::as_str), version.as_ref())
                 {
-                    api_calls.push(FluentBitInternalApiCall::Install {
+                    operations.push(FluentBitInternalOperation::Install {
                         family,
                         version: version.clone(),
                         change,
@@ -403,26 +395,24 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for FluentBitExpectedState 
                 }
 
                 if let Some(config) = config {
-                    let current_config =
-                        file_content(host_handler, config.path(), privilege).await?;
-                    let current_drop_in =
-                        file_content(host_handler, DROP_IN_FILE, privilege).await?;
+                    let current_config = file_content(transport, config.path(), r#become).await?;
+                    let current_drop_in = file_content(transport, DROP_IN_FILE, r#become).await?;
                     if current_config.as_deref() != Some(config.file_content().as_str())
                         || current_drop_in.as_deref() != Some(config.drop_in_content().as_str())
                     {
-                        api_calls.push(FluentBitInternalApiCall::WriteConfig(config.clone()));
+                        operations.push(FluentBitInternalOperation::WriteConfig(config.clone()));
                     }
                 }
             }
         }
 
-        if api_calls.is_empty() {
+        if operations.is_empty() {
             return Ok(AttributeComplianceAssessment::Compliant);
         }
-        let remediations = api_calls
+        let remediations = operations
             .into_iter()
-            .map(|api_call| {
-                Remediation::FluentBit(FluentBitApiCall::from(api_call, privilege.clone()))
+            .map(|operation| {
+                Remediation::FluentBit(FluentBitOperation::from(operation, r#become.clone()))
             })
             .collect();
         Ok(AttributeComplianceAssessment::NonCompliant(
@@ -433,7 +423,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for FluentBitExpectedState 
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum FluentBitInternalApiCall {
+pub enum FluentBitInternalOperation {
     AddRepository(AgentRepository),
     /// Install, upgrade or downgrade the `fluent-bit` package
     Install {
@@ -449,117 +439,114 @@ pub enum FluentBitInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct FluentBitApiCall {
-    pub api_call: FluentBitInternalApiCall,
-    privilege: Privilege,
+pub struct FluentBitOperation {
+    pub operation: FluentBitInternalOperation,
+    r#become: Become,
 }
 
-impl FluentBitApiCall {
+impl FluentBitOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            FluentBitInternalApiCall::AddRepository(repository) => {
+        match &self.operation {
+            FluentBitInternalOperation::AddRepository(repository) => {
                 format!("Add the Fluent Bit repository ({})", repository)
             }
-            FluentBitInternalApiCall::Install {
+            FluentBitInternalOperation::Install {
                 version: Some(version),
                 change,
                 ..
             } => format!("{} Fluent Bit {}", change, version),
-            FluentBitInternalApiCall::Install { version: None, .. } => {
+            FluentBitInternalOperation::Install { version: None, .. } => {
                 "Install Fluent Bit".to_string()
             }
-            FluentBitInternalApiCall::WriteConfig(config) => format!(
+            FluentBitInternalOperation::WriteConfig(config) => format!(
                 "Write the Fluent Bit configuration {} and restart it if running",
                 config.path()
             ),
-            FluentBitInternalApiCall::Remove { .. } => "Remove Fluent Bit".to_string(),
+            FluentBitInternalOperation::Remove { .. } => "Remove Fluent Bit".to_string(),
         }
     }
 
-    fn from(api_call: FluentBitInternalApiCall, privilege: Privilege) -> FluentBitApiCall {
-        FluentBitApiCall {
-            api_call,
-            privilege,
+    fn from(operation: FluentBitInternalOperation, r#become: Become) -> FluentBitOperation {
+        FluentBitOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for FluentBitApiCall {
+impl Check for FluentBitOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for FluentBitApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for FluentBitOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let privilege = &self.privilege;
-        match &self.api_call {
-            FluentBitInternalApiCall::AddRepository(repository) => {
-                repository.setup(host_handler, privilege).await
+        let r#become = &self.r#become;
+        match &self.operation {
+            FluentBitInternalOperation::AddRepository(repository) => {
+                repository.setup(transport, r#become).await
             }
-            FluentBitInternalApiCall::Install {
+            FluentBitInternalOperation::Install {
                 family,
                 version,
                 change,
             } => {
                 install_package(
-                    host_handler,
+                    transport,
                     *family,
                     PACKAGE,
                     version.as_ref(),
                     *change,
-                    privilege,
+                    r#become,
                 )
                 .await
             }
-            FluentBitInternalApiCall::WriteConfig(config) => {
+            FluentBitInternalOperation::WriteConfig(config) => {
                 write_unit_files(
-                    host_handler,
+                    transport,
                     &[
                         (config.path(), &config.file_content()),
                         (DROP_IN_FILE, &config.drop_in_content()),
                     ],
                     UNIT,
                     "restart",
-                    privilege,
+                    r#become,
                 )
                 .await
             }
-            FluentBitInternalApiCall::Remove { family } => {
+            FluentBitInternalOperation::Remove { family } => {
                 let outcome = run_steps(
-                    host_handler,
+                    transport,
                     &[
                         family.remove_command(&[PACKAGE.to_string()]),
                         quoted_command(&["rm", "-f", DROP_IN_FILE]),
                         systemctl(&["daemon-reload"]),
                     ],
-                    privilege,
+                    r#become,
                 )
                 .await;
                 if !is_success(&outcome) {
                     return Ok(outcome);
                 }
-                let installed = installed_packages(host_handler, *family, &[PACKAGE], privilege)
+                let installed = installed_packages(transport, *family, &[PACKAGE], r#become)
                     .await
                     .map_err(as_remediation_error)?;
                 if installed.contains_key(PACKAGE) {
-                    Ok(InternalApiCallOutcome::Failure(format!(
+                    Ok(InternalOperationOutcome::Failure(format!(
                         "{} is still installed after its removal",
                         PACKAGE
                     )))
@@ -588,20 +575,20 @@ Config:
     [INPUT]
         Name cpu
 ";
-        let block: FluentBitExpectedState = yaml_serde::from_str(raw).unwrap();
+        let block: FluentBitDesiredState = yaml_serde::from_str(raw).unwrap();
         assert!(block.check().is_ok());
         assert_eq!(
             block,
-            FluentBitExpectedState::present()
+            FluentBitDesiredState::present()
                 .with_version("4.0.3".parse().unwrap())
                 .with_config(FluentBitConfig::classic("[INPUT]\n    Name cpu\n"))
         );
 
-        let block: FluentBitExpectedState = yaml_serde::from_str("---\nState: Present\n").unwrap();
-        assert_eq!(block, FluentBitExpectedState::present());
+        let block: FluentBitDesiredState = yaml_serde::from_str("---\nState: Present\n").unwrap();
+        assert_eq!(block, FluentBitDesiredState::present());
 
-        let block: FluentBitExpectedState = yaml_serde::from_str("---\nState: Absent\n").unwrap();
-        assert_eq!(block, FluentBitExpectedState::absent());
+        let block: FluentBitDesiredState = yaml_serde::from_str("---\nState: Absent\n").unwrap();
+        assert_eq!(block, FluentBitDesiredState::absent());
     }
 
     #[test]
@@ -614,12 +601,12 @@ Config:
             "---\nState: Present\nConfig:\n  Content: x\n",
         ] {
             assert!(
-                yaml_serde::from_str::<FluentBitExpectedState>(raw).is_err(),
+                yaml_serde::from_str::<FluentBitDesiredState>(raw).is_err(),
                 "{raw}"
             );
         }
 
-        let empty_config: FluentBitExpectedState =
+        let empty_config: FluentBitDesiredState =
             yaml_serde::from_str("---\nState: Present\nConfig:\n  Format: Yaml\n  Content: '  '\n")
                 .unwrap();
         assert!(empty_config.check().is_err());
@@ -629,7 +616,7 @@ Config:
     fn parsing_full_fluentbit_attribute_envelope_from_yaml_str() {
         let raw_attribute = "---
 Name: Fluent Bit ships logs
-Privilege: !WithSudo
+Become: !Sudo
 Detail: !FluentBit
   State: Present
   Config:
@@ -646,12 +633,12 @@ Detail: !FluentBit
 
     #[test]
     fn serialization_round_trip_preserves_state() {
-        let state = FluentBitExpectedState::present()
+        let state = FluentBitDesiredState::present()
             .with_version("4.0.3".parse().unwrap())
             .with_config(FluentBitConfig::yaml("pipeline: {}\n"));
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
-            serde_json::from_str::<FluentBitExpectedState>(&json).unwrap(),
+            serde_json::from_str::<FluentBitDesiredState>(&json).unwrap(),
             state
         );
     }

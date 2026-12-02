@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for FluentBitApiCall {
-    type Out = crate::proto::FluentBitApiCall;
+impl crate::proto::convert::IntoProtoValue for FluentBitOperation {
+    type Out = crate::proto::FluentBitOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::FluentBitApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::FluentBitOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for FluentBitApiCall {
-    type In = ::protobuf::View<'a, crate::proto::FluentBitApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for FluentBitOperation {
+    type In = ::protobuf::View<'a, crate::proto::FluentBitOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "FluentBitApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "FluentBitOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "FluentBitApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "FluentBitOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for FluentBitApiCall {
+impl crate::proto::convert::ProtoSample for FluentBitOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for FluentBitApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_fluent_bit_api_call() {
-    for sample in <FluentBitApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_fluent_bit_operation() {
+    for sample in <FluentBitOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for FluentBitInternalApiCall {
-    type Out = crate::proto::FluentBitInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for FluentBitInternalOperation {
+    type Out = crate::proto::FluentBitInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::FluentBitInternalApiCall::new();
+        let mut m = crate::proto::FluentBitInternalOperation::new();
         match self {
             Self::AddRepository(a0) => {
                 m.set_add_repository(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
@@ -75,7 +75,7 @@ impl crate::proto::convert::IntoProtoValue for FluentBitInternalApiCall {
                 version,
                 change,
             } => {
-                let mut c = crate::proto::FluentBitInternalApiCall_Install::new();
+                let mut c = crate::proto::FluentBitInternalOperation_Install::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -91,7 +91,7 @@ impl crate::proto::convert::IntoProtoValue for FluentBitInternalApiCall {
                 m.set_write_config(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
             }
             Self::Remove { family } => {
-                let mut c = crate::proto::FluentBitInternalApiCall_Remove::new();
+                let mut c = crate::proto::FluentBitInternalOperation_Remove::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -102,9 +102,9 @@ impl crate::proto::convert::IntoProtoValue for FluentBitInternalApiCall {
     }
 }
 
-impl FluentBitInternalApiCall {
+impl FluentBitInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::FluentBitInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::FluentBitInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.add_repository_opt() {
             return ::std::result::Result::Ok(Self::AddRepository(
@@ -116,7 +116,7 @@ impl FluentBitInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "FluentBitInternalApiCall_Install.family",
+                        "FluentBitInternalOperation_Install.family",
                     )?,
                 )?,
                 version: match c.version_opt() {
@@ -128,7 +128,7 @@ impl FluentBitInternalApiCall {
                 change: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.change_opt(),
-                        "FluentBitInternalApiCall_Install.change",
+                        "FluentBitInternalOperation_Install.change",
                     )?,
                 )?,
             });
@@ -143,26 +143,26 @@ impl FluentBitInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "FluentBitInternalApiCall_Remove.family",
+                        "FluentBitInternalOperation_Remove.family",
                     )?,
                 )?,
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "FluentBitInternalApiCall",
+            "FluentBitInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for FluentBitInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::FluentBitInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for FluentBitInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::FluentBitInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for FluentBitInternalApiCall {
+impl crate::proto::convert::ProtoSample for FluentBitInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::AddRepository(crate::proto::convert::first_sample()));
@@ -181,8 +181,9 @@ impl crate::proto::convert::ProtoSample for FluentBitInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_fluent_bit_internal_api_call() {
-    for sample in <FluentBitInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+fn proto_roundtrip_fluent_bit_internal_operation() {
+    for sample in
+        <FluentBitInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

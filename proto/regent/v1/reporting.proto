@@ -4,7 +4,7 @@
 // Hand-written (unlike model.proto). Wire-compatibility rules: never reuse or
 // renumber a field; mark removed fields `reserved`.
 //
-// Transport: gRPC over TLS. ReportOutcome, ReportLive and RenewCertificate require a client
+// Transport: gRPC over TLS. ReportRun, ReportLive and RenewCertificate require a client
 // certificate (mTLS) whose identity is the reporting host's id; Enroll is the
 // only call accepted without one.
 
@@ -15,18 +15,18 @@ package regent.v1;
 import "regent/v1/model.proto";
 
 service Reporting {
-  // Report the outcome of one compliance pass. The collector answers OK only
-  // once the outcome is durably accepted; until then the agent keeps it and
+  // Report the report of one compliance pass. The collector answers OK only
+  // once the report is durably accepted; until then the agent keeps it and
   // retries with the same message (same idempotency key), so duplicates are
   // possible and must be tolerated by the collector.
   //
   // Errors: UNAUTHENTICATED / PERMISSION_DENIED (identity problem, retry
-  // later), INVALID_ARGUMENT (this outcome will never be accepted, e.g. its
+  // later), INVALID_ARGUMENT (this report will never be accepted, e.g. its
   // host_id differs from the authenticated identity), UNAVAILABLE (retry).
-  rpc ReportOutcome(ReportOutcomeRequest) returns (ReportOutcomeResponse);
+  rpc ReportRun(ReportRunRequest) returns (ReportRunResponse);
 
   // Stream the live view of a pass while it runs (best effort: nothing is
-  // retried; the outcome's run_log is the durable copy). The agent opens one
+  // retried; the report's run_log is the durable copy). The agent opens one
   // call per pass and sends batches of updates; every update's host_id must be
   // the authenticated identity (else INVALID_ARGUMENT). The collector answers
   // once the agent closes its side.
@@ -42,7 +42,7 @@ service Reporting {
   rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
 }
 
-// Who produced an outcome.
+// Who produced a report.
 message ReporterInfo {
   // Agent name, e.g. "regops".
   string agent = 1;
@@ -50,29 +50,29 @@ message ReporterInfo {
   string agent_version = 2;
   // regent-sdk version the agent is built with.
   string sdk_version = 3;
-  // Revision of the expected state that was applied (e.g. Git commit sha);
+  // Revision of the desired state that was applied (e.g. Git commit sha);
   // empty if unknown.
   string source_revision = 4;
   // Labels of the host, set in the agent's configuration (key → value).
   map<string, string> labels = 5;
-  // Where the applied expected state comes from (e.g. a Git repository URL,
+  // Where the applied desired state comes from (e.g. a Git repository URL,
   // its branch and the file's path in it); empty if unknown.
   string source_repo = 6;
   string source_branch = 7;
   string source_path = 8;
-  // The expected state that was applied (`ExpectedState`, serde JSON);
+  // The desired state that was applied (`DesiredState`, serde JSON);
   // empty if not sent.
-  string expected_state_json = 9;
+  string desired_state_json = 9;
 }
 
-message ReportOutcomeRequest {
-  RegentTaskResult result = 1;
+message ReportRunRequest {
+  RegentTaskReport report = 1;
   ReporterInfo reporter = 2;
   // The live view of the pass, if the agent kept it (cropped to its limit).
   RunLog run_log = 3;
 }
 
-message ReportOutcomeResponse {}
+message ReportRunResponse {}
 
 message ReportLiveRequest {
   // In the order the pass produced them.

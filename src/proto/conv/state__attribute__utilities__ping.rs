@@ -10,37 +10,37 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for PingApiCall {
-    type Out = crate::proto::PingApiCall;
+impl crate::proto::convert::IntoProtoValue for PingOperation {
+    type Out = crate::proto::PingOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::PingApiCall::new();
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        let mut m = crate::proto::PingOperation::new();
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for PingApiCall {
-    type In = ::protobuf::View<'a, crate::proto::PingApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for PingOperation {
+    type In = ::protobuf::View<'a, crate::proto::PingOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "PingApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "PingOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for PingApiCall {
+impl crate::proto::convert::ProtoSample for PingOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                privilege: crate::proto::convert::first_sample()
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                privilege: crate::proto::convert::first_sample()
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -48,8 +48,8 @@ impl crate::proto::convert::ProtoSample for PingApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_ping_api_call() {
-    for sample in <PingApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_ping_operation() {
+    for sample in <PingOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

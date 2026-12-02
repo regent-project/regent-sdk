@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for PodmanApiCall {
-    type Out = crate::proto::PodmanApiCall;
+impl crate::proto::convert::IntoProtoValue for PodmanOperation {
+    type Out = crate::proto::PodmanOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::PodmanApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::PodmanOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for PodmanApiCall {
-    type In = ::protobuf::View<'a, crate::proto::PodmanApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for PodmanOperation {
+    type In = ::protobuf::View<'a, crate::proto::PodmanOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "PodmanApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "PodmanOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "PodmanApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "PodmanOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for PodmanApiCall {
+impl crate::proto::convert::ProtoSample for PodmanOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,22 +56,22 @@ impl crate::proto::convert::ProtoSample for PodmanApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_podman_api_call() {
-    for sample in <PodmanApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_podman_operation() {
+    for sample in <PodmanOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for PodmanInternalApiCall {
-    type Out = crate::proto::PodmanInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for PodmanInternalOperation {
+    type Out = crate::proto::PodmanInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::PodmanInternalApiCall::new();
+        let mut m = crate::proto::PodmanInternalOperation::new();
         match self {
             Self::Pull(a0) => {
                 m.set_pull(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
             }
             Self::Create { name, config } => {
-                let mut c = crate::proto::PodmanInternalApiCall_Create::new();
+                let mut c = crate::proto::PodmanInternalOperation_Create::new();
                 c.set_name(crate::proto::convert::IntoProtoValue::into_proto_value(
                     name,
                 ));
@@ -85,7 +85,7 @@ impl crate::proto::convert::IntoProtoValue for PodmanInternalApiCall {
                 config,
                 reasons,
             } => {
-                let mut c = crate::proto::PodmanInternalApiCall_Recreate::new();
+                let mut c = crate::proto::PodmanInternalOperation_Recreate::new();
                 c.set_name(crate::proto::convert::IntoProtoValue::into_proto_value(
                     name,
                 ));
@@ -114,9 +114,9 @@ impl crate::proto::convert::IntoProtoValue for PodmanInternalApiCall {
     }
 }
 
-impl PodmanInternalApiCall {
+impl PodmanInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::PodmanInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::PodmanInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.pull_opt() {
             return ::std::result::Result::Ok(Self::Pull(
@@ -130,7 +130,7 @@ impl PodmanInternalApiCall {
                     crate::proto::convert::FromProtoValue::from_proto_value(
                         crate::proto::convert::required(
                             c.config_opt(),
-                            "PodmanInternalApiCall_Create.config",
+                            "PodmanInternalOperation_Create.config",
                         )?,
                     )?,
                 ),
@@ -143,7 +143,7 @@ impl PodmanInternalApiCall {
                     crate::proto::convert::FromProtoValue::from_proto_value(
                         crate::proto::convert::required(
                             c.config_opt(),
-                            "PodmanInternalApiCall_Recreate.config",
+                            "PodmanInternalOperation_Recreate.config",
                         )?,
                     )?,
                 ),
@@ -177,20 +177,20 @@ impl PodmanInternalApiCall {
             ));
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "PodmanInternalApiCall",
+            "PodmanInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for PodmanInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::PodmanInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for PodmanInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::PodmanInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for PodmanInternalApiCall {
+impl crate::proto::convert::ProtoSample for PodmanInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Pull(crate::proto::convert::first_sample()));
@@ -213,8 +213,8 @@ impl crate::proto::convert::ProtoSample for PodmanInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_podman_internal_api_call() {
-    for sample in <PodmanInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_podman_internal_operation() {
+    for sample in <PodmanInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

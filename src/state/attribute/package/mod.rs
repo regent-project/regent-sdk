@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum PackageExpectedState {
+pub enum PackageState {
     Present,
     Absent,
 }
@@ -24,7 +24,7 @@ pub enum PackageExpectedState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum RepoExpectedStatus {
+pub enum RepoState {
     Present,
     Absent,
 }

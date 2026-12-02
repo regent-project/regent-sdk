@@ -1,4 +1,4 @@
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::hosts::inventory::Inventory;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
 use tracing_subscriber;
@@ -8,7 +8,7 @@ async fn main() {
     tracing_subscriber::fmt().init();
 
     let yaml_inventory_builder = r#"---
-DefaultConnectionMethod: !Ssh2
+DefaultConnection: !Ssh2
     AuthMethod: !Key
         Username: regenter
         Key:
@@ -21,17 +21,17 @@ GlobalVars:
 Hosts:
   - Id: my_managed_host
     Endpoint: localhost
-    HostConnectionMethod: !Ssh2
+    Connection: !Ssh2
       AuthMethod: !UsernamePassword
         SecRef: ./dev/credentials.secret
 "#;
 
     let mut inventory = Inventory::from_raw_yaml(yaml_inventory_builder).unwrap();
 
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: token value set in conf file
-    Privilege: !None
+    Become: !None
     Detail: !LineInFile
       FilePath: ~/my_token
       State: !Present
@@ -39,14 +39,14 @@ Attributes:
       Line: !Raw A_VERY_LONG_TOKEN
 
   - Name: bluetooth available
-    Privilege: !None
+    Become: !None
     Detail: !Service
       Name: "{{ service_name }}"
       State: Started
       Enabled: true
 "#;
 
-    let expected_state = match ExpectedState::from_raw_yaml(expected_state_description) {
+    let desired_state = match DesiredState::from_raw_yaml(desired_state_description) {
         Ok(state) => state,
         Err(error_detail) => {
             println!("Wrong yaml content : {:?}", error_detail);
@@ -58,26 +58,29 @@ Attributes:
         SecretProvidersPool::with_default_provider(&SecretProvider::files("files"));
 
     // Open connections within this Inventory
-    let mut living_inventory = inventory.init(Some(secret_providers)).await.unwrap();
+    let mut connected_inventory = inventory.init(Some(secret_providers)).await.unwrap();
 
-    match living_inventory.reach_compliance(&expected_state).await {
+    match connected_inventory
+        .apply_desired_state(&desired_state)
+        .await
+    {
         Ok(inventory_compliance) => {
             for (host_id, compliance_status) in inventory_compliance {
-                if compliance_status.is_already_compliant() {
+                if compliance_status.is_compliant() {
                     // Do something with that information
                 } else {
                     // This host was not compliant. Actions have been taken to remedy this situation.
                     // You have access to what was done :
                     // - in realtime through tracing events created on the fly
                     // - after the fact with this :
-                    for (remediation, remediation_outcome) in compliance_status.actions_taken() {
+                    for (remediation, remediation_outcome) in compliance_status.changes() {
                         println!("*** {:?} -> {:?}", remediation, remediation_outcome);
                     }
                 }
             }
         }
         Err(error_detail) => {
-            // Something went seriously wrong and forbade from even trying to assess/reach compliance.
+            // Something went seriously wrong and forbade from even trying to assess/apply.
         }
     }
 }

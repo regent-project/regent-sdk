@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for PacmanApiCall {
-    type Out = crate::proto::PacmanApiCall;
+impl crate::proto::convert::IntoProtoValue for PacmanOperation {
+    type Out = crate::proto::PacmanOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::PacmanApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::PacmanOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for PacmanApiCall {
-    type In = ::protobuf::View<'a, crate::proto::PacmanApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for PacmanOperation {
+    type In = ::protobuf::View<'a, crate::proto::PacmanOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "PacmanApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "PacmanOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "PacmanApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "PacmanOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for PacmanApiCall {
+impl crate::proto::convert::ProtoSample for PacmanOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for PacmanApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_pacman_api_call() {
-    for sample in <PacmanApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_pacman_operation() {
+    for sample in <PacmanOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for PacmanModuleInternalApiCall {
-    type Out = crate::proto::PacmanModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for PacmanInternalOperation {
+    type Out = crate::proto::PacmanInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::PacmanModuleInternalApiCall::new();
+        let mut m = crate::proto::PacmanInternalOperation::new();
         match self {
             Self::Install(a0) => m.set_install(::std::clone::Clone::clone(a0)),
             Self::Remove(a0) => m.set_remove(::std::clone::Clone::clone(a0)),
@@ -75,9 +75,9 @@ impl crate::proto::convert::IntoProtoValue for PacmanModuleInternalApiCall {
     }
 }
 
-impl PacmanModuleInternalApiCall {
+impl PacmanInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::PacmanModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::PacmanInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.install_opt() {
             return ::std::result::Result::Ok(Self::Install(crate::proto::convert::string_from(
@@ -91,20 +91,20 @@ impl PacmanModuleInternalApiCall {
             return ::std::result::Result::Ok(Self::Upgrade);
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "PacmanModuleInternalApiCall",
+            "PacmanInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for PacmanModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::PacmanModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for PacmanInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::PacmanInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for PacmanModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for PacmanInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Install(::std::string::String::from("sample")));
@@ -116,10 +116,8 @@ impl crate::proto::convert::ProtoSample for PacmanModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_pacman_module_internal_api_call() {
-    for sample in
-        <PacmanModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
-    {
+fn proto_roundtrip_pacman_internal_operation() {
+    for sample in <PacmanInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

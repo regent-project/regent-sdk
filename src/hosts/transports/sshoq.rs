@@ -1,13 +1,13 @@
 //! SSHOQ (SSH over QUIC / HTTP/3) host connection handler
 //!
-//! This module provides the [`SshoqHostHandler`] for connecting to hosts
+//! This module provides the [`SshoqTransport`] for connecting to hosts
 //! running an SSHOQ server. SSHOQ is an SSH2-like protocol running over
 //! QUIC (HTTP/3), providing encrypted, multiplexed command execution.
 //!
 //! # Example
 //!
 //! ```no_run
-//! use regent_sdk::hosts::handlers::sshoq::{SshoqAuth, SshoqTlsConfig};
+//! use regent_sdk::hosts::transports::sshoq::{SshoqAuth, SshoqTlsConfig};
 //! use regent_sdk::secrets::SecretReference;
 //!
 //! let auth = SshoqAuth::username_password(SecretReference::from("creds", None))
@@ -26,16 +26,16 @@ use sshoq::{AuthMethod, Client, ClientTlsConfig, Config, SessionEvent};
 
 use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
-use crate::hosts::handlers::HostHandler;
-use crate::hosts::handlers::final_command;
-use crate::hosts::handlers::localhost::WhichUser;
-use crate::hosts::handlers::shell_quote;
 use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{self, HostLock, HostLockMode, HostLockSettings, RemoteLockProgress};
+use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
-use crate::hosts::privilege::Privilege;
+use crate::hosts::transports::Transport;
+use crate::hosts::transports::final_command;
+use crate::hosts::transports::localhost::WhichUser;
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretReference;
 
 /// Default SSHOQ server port (QUIC/HTTP3 over TLS).
@@ -63,7 +63,7 @@ const DEFAULT_SSHOQ_URL_PATH: &str = "/sshoq-server";
 /// # Example
 ///
 /// ```no_run
-/// use regent_sdk::hosts::handlers::sshoq::SshoqTlsConfig;
+/// use regent_sdk::hosts::transports::sshoq::SshoqTlsConfig;
 ///
 /// // Default: trust system root certificates
 /// let tls = SshoqTlsConfig::system_roots();
@@ -243,39 +243,37 @@ impl std::fmt::Debug for SshoqConnectionParams {
 
 /// Handler for SSHOQ (SSH over QUIC) connections.
 ///
-/// Like [`crate::hosts::handlers::ssh2::Ssh2HostHandler`], this handler uses a
-/// two-state enum: [`SshoqHostHandler::NotConnected`] holds the resolved
-/// connection parameters, and [`SshoqHostHandler::Connected`] holds the same
+/// Like [`crate::hosts::transports::ssh2::Ssh2Transport`], this handler uses a
+/// two-state enum: [`SshoqTransport::NotConnected`] holds the resolved
+/// connection parameters, and [`SshoqTransport::Connected`] holds the same
 /// plus the live [`sshoq::Client`].
-pub enum SshoqHostHandler {
+pub enum SshoqTransport {
     /// Not yet connected — holds the resolved connection parameters.
     NotConnected(SshoqConnectionParams),
     /// Connected — holds the connection parameters and the live SSHOQ client.
     Connected(SshoqConnectionParams, Arc<Client>),
 }
 
-impl Clone for SshoqHostHandler {
+impl Clone for SshoqTransport {
     fn clone(&self) -> Self {
         match self {
-            SshoqHostHandler::NotConnected(params) => {
-                SshoqHostHandler::NotConnected(params.clone())
-            }
-            SshoqHostHandler::Connected(params, _) => {
+            SshoqTransport::NotConnected(params) => SshoqTransport::NotConnected(params.clone()),
+            SshoqTransport::Connected(params, _) => {
                 // When cloning a connected handler, return a new NotConnected handler.
                 // The caller will need to reconnect.
-                SshoqHostHandler::NotConnected(params.clone())
+                SshoqTransport::NotConnected(params.clone())
             }
         }
     }
 }
 
-impl std::fmt::Debug for SshoqHostHandler {
+impl std::fmt::Debug for SshoqTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SshoqHostHandler::NotConnected(params) => {
+            SshoqTransport::NotConnected(params) => {
                 f.debug_tuple("NotConnected").field(params).finish()
             }
-            SshoqHostHandler::Connected(params, _) => f
+            SshoqTransport::Connected(params, _) => f
                 .debug_tuple("Connected")
                 .field(params)
                 .field(&"*SSHOQ CLIENT*")
@@ -328,7 +326,7 @@ async fn run_observed(
     }
 }
 
-impl HostHandler for SshoqHostHandler {
+impl Transport for SshoqTransport {
     async fn connect(&mut self, endpoint: &str) -> Result<(), RegentError> {
         if self.is_connected().await {
             return Ok(());
@@ -357,7 +355,7 @@ impl HostHandler for SshoqHostHandler {
         };
 
         // Build the sshoq Config and auth methods from the resolved params
-        if let SshoqHostHandler::NotConnected(params) = self {
+        if let SshoqTransport::NotConnected(params) = self {
             let (username, auth_methods) = build_auth_methods(&params.auth_method)?;
 
             let url_path = params
@@ -390,7 +388,7 @@ impl HostHandler for SshoqHostHandler {
                 }
             };
 
-            *self = SshoqHostHandler::Connected(params.clone(), Arc::new(client));
+            *self = SshoqTransport::Connected(params.clone(), Arc::new(client));
             Ok(())
         } else {
             Ok(())
@@ -399,13 +397,13 @@ impl HostHandler for SshoqHostHandler {
 
     async fn is_connected(&mut self) -> bool {
         match self {
-            SshoqHostHandler::NotConnected(_) => false,
-            SshoqHostHandler::Connected(params, client) => {
+            SshoqTransport::NotConnected(_) => false,
+            SshoqTransport::Connected(params, client) => {
                 // Try a lightweight command to check if the connection is alive
                 match client.run_command("true").await {
                     Ok(_) => true,
                     Err(_) => {
-                        *self = SshoqHostHandler::NotConnected(params.clone());
+                        *self = SshoqTransport::NotConnected(params.clone());
                         false
                     }
                 }
@@ -415,10 +413,10 @@ impl HostHandler for SshoqHostHandler {
 
     async fn disconnect(&mut self) -> Result<(), RegentError> {
         match self {
-            SshoqHostHandler::NotConnected(_) => Ok(()),
-            SshoqHostHandler::Connected(params, client) => {
+            SshoqTransport::NotConnected(_) => Ok(()),
+            SshoqTransport::Connected(params, client) => {
                 client.close();
-                *self = SshoqHostHandler::NotConnected(params.clone());
+                *self = SshoqTransport::NotConnected(params.clone());
                 Ok(())
             }
         }
@@ -427,12 +425,10 @@ impl HostHandler for SshoqHostHandler {
     async fn is_this_command_available(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<bool, RegentError> {
         let check_cmd_content = format!("command -v {}", shell_quote(command));
-        let check_cmd_result = self
-            .run_command(check_cmd_content.as_str(), privilege)
-            .await;
+        let check_cmd_result = self.run_command(check_cmd_content.as_str(), r#become).await;
 
         match check_cmd_result {
             Ok(cmd_result) => Ok(cmd_result.return_code == 0),
@@ -443,24 +439,24 @@ impl HostHandler for SshoqHostHandler {
     async fn run_command(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<CommandResult, RegentError> {
-        self.run_command_observed(command, privilege, &mut |_, _| {})
+        self.run_command_observed(command, r#become, &mut |_, _| {})
             .await
     }
 
     async fn run_command_observed(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
         on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
     ) -> Result<CommandResult, RegentError> {
         match self {
-            SshoqHostHandler::NotConnected(_) => Err(RegentError::NotConnectedToHost),
-            SshoqHostHandler::Connected(params, client) => {
+            SshoqTransport::NotConnected(_) => Err(RegentError::NotConnectedToHost),
+            SshoqTransport::Connected(params, client) => {
                 // Apply privilege escalation wrapping (sudo, su, etc.)
                 let effective_user = which_user_for_auth_method(&params.auth_method);
-                let final_cmd = final_command(command, privilege, &effective_user);
+                let final_cmd = final_command(command, r#become, &effective_user);
 
                 match run_observed(client, &final_cmd, on_output).await {
                     Ok(output) => Ok(CommandResult {
@@ -490,8 +486,8 @@ impl HostHandler for SshoqHostHandler {
         on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
     ) -> Result<CommandResult, RegentError> {
         match self {
-            SshoqHostHandler::NotConnected(_) => Err(RegentError::NotConnectedToHost),
-            SshoqHostHandler::Connected(_params, client) => {
+            SshoqTransport::NotConnected(_) => Err(RegentError::NotConnectedToHost),
+            SshoqTransport::Connected(_params, client) => {
                 let final_cmd = format!("cmd /C {}", command);
                 match run_observed(client, &final_cmd, on_output).await {
                     Ok(output) => Ok(CommandResult {
@@ -510,8 +506,8 @@ impl HostHandler for SshoqHostHandler {
 
     async fn get_file(&mut self, path: PathBuf) -> Result<Vec<u8>, RegentError> {
         match self {
-            SshoqHostHandler::NotConnected(_) => Err(RegentError::NotConnectedToHost),
-            SshoqHostHandler::Connected(_params, client) => {
+            SshoqTransport::NotConnected(_) => Err(RegentError::NotConnectedToHost),
+            SshoqTransport::Connected(_params, client) => {
                 // SSHOQ client does not expose SFTP in its high-level API,
                 // so we retrieve file content via `base64` encoding to handle
                 // binary files safely.
@@ -555,8 +551,8 @@ impl HostHandler for SshoqHostHandler {
         mode: HostLockMode,
     ) -> Result<HostLock, RegentError> {
         match self {
-            SshoqHostHandler::NotConnected(_) => Err(RegentError::NotConnectedToHost),
-            SshoqHostHandler::Connected(_params, client) => {
+            SshoqTransport::NotConnected(_) => Err(RegentError::NotConnectedToHost),
+            SshoqTransport::Connected(_params, client) => {
                 let session = match client.open_session().await {
                     Ok(session) => session,
                     Err(e) => {
@@ -673,7 +669,7 @@ impl std::fmt::Debug for SshoqAuthMethod {
 /// Authentication reference for SSHOQ connections (before secret resolution).
 ///
 /// Uses [`SecretReference`] to point to secrets in a secret provider,
-/// mirroring [`crate::hosts::handlers::ssh2::Ssh2AuthReference`].
+/// mirroring [`crate::hosts::transports::ssh2::Ssh2AuthReference`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub enum SshoqAuthReference {
@@ -693,7 +689,7 @@ pub enum SshoqAuthReference {
 /// # Example
 ///
 /// ```no_run
-/// use regent_sdk::hosts::handlers::sshoq::{SshoqAuth, SshoqAuthReference, SshoqTlsConfig};
+/// use regent_sdk::hosts::transports::sshoq::{SshoqAuth, SshoqAuthReference, SshoqTlsConfig};
 /// use regent_sdk::secrets::SecretReference;
 ///
 /// // Password auth with defaults (system roots, /sshoq-server path)
@@ -783,7 +779,7 @@ impl SshoqAuth {
     /// # Example
     ///
     /// ```no_run
-    /// use regent_sdk::hosts::handlers::sshoq::{SshoqAuth, SshoqTlsConfig};
+    /// use regent_sdk::hosts::transports::sshoq::{SshoqAuth, SshoqTlsConfig};
     /// use regent_sdk::secrets::SecretReference;
     ///
     /// let auth = SshoqAuth::username_password(SecretReference::from("creds", None))

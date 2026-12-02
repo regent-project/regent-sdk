@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for EnrootApiCall {
-    type Out = crate::proto::EnrootApiCall;
+impl crate::proto::convert::IntoProtoValue for EnrootOperation {
+    type Out = crate::proto::EnrootOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::EnrootApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::EnrootOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for EnrootApiCall {
-    type In = ::protobuf::View<'a, crate::proto::EnrootApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for EnrootOperation {
+    type In = ::protobuf::View<'a, crate::proto::EnrootOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "EnrootApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "EnrootOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "EnrootApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "EnrootOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for EnrootApiCall {
+impl crate::proto::convert::ProtoSample for EnrootOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for EnrootApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_enroot_api_call() {
-    for sample in <EnrootApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_enroot_operation() {
+    for sample in <EnrootOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for EnrootInternalApiCall {
-    type Out = crate::proto::EnrootInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for EnrootInternalOperation {
+    type Out = crate::proto::EnrootInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::EnrootInternalApiCall::new();
+        let mut m = crate::proto::EnrootInternalOperation::new();
         match self {
             Self::Import(a0) => {
                 m.set_import(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
@@ -75,7 +75,7 @@ impl crate::proto::convert::IntoProtoValue for EnrootInternalApiCall {
                 image,
                 reasons,
             } => {
-                let mut c = crate::proto::EnrootInternalApiCall_CreateContainer::new();
+                let mut c = crate::proto::EnrootInternalOperation_CreateContainer::new();
                 c.set_unit(crate::proto::convert::IntoProtoValue::into_proto_value(
                     unit,
                 ));
@@ -91,7 +91,7 @@ impl crate::proto::convert::IntoProtoValue for EnrootInternalApiCall {
                 unit,
                 is_container_present,
             } => {
-                let mut c = crate::proto::EnrootInternalApiCall_RemoveContainer::new();
+                let mut c = crate::proto::EnrootInternalOperation_RemoveContainer::new();
                 c.set_unit(crate::proto::convert::IntoProtoValue::into_proto_value(
                     unit,
                 ));
@@ -105,7 +105,7 @@ impl crate::proto::convert::IntoProtoValue for EnrootInternalApiCall {
                 home,
                 reasons,
             } => {
-                let mut c = crate::proto::EnrootInternalApiCall_WriteServiceFiles::new();
+                let mut c = crate::proto::EnrootInternalOperation_WriteServiceFiles::new();
                 c.set_unit(crate::proto::convert::IntoProtoValue::into_proto_value(
                     unit,
                 ));
@@ -122,7 +122,7 @@ impl crate::proto::convert::IntoProtoValue for EnrootInternalApiCall {
                 m.set_write_service_files(c);
             }
             Self::Service { unit, action } => {
-                let mut c = crate::proto::EnrootInternalApiCall_Service::new();
+                let mut c = crate::proto::EnrootInternalOperation_Service::new();
                 c.set_unit(crate::proto::convert::IntoProtoValue::into_proto_value(
                     unit,
                 ));
@@ -136,9 +136,9 @@ impl crate::proto::convert::IntoProtoValue for EnrootInternalApiCall {
     }
 }
 
-impl EnrootInternalApiCall {
+impl EnrootInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::EnrootInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::EnrootInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.import_opt() {
             return ::std::result::Result::Ok(Self::Import(
@@ -150,7 +150,7 @@ impl EnrootInternalApiCall {
                 unit: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.unit_opt(),
-                        "EnrootInternalApiCall_CreateContainer.unit",
+                        "EnrootInternalOperation_CreateContainer.unit",
                     )?,
                 )?,
                 image: crate::proto::convert::FromProtoValue::from_proto_value(c.image())?,
@@ -168,7 +168,7 @@ impl EnrootInternalApiCall {
                 unit: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.unit_opt(),
-                        "EnrootInternalApiCall_RemoveContainer.unit",
+                        "EnrootInternalOperation_RemoveContainer.unit",
                     )?,
                 )?,
                 is_container_present: (c.is_container_present()),
@@ -179,14 +179,14 @@ impl EnrootInternalApiCall {
                 unit: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.unit_opt(),
-                        "EnrootInternalApiCall_WriteServiceFiles.unit",
+                        "EnrootInternalOperation_WriteServiceFiles.unit",
                     )?,
                 )?,
                 config: ::std::boxed::Box::new(
                     crate::proto::convert::FromProtoValue::from_proto_value(
                         crate::proto::convert::required(
                             c.config_opt(),
-                            "EnrootInternalApiCall_WriteServiceFiles.config",
+                            "EnrootInternalOperation_WriteServiceFiles.config",
                         )?,
                     )?,
                 ),
@@ -211,32 +211,32 @@ impl EnrootInternalApiCall {
                 unit: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.unit_opt(),
-                        "EnrootInternalApiCall_Service.unit",
+                        "EnrootInternalOperation_Service.unit",
                     )?,
                 )?,
                 action: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.action_opt(),
-                        "EnrootInternalApiCall_Service.action",
+                        "EnrootInternalOperation_Service.action",
                     )?,
                 )?,
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "EnrootInternalApiCall",
+            "EnrootInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for EnrootInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::EnrootInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for EnrootInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::EnrootInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for EnrootInternalApiCall {
+impl crate::proto::convert::ProtoSample for EnrootInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Import(crate::proto::convert::first_sample()));
@@ -266,8 +266,8 @@ impl crate::proto::convert::ProtoSample for EnrootInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_enroot_internal_api_call() {
-    for sample in <EnrootInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_enroot_internal_operation() {
+    for sample in <EnrootInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

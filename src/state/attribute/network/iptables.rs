@@ -1,6 +1,6 @@
 //! Iptables attribute for firewall rule management
 //!
-//! This module provides the `IptablesExpectedState` type for managing iptables/ip6tables
+//! This module provides the `IptablesDesiredState` type for managing iptables/ip6tables
 //! firewall rules and chains. It supports creating, modifying, and deleting rules across
 //! different tables (filter, nat, mangle, raw, security) using a strongly-typed API.
 //!
@@ -19,28 +19,28 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::network::iptables::IptablesExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::network::iptables::IptablesDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Allow SSH on port 22 using convenience method (defaults to IPv4)
-//! let ssh_rule = IptablesExpectedState::allow_ssh(None);
+//! let ssh_rule = IptablesDesiredState::allow_ssh(None);
 //!
 //! // Same rule for IPv6 (ip6tables)
-//! let ssh_rule_v6 = IptablesExpectedState::allow_ssh(None).for_ipv6();
+//! let ssh_rule_v6 = IptablesDesiredState::allow_ssh(None).for_ipv6();
 //!
 //! // Allow HTTP on port 80 at position 1
-//! let http_rule = IptablesExpectedState::allow_tcp_port(80, Some(1));
+//! let http_rule = IptablesDesiredState::allow_tcp_port(80, Some(1));
 //!
 //! // Allow DNS on port 53 (UDP)
-//! let dns_rule = IptablesExpectedState::allow_udp_port(53, None);
+//! let dns_rule = IptablesDesiredState::allow_udp_port(53, None);
 //!
 //! // Drop all incoming traffic (default deny)
-//! let deny_all = IptablesExpectedState::drop_all_incoming(None);
+//! let deny_all = IptablesDesiredState::drop_all_incoming(None);
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::iptables(ssh_rule, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::iptables(ssh_rule_v6, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::iptables(http_rule, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::iptables(ssh_rule, Become::Sudo, None))
+//!     .with_attribute(Attribute::iptables(ssh_rule_v6, Become::Sudo, None))
+//!     .with_attribute(Attribute::iptables(http_rule, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -49,7 +49,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Allow SSH on port 22
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Iptables
 //!       State: Present
 //!       IpVersion: V4
@@ -63,15 +63,15 @@
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 
 use std::time::Duration;
@@ -666,7 +666,7 @@ pub enum IptablesRule {
 /// Serializes to YAML as `Present` or `Absent`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum RuleExpectedState {
+pub enum RuleState {
     Present,
     Absent,
 }
@@ -773,7 +773,7 @@ impl std::fmt::Display for PortSpec {
     rename_all_fields = "PascalCase"
 )]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum IptablesExpectedState {
+pub enum IptablesDesiredState {
     Present {
         #[serde(default = "default_ip_family", skip_serializing_if = "is_v4_default")]
         ip_version: IpVersion,
@@ -789,7 +789,7 @@ pub enum IptablesExpectedState {
     },
 }
 
-// ── Block expected state ──────────────────────────────────────────────────────
+// ── Block desired state ──────────────────────────────────────────────────────
 
 /// Configuration for an iptables/ip6tables rule or chain
 ///
@@ -806,13 +806,13 @@ pub enum IptablesExpectedState {
 ///
 /// ```no_run
 /// use regent_sdk::state::attribute::network::iptables::{
-///     IptablesExpectedState, IptablesRule, FilterChain, Protocol, MatchCriteria,
+///     IptablesDesiredState, IptablesRule, FilterChain, Protocol, MatchCriteria,
 ///     IptablesTarget, PortSpec,
 /// };
-/// use regent_sdk::{Attribute, ExpectedState, Privilege};
+/// use regent_sdk::{Attribute, DesiredState, Become};
 ///
 /// // Allow SSH on port 22 using convenience method (defaults to IPv4)
-/// let ssh_rule = IptablesExpectedState::allow_ssh(None);
+/// let ssh_rule = IptablesDesiredState::allow_ssh(None);
 ///
 /// // Or use the full API for more complex rules
 /// let web_rule = IptablesRule::Filter {
@@ -837,42 +837,42 @@ pub enum IptablesExpectedState {
 /// };
 ///
 /// // Insert it at the top of the chain, for IPv4 and IPv6
-/// let web_v4 = IptablesExpectedState::inserted_at(1, web_rule.clone());
-/// let web_v6 = IptablesExpectedState::inserted_at(1, web_rule.clone()).for_ipv6();
+/// let web_v4 = IptablesDesiredState::inserted_at(1, web_rule.clone());
+/// let web_v6 = IptablesDesiredState::inserted_at(1, web_rule.clone()).for_ipv6();
 ///
 /// // Ensure it is gone for IPv4
-/// let no_web_v4 = IptablesExpectedState::removed(web_rule);
+/// let no_web_v4 = IptablesDesiredState::removed(web_rule);
 ///
-/// let expected_state = ExpectedState::new()
-///     .with_attribute(Attribute::iptables(ssh_rule, Privilege::WithSudo, None))
-///     .with_attribute(Attribute::iptables(web_v4, Privilege::WithSudo, None))
-///     .with_attribute(Attribute::iptables(web_v6, Privilege::WithSudo, None))
+/// let desired_state = DesiredState::new()
+///     .with_attribute(Attribute::iptables(ssh_rule, Become::Sudo, None))
+///     .with_attribute(Attribute::iptables(web_v4, Become::Sudo, None))
+///     .with_attribute(Attribute::iptables(web_v6, Become::Sudo, None))
 ///     .build();
 /// ```
-impl IptablesExpectedState {
+impl IptablesDesiredState {
     pub fn present(
         ip_version: IpVersion,
         action: IptablesInsertionAction,
         rule: IptablesRule,
-    ) -> IptablesExpectedState {
-        IptablesExpectedState::Present {
+    ) -> IptablesDesiredState {
+        IptablesDesiredState::Present {
             ip_version,
             action,
             rule,
         }
     }
 
-    pub fn absent(ip_version: IpVersion, rule: IptablesRule) -> IptablesExpectedState {
-        IptablesExpectedState::Absent { ip_version, rule }
+    pub fn absent(ip_version: IpVersion, rule: IptablesRule) -> IptablesDesiredState {
+        IptablesDesiredState::Absent { ip_version, rule }
     }
 
     /// Rule must be present (IPv4), appended at the end of its chain if missing.
-    pub fn appended(rule: IptablesRule) -> IptablesExpectedState {
+    pub fn appended(rule: IptablesRule) -> IptablesDesiredState {
         Self::present(IpVersion::V4, IptablesInsertionAction::Append, rule)
     }
 
     /// Rule must be present (IPv4), inserted at `position` (1-based) of its chain if missing.
-    pub fn inserted_at(position: u32, rule: IptablesRule) -> IptablesExpectedState {
+    pub fn inserted_at(position: u32, rule: IptablesRule) -> IptablesDesiredState {
         Self::present(
             IpVersion::V4,
             IptablesInsertionAction::Insert { position },
@@ -881,19 +881,19 @@ impl IptablesExpectedState {
     }
 
     /// Rule must be absent (IPv4).
-    pub fn removed(rule: IptablesRule) -> IptablesExpectedState {
+    pub fn removed(rule: IptablesRule) -> IptablesDesiredState {
         Self::absent(IpVersion::V4, rule)
     }
 
-    /// Apply this expected state to IPv6 (ip6tables) instead of IPv4.
-    pub fn for_ipv6(self) -> IptablesExpectedState {
+    /// Apply this desired state to IPv6 (ip6tables) instead of IPv4.
+    pub fn for_ipv6(self) -> IptablesDesiredState {
         match self {
-            IptablesExpectedState::Present { action, rule, .. } => IptablesExpectedState::Present {
+            IptablesDesiredState::Present { action, rule, .. } => IptablesDesiredState::Present {
                 ip_version: IpVersion::V6,
                 action,
                 rule,
             },
-            IptablesExpectedState::Absent { rule, .. } => IptablesExpectedState::Absent {
+            IptablesDesiredState::Absent { rule, .. } => IptablesDesiredState::Absent {
                 ip_version: IpVersion::V6,
                 rule,
             },
@@ -902,7 +902,7 @@ impl IptablesExpectedState {
 
     /// Allow incoming TCP traffic on a specific port in the INPUT chain.
     /// This is a convenience method for the common use case of opening a TCP port.
-    pub fn allow_tcp_port(port: u16, position: Option<u32>) -> IptablesExpectedState {
+    pub fn allow_tcp_port(port: u16, position: Option<u32>) -> IptablesDesiredState {
         Self::allow_tcp_port_with_ip(port, IpVersion::V4, position)
     }
 
@@ -911,12 +911,12 @@ impl IptablesExpectedState {
         port: u16,
         ip_version: IpVersion,
         position: Option<u32>,
-    ) -> IptablesExpectedState {
+    ) -> IptablesDesiredState {
         let action = match position {
             Some(pos) => IptablesInsertionAction::Insert { position: pos },
             None => IptablesInsertionAction::Append,
         };
-        IptablesExpectedState::Present {
+        IptablesDesiredState::Present {
             ip_version,
             action,
             rule: IptablesRule::Filter {
@@ -944,7 +944,7 @@ impl IptablesExpectedState {
 
     /// Allow incoming UDP traffic on a specific port in the INPUT chain.
     /// This is a convenience method for the common use case of opening a UDP port.
-    pub fn allow_udp_port(port: u16, position: Option<u32>) -> IptablesExpectedState {
+    pub fn allow_udp_port(port: u16, position: Option<u32>) -> IptablesDesiredState {
         Self::allow_udp_port_with_ip(port, IpVersion::V4, position)
     }
 
@@ -953,12 +953,12 @@ impl IptablesExpectedState {
         port: u16,
         ip_version: IpVersion,
         position: Option<u32>,
-    ) -> IptablesExpectedState {
+    ) -> IptablesDesiredState {
         let action = match position {
             Some(pos) => IptablesInsertionAction::Insert { position: pos },
             None => IptablesInsertionAction::Append,
         };
-        IptablesExpectedState::Present {
+        IptablesDesiredState::Present {
             ip_version,
             action,
             rule: IptablesRule::Filter {
@@ -985,21 +985,18 @@ impl IptablesExpectedState {
 
     /// Allow incoming SSH traffic on port 22 in the INPUT chain.
     /// This is a convenience method for the common use case of enabling SSH access.
-    pub fn allow_ssh(position: Option<u32>) -> IptablesExpectedState {
+    pub fn allow_ssh(position: Option<u32>) -> IptablesDesiredState {
         Self::allow_ssh_with_ip(IpVersion::V4, position)
     }
 
     /// Allow incoming SSH traffic on port 22 in the INPUT chain with custom IP version.
-    pub fn allow_ssh_with_ip(
-        ip_version: IpVersion,
-        position: Option<u32>,
-    ) -> IptablesExpectedState {
+    pub fn allow_ssh_with_ip(ip_version: IpVersion, position: Option<u32>) -> IptablesDesiredState {
         Self::allow_tcp_port_with_ip(22, ip_version, position)
     }
 
     /// Drop all incoming traffic on the INPUT chain.
     /// This is a convenience method for creating a default deny policy.
-    pub fn drop_all_incoming(position: Option<u32>) -> IptablesExpectedState {
+    pub fn drop_all_incoming(position: Option<u32>) -> IptablesDesiredState {
         Self::drop_all_incoming_with_ip(IpVersion::V4, position)
     }
 
@@ -1007,12 +1004,12 @@ impl IptablesExpectedState {
     pub fn drop_all_incoming_with_ip(
         ip_version: IpVersion,
         position: Option<u32>,
-    ) -> IptablesExpectedState {
+    ) -> IptablesDesiredState {
         let action = match position {
             Some(pos) => IptablesInsertionAction::Insert { position: pos },
             None => IptablesInsertionAction::Append,
         };
-        IptablesExpectedState::Present {
+        IptablesDesiredState::Present {
             ip_version,
             action,
             rule: IptablesRule::Filter {
@@ -1035,7 +1032,7 @@ impl IptablesExpectedState {
     }
 }
 
-impl Timeout for IptablesExpectedState {
+impl Timeout for IptablesDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(5)
     }
@@ -1043,11 +1040,11 @@ impl Timeout for IptablesExpectedState {
 
 // ── Check ─────────────────────────────────────────────────────────────────────
 
-impl Check for IptablesExpectedState {
+impl Check for IptablesDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         let rule = match self {
-            IptablesExpectedState::Present { rule, .. }
-            | IptablesExpectedState::Absent { rule, .. } => rule,
+            IptablesDesiredState::Present { rule, .. }
+            | IptablesDesiredState::Absent { rule, .. } => rule,
         };
 
         match rule {
@@ -1071,14 +1068,14 @@ impl Check for IptablesExpectedState {
                 chain: SecurityChain::Custom(c),
                 ..
             } if c.is_empty() => {
-                return Err(RegentError::IncoherentExpectedState(
+                return Err(RegentError::IncoherentDesiredState(
                     "custom chain name must not be empty.".to_string(),
                 ));
             }
             _ => {}
         }
 
-        if let IptablesExpectedState::Present { action, .. } = self
+        if let IptablesDesiredState::Present { action, .. } = self
             && let IptablesInsertionAction::Insert { position: _ } = action
         {
             // Position is required in the Insert variant, so it's always valid
@@ -1087,11 +1084,8 @@ impl Check for IptablesExpectedState {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
                 "Host is {:?} but iptables is only supported on Linux",
@@ -1151,31 +1145,26 @@ fn ip_version_to_str(ip_version: &IpVersion) -> String {
     ip_version.to_string()
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for IptablesExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for IptablesDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let (ip_version, expected_state, action, rule) = match self {
-            IptablesExpectedState::Present {
+        let (ip_version, desired_state, action, rule) = match self {
+            IptablesDesiredState::Present {
                 ip_version,
                 action,
                 rule,
-            } => (
-                ip_version,
-                RuleExpectedState::Present,
-                Some(action.clone()),
-                rule,
-            ),
-            IptablesExpectedState::Absent { ip_version, rule } => {
-                (ip_version, RuleExpectedState::Absent, None, rule)
+            } => (ip_version, RuleState::Present, Some(action.clone()), rule),
+            IptablesDesiredState::Absent { ip_version, rule } => {
+                (ip_version, RuleState::Absent, None, rule)
             }
         };
 
@@ -1196,52 +1185,52 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for IptablesExpectedState {
         // Reading the ruleset requires root: run the check with the attribute's
         // privilege, otherwise the check always fails as a non-root user and
         // Present rules are re-added on every run.
-        let check_result = host_handler
-            .run_command(&check_rule_cmd, privilege)
+        let check_result = transport
+            .run_command(&check_rule_cmd, r#become)
             .await
             .unwrap();
 
-        match expected_state {
-            RuleExpectedState::Present => {
+        match desired_state {
+            RuleState::Present => {
                 if check_result.return_code != 0 {
                     let insertion_action = action.unwrap_or(IptablesInsertionAction::Append);
                     match insertion_action {
                         IptablesInsertionAction::Append => {
-                            remediations.push(Remediation::Iptables(IptablesApiCall::from(
-                                IptablesModuleInternalApiCall::AppendRule {
+                            remediations.push(Remediation::Iptables(IptablesOperation::from(
+                                IptablesInternalOperation::AppendRule {
                                     binary: binary.to_string(),
                                     table_arg: table_arg.clone(),
                                     chain: chain_name.clone(),
                                     rule_args: rule_args.clone(),
                                 },
-                                privilege.clone(),
+                                r#become.clone(),
                             )));
                         }
                         IptablesInsertionAction::Insert { position } => {
-                            remediations.push(Remediation::Iptables(IptablesApiCall::from(
-                                IptablesModuleInternalApiCall::InsertRule {
+                            remediations.push(Remediation::Iptables(IptablesOperation::from(
+                                IptablesInternalOperation::InsertRule {
                                     binary: binary.to_string(),
                                     table_arg: table_arg.clone(),
                                     chain: chain_name.clone(),
                                     rule_num: Some(position),
                                     rule_args: rule_args.clone(),
                                 },
-                                privilege.clone(),
+                                r#become.clone(),
                             )));
                         }
                     }
                 }
             }
-            RuleExpectedState::Absent => {
+            RuleState::Absent => {
                 if check_result.return_code == 0 {
-                    remediations.push(Remediation::Iptables(IptablesApiCall::from(
-                        IptablesModuleInternalApiCall::DeleteRule {
+                    remediations.push(Remediation::Iptables(IptablesOperation::from(
+                        IptablesInternalOperation::DeleteRule {
                             binary: binary.to_string(),
                             table_arg: table_arg.clone(),
                             chain: chain_name.clone(),
                             rule_args: rule_args.clone(),
                         },
-                        privilege.clone(),
+                        r#become.clone(),
                     )));
                 }
             }
@@ -1261,7 +1250,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for IptablesExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum IptablesModuleInternalApiCall {
+pub enum IptablesInternalOperation {
     CreateChain {
         binary: String,
         table_arg: String,
@@ -1299,10 +1288,10 @@ pub enum IptablesModuleInternalApiCall {
     },
 }
 
-impl std::fmt::Display for IptablesModuleInternalApiCall {
+impl std::fmt::Display for IptablesInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            IptablesModuleInternalApiCall::CreateChain {
+            IptablesInternalOperation::CreateChain {
                 binary,
                 table_arg,
                 chain,
@@ -1313,7 +1302,7 @@ impl std::fmt::Display for IptablesModuleInternalApiCall {
                 }
                 Ok(())
             }
-            IptablesModuleInternalApiCall::FlushAndDeleteChain {
+            IptablesInternalOperation::FlushAndDeleteChain {
                 binary,
                 table_arg,
                 chain,
@@ -1324,7 +1313,7 @@ impl std::fmt::Display for IptablesModuleInternalApiCall {
                 }
                 Ok(())
             }
-            IptablesModuleInternalApiCall::SetPolicy {
+            IptablesInternalOperation::SetPolicy {
                 binary,
                 table_arg,
                 chain,
@@ -1336,7 +1325,7 @@ impl std::fmt::Display for IptablesModuleInternalApiCall {
                 }
                 Ok(())
             }
-            IptablesModuleInternalApiCall::AppendRule {
+            IptablesInternalOperation::AppendRule {
                 binary,
                 table_arg,
                 chain,
@@ -1348,7 +1337,7 @@ impl std::fmt::Display for IptablesModuleInternalApiCall {
                 }
                 Ok(())
             }
-            IptablesModuleInternalApiCall::InsertRule {
+            IptablesInternalOperation::InsertRule {
                 binary,
                 table_arg,
                 chain,
@@ -1368,7 +1357,7 @@ impl std::fmt::Display for IptablesModuleInternalApiCall {
                 }
                 Ok(())
             }
-            IptablesModuleInternalApiCall::DeleteRule {
+            IptablesInternalOperation::DeleteRule {
                 binary,
                 table_arg,
                 chain,
@@ -1384,37 +1373,34 @@ impl std::fmt::Display for IptablesModuleInternalApiCall {
     }
 }
 
-// ── ApiCall struct ────────────────────────────────────────────────────────────
+// ── Operation struct ────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct IptablesApiCall {
-    pub api_call: IptablesModuleInternalApiCall,
-    privilege: Privilege,
+pub struct IptablesOperation {
+    pub operation: IptablesInternalOperation,
+    r#become: Become,
 }
 
-impl IptablesApiCall {
+impl IptablesOperation {
     pub fn display(&self) -> String {
-        format!("{}", self.api_call)
+        format!("{}", self.operation)
     }
 
-    fn from(api_call: IptablesModuleInternalApiCall, privilege: Privilege) -> IptablesApiCall {
-        IptablesApiCall {
-            api_call,
-            privilege,
+    fn from(operation: IptablesInternalOperation, r#become: Become) -> IptablesOperation {
+        IptablesOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for IptablesApiCall {
+impl Check for IptablesOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
                 "Host is {:?} but iptables is only supported on Linux",
@@ -1424,24 +1410,24 @@ impl Check for IptablesApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for IptablesApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for IptablesOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let cmd = match &self.api_call {
-            IptablesModuleInternalApiCall::CreateChain {
+        let cmd = match &self.operation {
+            IptablesInternalOperation::CreateChain {
                 binary,
                 table_arg,
                 chain,
             } => build_cmd(binary, table_arg, &format!("-N {}", chain)),
-            IptablesModuleInternalApiCall::FlushAndDeleteChain {
+            IptablesInternalOperation::FlushAndDeleteChain {
                 binary,
                 table_arg,
                 chain,
@@ -1450,19 +1436,19 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for IptablesApiCall {
                 let delete = build_cmd(binary, table_arg, &format!("-X {}", chain));
                 format!("{} && {}", flush, delete)
             }
-            IptablesModuleInternalApiCall::SetPolicy {
+            IptablesInternalOperation::SetPolicy {
                 binary,
                 table_arg,
                 chain,
                 policy,
             } => build_cmd(binary, table_arg, &format!("-P {} {}", chain, policy)),
-            IptablesModuleInternalApiCall::AppendRule {
+            IptablesInternalOperation::AppendRule {
                 binary,
                 table_arg,
                 chain,
                 rule_args,
             } => build_cmd(binary, table_arg, &format!("-A {} {}", chain, rule_args)),
-            IptablesModuleInternalApiCall::InsertRule {
+            IptablesInternalOperation::InsertRule {
                 binary,
                 table_arg,
                 chain,
@@ -1476,7 +1462,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for IptablesApiCall {
                 ),
                 None => build_cmd(binary, table_arg, &format!("-I {} {}", chain, rule_args)),
             },
-            IptablesModuleInternalApiCall::DeleteRule {
+            IptablesInternalOperation::DeleteRule {
                 binary,
                 table_arg,
                 chain,
@@ -1484,24 +1470,21 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for IptablesApiCall {
             } => build_cmd(binary, table_arg, &format!("-D {} {}", chain, rule_args)),
         };
 
-        let result = host_handler
-            .run_command(&cmd, &self.privilege)
-            .await
-            .unwrap();
+        let result = transport.run_command(&cmd, &self.r#become).await.unwrap();
 
         if result.return_code == 0 {
             let verification_result =
-                verify_rule_position(host_handler, &self.api_call, &self.privilege).await;
+                verify_rule_position(transport, &self.operation, &self.r#become).await;
 
             if verification_result {
-                Ok(InternalApiCallOutcome::Success(None))
+                Ok(InternalOperationOutcome::Success(None))
             } else {
-                Ok(InternalApiCallOutcome::Failure(
+                Ok(InternalOperationOutcome::Failure(
                     "Command succeeded but post-verification failed: rule position does not match expected".to_string(),
                 ))
             }
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "RC: {}, STDOUT: {}, STDERR: {}",
                 result.return_code, result.stdout, result.stderr
             )))
@@ -1511,26 +1494,23 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for IptablesApiCall {
 
 /// Verify that a rule is in the correct position after insertion.
 /// This implements post-application verification for idempotency.
-async fn verify_rule_position<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    api_call: &IptablesModuleInternalApiCall,
-    privilege: &Privilege,
+async fn verify_rule_position<Handler: Transport>(
+    transport: &mut Handler,
+    operation: &IptablesInternalOperation,
+    r#become: &Become,
 ) -> bool {
-    match api_call {
-        IptablesModuleInternalApiCall::AppendRule {
+    match operation {
+        IptablesInternalOperation::AppendRule {
             binary,
             table_arg,
             chain,
             rule_args,
         } => {
             let check_cmd = build_cmd(binary, table_arg, &format!("-C {} {}", chain, rule_args));
-            let check_result = host_handler
-                .run_command(&check_cmd, privilege)
-                .await
-                .unwrap();
+            let check_result = transport.run_command(&check_cmd, r#become).await.unwrap();
             check_result.return_code == 0
         }
-        IptablesModuleInternalApiCall::InsertRule {
+        IptablesInternalOperation::InsertRule {
             binary,
             table_arg,
             chain,
@@ -1538,10 +1518,7 @@ async fn verify_rule_position<Handler: HostHandler>(
             rule_args,
         } => {
             let check_cmd = build_cmd(binary, table_arg, &format!("-C {} {}", chain, rule_args));
-            let check_result = host_handler
-                .run_command(&check_cmd, privilege)
-                .await
-                .unwrap();
+            let check_result = transport.run_command(&check_cmd, r#become).await.unwrap();
 
             if check_result.return_code != 0 {
                 return false; // Rule doesn't exist
@@ -1553,10 +1530,7 @@ async fn verify_rule_position<Handler: HostHandler>(
                     table_arg,
                     &format!("-L {} --line-numbers -n", chain),
                 );
-                let list_result = host_handler
-                    .run_command(&list_cmd, privilege)
-                    .await
-                    .unwrap();
+                let list_result = transport.run_command(&list_cmd, r#become).await.unwrap();
 
                 if list_result.return_code == 0 {
                     for line in list_result.stdout.lines() {
@@ -1577,13 +1551,13 @@ async fn verify_rule_position<Handler: HostHandler>(
                 true
             }
         }
-        IptablesModuleInternalApiCall::DeleteRule { .. } => {
+        IptablesInternalOperation::DeleteRule { .. } => {
             // This is handled by the command return code, so we just return true
             true
         }
-        IptablesModuleInternalApiCall::CreateChain { .. } => true,
-        IptablesModuleInternalApiCall::FlushAndDeleteChain { .. } => true,
-        IptablesModuleInternalApiCall::SetPolicy { .. } => {
+        IptablesInternalOperation::CreateChain { .. } => true,
+        IptablesInternalOperation::FlushAndDeleteChain { .. } => true,
+        IptablesInternalOperation::SetPolicy { .. } => {
             // For policy changes, verification would require listing and parsing the chain
             // This is complex and the command return code is usually sufficient
             true
@@ -1604,7 +1578,7 @@ fn build_cmd(binary: &str, table_arg: &str, flags: &str) -> String {
     }
 }
 
-/// Builds the rule-specification string from the fields of an `IptablesExpectedState`.
+/// Builds the rule-specification string from the fields of an `IptablesDesiredState`.
 /// The order of arguments follows the conventional iptables ordering: match criteria first,
 /// then the target (jump/goto) with its options at the end.
 /// Helper function to convert Protocol to iptables protocol string
@@ -1919,10 +1893,10 @@ Details:
         Comment: "Allow HTTPS web traffic"
     "#;
 
-        let state: IptablesExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let state: IptablesDesiredState = yaml_serde::from_str(yaml).unwrap();
 
         match state {
-            IptablesExpectedState::Present {
+            IptablesDesiredState::Present {
                 ip_version,
                 action,
                 rule,
@@ -1969,10 +1943,10 @@ Details:
             With: IcmpPortUnreachable
         "#;
 
-        let state: IptablesExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let state: IptablesDesiredState = yaml_serde::from_str(yaml).unwrap();
 
         match state {
-            IptablesExpectedState::Absent { ip_version, rule } => {
+            IptablesDesiredState::Absent { ip_version, rule } => {
                 assert_eq!(ip_version, IpVersion::V6);
                 match rule {
                     IptablesRule::Nat {
@@ -2030,10 +2004,10 @@ Details:
             Level: 4
         "#;
 
-        let state: IptablesExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let state: IptablesDesiredState = yaml_serde::from_str(yaml).unwrap();
 
         match state {
-            IptablesExpectedState::Present { rule, .. } => match rule {
+            IptablesDesiredState::Present { rule, .. } => match rule {
                 IptablesRule::Mangle { chain, target, .. } => {
                     assert_eq!(chain, MangleChain::Output);
                     assert_eq!(
@@ -2066,10 +2040,10 @@ Details:
                 DestPort: 22
     Target: Accept
 "#;
-        let yaml_state: IptablesExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let yaml_state: IptablesDesiredState = yaml_serde::from_str(yaml).unwrap();
 
         // Rust API representation
-        let rust_state = IptablesExpectedState::allow_ssh(None);
+        let rust_state = IptablesDesiredState::allow_ssh(None);
 
         assert_eq!(yaml_state, rust_state);
     }
@@ -2090,10 +2064,10 @@ Details:
                 DestPort: 80
     Target: Accept
 "#;
-        let yaml_state: IptablesExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let yaml_state: IptablesDesiredState = yaml_serde::from_str(yaml).unwrap();
 
         // Rust API representation
-        let rust_state = IptablesExpectedState::allow_tcp_port(80, None);
+        let rust_state = IptablesDesiredState::allow_tcp_port(80, None);
 
         assert_eq!(yaml_state, rust_state);
     }
@@ -2112,10 +2086,10 @@ Details:
         Protocol: All
     Target: Drop
 "#;
-        let yaml_state: IptablesExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let yaml_state: IptablesDesiredState = yaml_serde::from_str(yaml).unwrap();
 
         // Rust API representation
-        let rust_state = IptablesExpectedState::drop_all_incoming(None);
+        let rust_state = IptablesDesiredState::drop_all_incoming(None);
 
         assert_eq!(yaml_state, rust_state);
     }
@@ -2136,10 +2110,10 @@ Details:
                 DestPort: 53
     Target: Accept
 "#;
-        let yaml_state: IptablesExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let yaml_state: IptablesDesiredState = yaml_serde::from_str(yaml).unwrap();
 
         // Rust API representation
-        let rust_state = IptablesExpectedState::allow_udp_port(53, None);
+        let rust_state = IptablesDesiredState::allow_udp_port(53, None);
 
         assert_eq!(yaml_state, rust_state);
     }
@@ -2165,10 +2139,10 @@ Details:
             Inverted: false
     Target: Accept
 "#;
-        let yaml_state: IptablesExpectedState = yaml_serde::from_str(yaml).unwrap();
+        let yaml_state: IptablesDesiredState = yaml_serde::from_str(yaml).unwrap();
 
         // Rust API representation
-        let rust_state = IptablesExpectedState::present(
+        let rust_state = IptablesDesiredState::present(
             IpVersion::V4,
             IptablesInsertionAction::Insert { position: 1 },
             IptablesRule::Filter {
@@ -2221,56 +2195,56 @@ Details:
     #[test]
     fn named_constructors_match_explicit_form() {
         assert_eq!(
-            IptablesExpectedState::appended(sample_rule()),
-            IptablesExpectedState::present(
+            IptablesDesiredState::appended(sample_rule()),
+            IptablesDesiredState::present(
                 IpVersion::V4,
                 IptablesInsertionAction::Append,
                 sample_rule()
             )
         );
         assert_eq!(
-            IptablesExpectedState::inserted_at(3, sample_rule()),
-            IptablesExpectedState::present(
+            IptablesDesiredState::inserted_at(3, sample_rule()),
+            IptablesDesiredState::present(
                 IpVersion::V4,
                 IptablesInsertionAction::Insert { position: 3 },
                 sample_rule()
             )
         );
         assert_eq!(
-            IptablesExpectedState::removed(sample_rule()),
-            IptablesExpectedState::absent(IpVersion::V4, sample_rule())
+            IptablesDesiredState::removed(sample_rule()),
+            IptablesDesiredState::absent(IpVersion::V4, sample_rule())
         );
     }
 
     #[test]
     fn for_ipv6_matches_explicit_form() {
         assert_eq!(
-            IptablesExpectedState::inserted_at(3, sample_rule()).for_ipv6(),
-            IptablesExpectedState::present(
+            IptablesDesiredState::inserted_at(3, sample_rule()).for_ipv6(),
+            IptablesDesiredState::present(
                 IpVersion::V6,
                 IptablesInsertionAction::Insert { position: 3 },
                 sample_rule()
             )
         );
         assert_eq!(
-            IptablesExpectedState::removed(sample_rule()).for_ipv6(),
-            IptablesExpectedState::absent(IpVersion::V6, sample_rule())
+            IptablesDesiredState::removed(sample_rule()).for_ipv6(),
+            IptablesDesiredState::absent(IpVersion::V6, sample_rule())
         );
         assert_eq!(
-            IptablesExpectedState::allow_tcp_port(80, Some(1)).for_ipv6(),
-            IptablesExpectedState::allow_tcp_port_with_ip(80, IpVersion::V6, Some(1))
+            IptablesDesiredState::allow_tcp_port(80, Some(1)).for_ipv6(),
+            IptablesDesiredState::allow_tcp_port_with_ip(80, IpVersion::V6, Some(1))
         );
         assert_eq!(
-            IptablesExpectedState::allow_udp_port(53, None).for_ipv6(),
-            IptablesExpectedState::allow_udp_port_with_ip(53, IpVersion::V6, None)
+            IptablesDesiredState::allow_udp_port(53, None).for_ipv6(),
+            IptablesDesiredState::allow_udp_port_with_ip(53, IpVersion::V6, None)
         );
         assert_eq!(
-            IptablesExpectedState::allow_ssh(None).for_ipv6(),
-            IptablesExpectedState::allow_ssh_with_ip(IpVersion::V6, None)
+            IptablesDesiredState::allow_ssh(None).for_ipv6(),
+            IptablesDesiredState::allow_ssh_with_ip(IpVersion::V6, None)
         );
         assert_eq!(
-            IptablesExpectedState::drop_all_incoming(Some(2)).for_ipv6(),
-            IptablesExpectedState::drop_all_incoming_with_ip(IpVersion::V6, Some(2))
+            IptablesDesiredState::drop_all_incoming(Some(2)).for_ipv6(),
+            IptablesDesiredState::drop_all_incoming_with_ip(IpVersion::V6, Some(2))
         );
     }
 }

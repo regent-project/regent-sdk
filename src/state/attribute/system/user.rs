@@ -1,6 +1,6 @@
 //! User account management attribute
 //!
-//! This module provides the `UserExpectedState` type for managing user accounts
+//! This module provides the `UserDesiredState` type for managing user accounts
 //! on Unix-like systems and Windows.
 //!
 //! **Compatible OS:**
@@ -12,11 +12,11 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::system::user::{UserDetails, UserExpectedState};
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::system::user::{UserDetails, UserDesiredState};
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Create a user with specific properties
-//! let alice = UserExpectedState::present_with_details(
+//! let alice = UserDesiredState::present_with_details(
 //!     "alice",
 //!     UserDetails::default()
 //!         .with_uid(1001)
@@ -27,11 +27,11 @@
 //! );
 //!
 //! // Remove a user along with its home directory
-//! let bob = UserExpectedState::absent_remove_home("bob");
+//! let bob = UserDesiredState::absent_remove_home("bob");
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::user(alice, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::user(bob, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::user(alice, Become::Sudo, None))
+//!     .with_attribute(Attribute::user(bob, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -40,7 +40,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: User alice must be present
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !User
 //!       Name: alice
 //!       State: !Present
@@ -51,15 +51,15 @@
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -67,7 +67,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum UserExpectedStatus {
+pub enum UserState {
     Absent {
         /// Whether to remove home directory when deleting user
         remove_home: Option<bool>,
@@ -179,73 +179,70 @@ impl UserDetails {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct UserExpectedState {
+pub struct UserDesiredState {
     name: String,
     /// Desired state of the user (defaults to Present if not specified)
-    state: UserExpectedStatus,
+    state: UserState,
 }
 
-impl Timeout for UserExpectedState {
+impl Timeout for UserDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(5)
     }
 }
 
-impl UserExpectedState {
-    pub fn absent(&mut self, username: &str, remove_home: Option<bool>) -> UserExpectedState {
-        UserExpectedState {
+impl UserDesiredState {
+    pub fn absent(&mut self, username: &str, remove_home: Option<bool>) -> UserDesiredState {
+        UserDesiredState {
             name: username.to_string(),
-            state: UserExpectedStatus::Absent { remove_home },
+            state: UserState::Absent { remove_home },
         }
     }
 
     /// Create a configuration for a user that must not exist, keeping its home directory
-    pub fn absent_keep_home(username: &str) -> UserExpectedState {
-        UserExpectedState {
+    pub fn absent_keep_home(username: &str) -> UserDesiredState {
+        UserDesiredState {
             name: username.to_string(),
-            state: UserExpectedStatus::Absent {
+            state: UserState::Absent {
                 remove_home: Some(false),
             },
         }
     }
 
     /// Create a configuration for a user that must not exist, removing its home directory too
-    pub fn absent_remove_home(username: &str) -> UserExpectedState {
-        UserExpectedState {
+    pub fn absent_remove_home(username: &str) -> UserDesiredState {
+        UserDesiredState {
             name: username.to_string(),
-            state: UserExpectedStatus::Absent {
+            state: UserState::Absent {
                 remove_home: Some(true),
             },
         }
     }
 
-    pub fn present_with_defaults(username: &str) -> UserExpectedState {
-        UserExpectedState {
+    pub fn present_with_defaults(username: &str) -> UserDesiredState {
+        UserDesiredState {
             name: username.to_string(),
-            state: UserExpectedStatus::Present {
+            state: UserState::Present {
                 details: UserDetails::default(),
             },
         }
     }
 
-    pub fn present_with_details(username: &str, details: UserDetails) -> UserExpectedState {
-        UserExpectedState {
+    pub fn present_with_details(username: &str, details: UserDetails) -> UserDesiredState {
+        UserDesiredState {
             name: username.to_string(),
-            state: UserExpectedStatus::Present { details },
+            state: UserState::Present { details },
         }
     }
 }
 
-impl Check for UserExpectedState {
+impl Check for UserDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => Ok(()),
@@ -257,20 +254,20 @@ impl Check for UserExpectedState {
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for UserDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        // Determine the effective OS kind - assume Linux if HostProperties is None
-        let os_kind = host_properties
+        // Determine the effective OS kind - assume Linux if HostFacts is None
+        let os_kind = host_facts
             .as_ref()
             .map(|props| props.os_kind())
             .unwrap_or(&OsKind::Linux(LinuxSpecifics {
@@ -280,11 +277,11 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
 
         let user_exists = match os_kind {
             #[cfg(feature = "windows")]
-            OsKind::Windows(_) => match windows_user_exists(host_handler, &self.name).await {
+            OsKind::Windows(_) => match windows_user_exists(transport, &self.name).await {
                 Ok(exists) => exists,
                 Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
             },
-            OsKind::Linux(_) => match user_exists(host_handler, &self.name).await {
+            OsKind::Linux(_) => match user_exists(transport, &self.name).await {
                 Ok(exists) => exists,
                 Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
             },
@@ -297,26 +294,26 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
         };
 
         match &self.state {
-            UserExpectedStatus::Absent { remove_home } => {
+            UserState::Absent { remove_home } => {
                 if !user_exists {
                     return Ok(AttributeComplianceAssessment::Compliant);
                 }
                 Ok(AttributeComplianceAssessment::NonCompliant(
-                    RemediationsList::from(vec![Remediation::User(UserApiCall::from(
-                        UserModuleInternalApiCall::Delete {
+                    RemediationsList::from(vec![Remediation::User(UserOperation::from(
+                        UserInternalOperation::Delete {
                             username: self.name.clone(),
                             remove_home: remove_home.unwrap_or(false),
                         },
-                        privilege.clone(),
+                        r#become.clone(),
                     ))])
                     .unwrap(),
                 ))
             }
-            UserExpectedStatus::Present { details } => {
+            UserState::Present { details } => {
                 if !user_exists {
                     return Ok(AttributeComplianceAssessment::NonCompliant(
-                        RemediationsList::from(vec![Remediation::User(UserApiCall::from(
-                            UserModuleInternalApiCall::Add {
+                        RemediationsList::from(vec![Remediation::User(UserOperation::from(
+                            UserInternalOperation::Add {
                                 username: self.name.clone(),
                                 uid: details.uid,
                                 group: details.group.clone(),
@@ -328,7 +325,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
                                 system: details.system.unwrap_or(false),
                                 create_home: details.create_home.unwrap_or(true),
                             },
-                            privilege.clone(),
+                            r#become.clone(),
                         ))])
                         .unwrap(),
                     ));
@@ -348,7 +345,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
                         let mut mod_comment: Option<String> = None;
                         let append = details.append.unwrap_or(true);
 
-                        let passwd_entry = match get_passwd_entry(host_handler, &self.name).await {
+                        let passwd_entry = match get_passwd_entry(transport, &self.name).await {
                             Ok(entry) => entry,
                             Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
                         };
@@ -378,11 +375,11 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
                         }
 
                         if let Some(expected_group) = &details.group {
-                            let current_group =
-                                match get_primary_group(host_handler, &self.name).await {
-                                    Ok(g) => g,
-                                    Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
-                                };
+                            let current_group = match get_primary_group(transport, &self.name).await
+                            {
+                                Ok(g) => g,
+                                Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
+                            };
                             if &current_group != expected_group {
                                 mod_group = Some(expected_group.clone());
                             }
@@ -390,7 +387,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
 
                         if let Some(expected_groups) = &details.groups {
                             let current_supp_groups =
-                                match get_supplementary_groups(host_handler, &self.name).await {
+                                match get_supplementary_groups(transport, &self.name).await {
                                     Ok(g) => g,
                                     Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
                                 };
@@ -444,20 +441,22 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
                             };
 
                             return Ok(AttributeComplianceAssessment::NonCompliant(
-                                RemediationsList::from(vec![Remediation::User(UserApiCall::from(
-                                    UserModuleInternalApiCall::Modify {
-                                        username: self.name.clone(),
-                                        uid: mod_uid,
-                                        group: mod_group,
-                                        groups: mod_groups,
-                                        append,
-                                        shell: mod_shell,
-                                        home: mod_home,
-                                        comment: mod_comment,
-                                        password: mod_password,
-                                    },
-                                    privilege.clone(),
-                                ))])
+                                RemediationsList::from(vec![Remediation::User(
+                                    UserOperation::from(
+                                        UserInternalOperation::Modify {
+                                            username: self.name.clone(),
+                                            uid: mod_uid,
+                                            group: mod_group,
+                                            groups: mod_groups,
+                                            append,
+                                            shell: mod_shell,
+                                            home: mod_home,
+                                            comment: mod_comment,
+                                            password: mod_password,
+                                        },
+                                        r#become.clone(),
+                                    ),
+                                )])
                                 .unwrap(),
                             ));
                         }
@@ -478,7 +477,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for UserExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum UserModuleInternalApiCall {
+pub enum UserInternalOperation {
     Add {
         username: String,
         uid: Option<u32>,
@@ -508,16 +507,16 @@ pub enum UserModuleInternalApiCall {
     },
 }
 
-impl std::fmt::Display for UserModuleInternalApiCall {
+impl std::fmt::Display for UserInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            UserModuleInternalApiCall::Add { username, .. } => {
+            UserInternalOperation::Add { username, .. } => {
                 write!(f, "add user {}", username)
             }
-            UserModuleInternalApiCall::Modify { username, .. } => {
+            UserInternalOperation::Modify { username, .. } => {
                 write!(f, "modify user {}", username)
             }
-            UserModuleInternalApiCall::Delete { username, .. } => {
+            UserInternalOperation::Delete { username, .. } => {
                 write!(f, "delete user {}", username)
             }
         }
@@ -525,42 +524,39 @@ impl std::fmt::Display for UserModuleInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct UserApiCall {
-    pub api_call: UserModuleInternalApiCall,
-    privilege: Privilege,
+pub struct UserOperation {
+    pub operation: UserInternalOperation,
+    r#become: Become,
 }
 
-impl UserApiCall {
+impl UserOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            UserModuleInternalApiCall::Add { username, .. } => format!("Add user {}", username),
-            UserModuleInternalApiCall::Modify { username, .. } => {
+        match &self.operation {
+            UserInternalOperation::Add { username, .. } => format!("Add user {}", username),
+            UserInternalOperation::Modify { username, .. } => {
                 format!("Modify user {}", username)
             }
-            UserModuleInternalApiCall::Delete { username, .. } => {
+            UserInternalOperation::Delete { username, .. } => {
                 format!("Delete user {}", username)
             }
         }
     }
 
-    fn from(api_call: UserModuleInternalApiCall, privilege: Privilege) -> UserApiCall {
-        UserApiCall {
-            api_call,
-            privilege,
+    fn from(operation: UserInternalOperation, r#become: Become) -> UserOperation {
+        UserOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for UserApiCall {
+impl Check for UserOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => Ok(()),
@@ -572,19 +568,19 @@ impl Check for UserApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for UserApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for UserOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        // Determine the effective OS kind - assume Linux if HostProperties is None
-        let os_kind = host_properties
+        // Determine the effective OS kind - assume Linux if HostFacts is None
+        let os_kind = host_facts
             .as_ref()
             .map(|props| props.os_kind())
             .unwrap_or(&OsKind::Linux(LinuxSpecifics {
@@ -595,8 +591,8 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for UserApiCall {
         match os_kind {
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => {
-                let cmd_result = match &self.api_call {
-                    UserModuleInternalApiCall::Add {
+                let cmd_result = match &self.operation {
+                    UserInternalOperation::Add {
                         username,
                         password,
                         comment,
@@ -614,9 +610,9 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for UserApiCall {
                             cmd.push_str(&format!(" /comment:\"{}\"", comm));
                         }
 
-                        host_handler.run_windows_command(&cmd).await
+                        transport.run_windows_command(&cmd).await
                     }
-                    UserModuleInternalApiCall::Modify {
+                    UserInternalOperation::Modify {
                         username,
                         comment,
                         password,
@@ -632,34 +628,34 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for UserApiCall {
                             cmd.push_str(&format!(" /comment:\"{}\"", comm));
                         }
 
-                        host_handler.run_windows_command(&cmd).await
+                        transport.run_windows_command(&cmd).await
                     }
-                    UserModuleInternalApiCall::Delete { username, .. } => {
+                    UserInternalOperation::Delete { username, .. } => {
                         let cmd = format!("net user {} /delete", username);
-                        host_handler.run_windows_command(&cmd).await
+                        transport.run_windows_command(&cmd).await
                     }
                 };
 
                 match cmd_result {
                     Ok(result) => {
                         if result.return_code == 0 {
-                            Ok(InternalApiCallOutcome::Success(None))
+                            Ok(InternalOperationOutcome::Success(None))
                         } else {
-                            Ok(InternalApiCallOutcome::Failure(format!(
+                            Ok(InternalOperationOutcome::Failure(format!(
                                 "RC: {}, STDOUT: {}, STDERR: {}",
                                 result.return_code, result.stdout, result.stderr
                             )))
                         }
                     }
-                    Err(e) => Ok(InternalApiCallOutcome::Failure(format!(
+                    Err(e) => Ok(InternalOperationOutcome::Failure(format!(
                         "Command execution failed: {:?}",
                         e
                     ))),
                 }
             }
             OsKind::Linux(_) => {
-                let (cmd, privilege) = match &self.api_call {
-                    UserModuleInternalApiCall::Add {
+                let (cmd, r#become) = match &self.operation {
+                    UserInternalOperation::Add {
                         username,
                         uid,
                         group,
@@ -705,10 +701,10 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for UserApiCall {
                         }
                         (
                             format!("useradd {} {}", args.join(" "), username),
-                            &self.privilege,
+                            &self.r#become,
                         )
                     }
-                    UserModuleInternalApiCall::Modify {
+                    UserInternalOperation::Modify {
                         username,
                         uid,
                         group,
@@ -747,32 +743,32 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for UserApiCall {
                         }
                         (
                             format!("usermod {} {}", args.join(" "), username),
-                            &self.privilege,
+                            &self.r#become,
                         )
                     }
-                    UserModuleInternalApiCall::Delete {
+                    UserInternalOperation::Delete {
                         username,
                         remove_home,
                     } => {
                         let flags = if *remove_home { "-r " } else { "" };
-                        (format!("userdel {}{}", flags, username), &self.privilege)
+                        (format!("userdel {}{}", flags, username), &self.r#become)
                     }
                 };
 
-                let cmd_result = host_handler.run_command(cmd.as_str(), privilege).await;
+                let cmd_result = transport.run_command(cmd.as_str(), r#become).await;
 
                 match cmd_result {
                     Ok(result) => {
                         if result.return_code == 0 {
-                            Ok(InternalApiCallOutcome::Success(None))
+                            Ok(InternalOperationOutcome::Success(None))
                         } else {
-                            Ok(InternalApiCallOutcome::Failure(format!(
+                            Ok(InternalOperationOutcome::Failure(format!(
                                 "RC: {}, STDOUT: {}, STDERR: {}",
                                 result.return_code, result.stdout, result.stderr
                             )))
                         }
                     }
-                    Err(e) => Ok(InternalApiCallOutcome::Failure(format!(
+                    Err(e) => Ok(InternalOperationOutcome::Failure(format!(
                         "Command execution failed: {:?}",
                         e
                     ))),
@@ -795,12 +791,12 @@ struct PasswdEntry {
     shell: String,
 }
 
-async fn user_exists<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn user_exists<Handler: Transport>(
+    transport: &mut Handler,
     username: &str,
 ) -> Result<bool, String> {
-    match host_handler
-        .run_command(&format!("id {}", username), &Privilege::None)
+    match transport
+        .run_command(&format!("id {}", username), &Become::None)
         .await
     {
         Ok(result) => Ok(result.return_code == 0),
@@ -809,11 +805,11 @@ async fn user_exists<Handler: HostHandler>(
 }
 
 #[cfg(feature = "windows")]
-async fn windows_user_exists<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn windows_user_exists<Handler: Transport>(
+    transport: &mut Handler,
     username: &str,
 ) -> Result<bool, String> {
-    match host_handler
+    match transport
         .run_windows_command(&format!("net user {}", username))
         .await
     {
@@ -836,12 +832,12 @@ async fn windows_user_exists<Handler: HostHandler>(
     }
 }
 
-async fn get_passwd_entry<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn get_passwd_entry<Handler: Transport>(
+    transport: &mut Handler,
     username: &str,
 ) -> Result<PasswdEntry, String> {
-    match host_handler
-        .run_command(&format!("getent passwd {}", username), &Privilege::None)
+    match transport
+        .run_command(&format!("getent passwd {}", username), &Become::None)
         .await
     {
         Ok(result) => {
@@ -873,12 +869,12 @@ async fn get_passwd_entry<Handler: HostHandler>(
     }
 }
 
-async fn get_primary_group<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn get_primary_group<Handler: Transport>(
+    transport: &mut Handler,
     username: &str,
 ) -> Result<String, String> {
-    match host_handler
-        .run_command(&format!("id -gn {}", username), &Privilege::None)
+    match transport
+        .run_command(&format!("id -gn {}", username), &Become::None)
         .await
     {
         Ok(result) => {
@@ -894,14 +890,14 @@ async fn get_primary_group<Handler: HostHandler>(
     }
 }
 
-async fn get_supplementary_groups<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn get_supplementary_groups<Handler: Transport>(
+    transport: &mut Handler,
     username: &str,
 ) -> Result<Vec<String>, String> {
-    let primary_group = get_primary_group(host_handler, username).await?;
+    let primary_group = get_primary_group(transport, username).await?;
 
-    match host_handler
-        .run_command(&format!("id -Gn {}", username), &Privilege::None)
+    match transport
+        .run_command(&format!("id -Gn {}", username), &Become::None)
         .await
     {
         Ok(result) => {
@@ -943,7 +939,7 @@ mod tests {
   State: !Absent
         ";
 
-        let _attributes: Vec<UserExpectedState> = yaml_serde::from_str(raw_attributes).unwrap();
+        let _attributes: Vec<UserDesiredState> = yaml_serde::from_str(raw_attributes).unwrap();
     }
 
     #[test]
@@ -959,9 +955,9 @@ State: !Present
       - docker
 ";
 
-        let yaml_defined: UserExpectedState = yaml_serde::from_str(raw_yaml_attribute).unwrap();
+        let yaml_defined: UserDesiredState = yaml_serde::from_str(raw_yaml_attribute).unwrap();
 
-        let rusty_defined = UserExpectedState::present_with_details(
+        let rusty_defined = UserDesiredState::present_with_details(
             "alice",
             UserDetails::default()
                 .with_shell("/bin/bash")
@@ -975,13 +971,13 @@ State: !Present
 
     #[test]
     fn absent_constructors_match_explicit_form() {
-        let mut any = UserExpectedState::present_with_defaults("placeholder");
+        let mut any = UserDesiredState::present_with_defaults("placeholder");
         assert_eq!(
-            UserExpectedState::absent_keep_home("bob"),
+            UserDesiredState::absent_keep_home("bob"),
             any.absent("bob", Some(false))
         );
         assert_eq!(
-            UserExpectedState::absent_remove_home("bob"),
+            UserDesiredState::absent_remove_home("bob"),
             any.absent("bob", Some(true))
         );
     }

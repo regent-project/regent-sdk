@@ -23,12 +23,6 @@ message RustDuration {
   uint32 nanos = 2;
 }
 
-// crate::state::compliance::Action
-message Action {
-  Remediation remediation = 1;
-  InternalApiCallOutcome action_result = 2;
-}
-
 // crate::state::attribute::observability::AgentRepository
 message AgentRepository {
   oneof variant_kind {
@@ -64,64 +58,58 @@ message AgentVersion {
   repeated uint32 f0 = 1;
 }
 
-// crate::state::attribute::observability::alloy::AlloyApiCall
-message AlloyApiCall {
-  AlloyInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::observability::alloy::AlloyInternalApiCall
-message AlloyInternalApiCall {
+// crate::state::attribute::observability::alloy::AlloyInternalOperation
+message AlloyInternalOperation {
   oneof variant_kind {
     AgentRepository add_repository = 1;
-    AlloyInternalApiCall_Install install = 2;
-    AlloyInternalApiCall_WriteEnvironment write_environment = 3;
-    AlloyInternalApiCall_WriteConfig write_config = 4;
-    AlloyInternalApiCall_Remove remove = 5;
+    AlloyInternalOperation_Install install = 2;
+    AlloyInternalOperation_WriteEnvironment write_environment = 3;
+    AlloyInternalOperation_WriteConfig write_config = 4;
+    AlloyInternalOperation_Remove remove = 5;
   }
 }
 
-// crate::state::attribute::observability::alloy::AlloyInternalApiCall::Install
-message AlloyInternalApiCall_Install {
+// crate::state::attribute::observability::alloy::AlloyInternalOperation::Install
+message AlloyInternalOperation_Install {
   PackageFamily family = 1;
   AgentVersion version = 2;
   VersionChange change = 3;
 }
 
-// crate::state::attribute::observability::alloy::AlloyInternalApiCall::WriteEnvironment
-message AlloyInternalApiCall_WriteEnvironment {
+// crate::state::attribute::observability::alloy::AlloyInternalOperation::WriteEnvironment
+message AlloyInternalOperation_WriteEnvironment {
   string path = 1;
   string content = 2;
 }
 
-// crate::state::attribute::observability::alloy::AlloyInternalApiCall::WriteConfig
-message AlloyInternalApiCall_WriteConfig {
+// crate::state::attribute::observability::alloy::AlloyInternalOperation::WriteConfig
+message AlloyInternalOperation_WriteConfig {
   string content = 1;
 }
 
-// crate::state::attribute::observability::alloy::AlloyInternalApiCall::Remove
-message AlloyInternalApiCall_Remove {
+// crate::state::attribute::observability::alloy::AlloyInternalOperation::Remove
+message AlloyInternalOperation_Remove {
   PackageFamily family = 1;
 }
 
-// crate::state::attribute::gpu::apple_mps::AppleMpsApiCall
-message AppleMpsApiCall {
-  AppleMpsModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::observability::alloy::AlloyOperation
+message AlloyOperation {
+  AlloyInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
-// crate::state::attribute::gpu::apple_mps::AppleMpsModuleInternalApiCall
-message AppleMpsModuleInternalApiCall {
+// crate::state::attribute::gpu::apple_mps::AppleMpsInternalOperation
+message AppleMpsInternalOperation {
   oneof variant_kind {
     Unit install_command_line_tools = 1;
     Unit remove_command_line_tools = 2;
   }
 }
 
-// crate::state::attribute::container::apptainer::ApptainerApiCall
-message ApptainerApiCall {
-  ApptainerInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::gpu::apple_mps::AppleMpsOperation
+message AppleMpsOperation {
+  AppleMpsInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::container::apptainer::ApptainerGpu
@@ -141,25 +129,25 @@ message ApptainerImage {
   }
 }
 
-// crate::state::attribute::container::apptainer::ApptainerInternalApiCall
-message ApptainerInternalApiCall {
+// crate::state::attribute::container::apptainer::ApptainerInternalOperation
+message ApptainerInternalOperation {
   oneof variant_kind {
     ApptainerPulledImage pull = 1;
-    ApptainerInternalApiCall_WriteServiceFiles write_service_files = 2;
-    ApptainerInternalApiCall_Service service = 3;
+    ApptainerInternalOperation_WriteServiceFiles write_service_files = 2;
+    ApptainerInternalOperation_Service service = 3;
   }
 }
 
-// crate::state::attribute::container::apptainer::ApptainerInternalApiCall::WriteServiceFiles
-message ApptainerInternalApiCall_WriteServiceFiles {
+// crate::state::attribute::container::apptainer::ApptainerInternalOperation::WriteServiceFiles
+message ApptainerInternalOperation_WriteServiceFiles {
   ServiceUnitId unit = 1;
   ApptainerServiceConfig config = 2;
   string apptainer_path = 3;
   repeated string reasons = 4;
 }
 
-// crate::state::attribute::container::apptainer::ApptainerInternalApiCall::Service
-message ApptainerInternalApiCall_Service {
+// crate::state::attribute::container::apptainer::ApptainerInternalOperation::Service
+message ApptainerInternalOperation_Service {
   ServiceUnitId unit = 1;
   ServiceUnitAction action = 2;
 }
@@ -170,6 +158,12 @@ message ApptainerIsolation {
     Unit contain = 1;
     Unit contain_all = 2;
   }
+}
+
+// crate::state::attribute::container::apptainer::ApptainerOperation
+message ApptainerOperation {
+  ApptainerInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::container::apptainer::ApptainerProcess
@@ -203,14 +197,8 @@ message ApptainerServiceConfig {
   UnitRestartPolicy restart_policy = 13;
 }
 
-// crate::state::attribute::package::apt::AptApiCall
-message AptApiCall {
-  AptModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::package::apt::AptModuleInternalApiCall
-message AptModuleInternalApiCall {
+// crate::state::attribute::package::apt::AptInternalOperation
+message AptInternalOperation {
   oneof variant_kind {
     string install = 1;
     string remove = 2;
@@ -218,30 +206,36 @@ message AptModuleInternalApiCall {
   }
 }
 
-// crate::state::attribute::package::apt_repo::AptRepoApiCall
-message AptRepoApiCall {
-  AptRepoModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::package::apt::AptOperation
+message AptOperation {
+  AptInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
-// crate::state::attribute::package::apt_repo::AptRepoModuleInternalApiCall
-message AptRepoModuleInternalApiCall {
+// crate::state::attribute::package::apt_repo::AptRepoInternalOperation
+message AptRepoInternalOperation {
   oneof variant_kind {
-    AptRepoModuleInternalApiCall_WriteFile write_file = 1;
-    AptRepoModuleInternalApiCall_RemoveFile remove_file = 2;
+    AptRepoInternalOperation_WriteFile write_file = 1;
+    AptRepoInternalOperation_RemoveFile remove_file = 2;
     Unit update_cache = 3;
   }
 }
 
-// crate::state::attribute::package::apt_repo::AptRepoModuleInternalApiCall::WriteFile
-message AptRepoModuleInternalApiCall_WriteFile {
+// crate::state::attribute::package::apt_repo::AptRepoInternalOperation::WriteFile
+message AptRepoInternalOperation_WriteFile {
   string path = 1;
   string content = 2;
 }
 
-// crate::state::attribute::package::apt_repo::AptRepoModuleInternalApiCall::RemoveFile
-message AptRepoModuleInternalApiCall_RemoveFile {
+// crate::state::attribute::package::apt_repo::AptRepoInternalOperation::RemoveFile
+message AptRepoInternalOperation_RemoveFile {
   string path = 1;
+}
+
+// crate::state::attribute::package::apt_repo::AptRepoOperation
+message AptRepoOperation {
+  AptRepoInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::hosts::live::AttributeVerdict
@@ -269,6 +263,15 @@ message AttributeVerdict_Failed {
   string error = 1;
 }
 
+// crate::hosts::privilege::Become
+message Become {
+  oneof variant_kind {
+    Unit none = 1;
+    Unit sudo = 2;
+    Unit sudo_rs = 3;
+  }
+}
+
 // crate::state::attribute::container::service_unit::BindMount
 message BindMount {
   string source = 1;
@@ -285,10 +288,16 @@ message BranchSelection {
   }
 }
 
-// crate::state::attribute::shell::command::CommandApiCall
-message CommandApiCall {
+// crate::state::compliance::Change
+message Change {
+  Remediation remediation = 1;
+  InternalOperationOutcome result = 2;
+}
+
+// crate::state::attribute::shell::command::CommandOperation
+message CommandOperation {
   Parameter_String cmd = 1;
-  Privilege privilege = 2;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::container::container_spec::ContainerCommand
@@ -325,33 +334,33 @@ message ContainerVolume_Anonymous {
   string target = 1;
 }
 
-// crate::state::attribute::system::cron::CronApiCall
-message CronApiCall {
-  CronModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::system::cron::CronModuleInternalApiCall
-message CronModuleInternalApiCall {
+// crate::state::attribute::system::cron::CronInternalOperation
+message CronInternalOperation {
   oneof variant_kind {
-    CronModuleInternalApiCall_Upsert upsert = 1;
-    CronModuleInternalApiCall_Remove remove = 2;
+    CronInternalOperation_Upsert upsert = 1;
+    CronInternalOperation_Remove remove = 2;
   }
 }
 
-// crate::state::attribute::system::cron::CronModuleInternalApiCall::Upsert
-message CronModuleInternalApiCall_Upsert {
+// crate::state::attribute::system::cron::CronInternalOperation::Upsert
+message CronInternalOperation_Upsert {
   string name = 1;
   string cron_line = 2;
   optional string user = 3;
   optional string cron_file = 4;
 }
 
-// crate::state::attribute::system::cron::CronModuleInternalApiCall::Remove
-message CronModuleInternalApiCall_Remove {
+// crate::state::attribute::system::cron::CronInternalOperation::Remove
+message CronInternalOperation_Remove {
   string name = 1;
   optional string user = 2;
   optional string cron_file = 3;
+}
+
+// crate::state::attribute::system::cron::CronOperation
+message CronOperation {
+  CronInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::shared::CudaArch
@@ -375,8 +384,8 @@ message CudaVersion {
   uint32 minor = 2;
 }
 
-// crate::state::attribute::utilities::debug::DebugApiCall
-message DebugApiCall {
+// crate::state::attribute::utilities::debug::DebugOperation
+message DebugOperation {
 }
 
 // crate::state::attribute::utilities::template::DestinationFileAction
@@ -387,41 +396,35 @@ message DestinationFileAction {
   }
 }
 
-// crate::state::attribute::package::dnf_repo::DnfRepoApiCall
-message DnfRepoApiCall {
-  DnfRepoModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::package::dnf_repo::DnfRepoModuleInternalApiCall
-message DnfRepoModuleInternalApiCall {
+// crate::state::attribute::package::dnf_repo::DnfRepoInternalOperation
+message DnfRepoInternalOperation {
   oneof variant_kind {
-    DnfRepoModuleInternalApiCall_UpsertSection upsert_section = 1;
-    DnfRepoModuleInternalApiCall_RemoveSection remove_section = 2;
+    DnfRepoInternalOperation_UpsertSection upsert_section = 1;
+    DnfRepoInternalOperation_RemoveSection remove_section = 2;
   }
 }
 
-// crate::state::attribute::package::dnf_repo::DnfRepoModuleInternalApiCall::UpsertSection
-message DnfRepoModuleInternalApiCall_UpsertSection {
+// crate::state::attribute::package::dnf_repo::DnfRepoInternalOperation::UpsertSection
+message DnfRepoInternalOperation_UpsertSection {
   string file_name = 1;
   string repo_name = 2;
   string section_content = 3;
 }
 
-// crate::state::attribute::package::dnf_repo::DnfRepoModuleInternalApiCall::RemoveSection
-message DnfRepoModuleInternalApiCall_RemoveSection {
+// crate::state::attribute::package::dnf_repo::DnfRepoInternalOperation::RemoveSection
+message DnfRepoInternalOperation_RemoveSection {
   string file_name = 1;
   string repo_name = 2;
 }
 
-// crate::state::attribute::network::dns::DnsApiCall
-message DnsApiCall {
+// crate::state::attribute::package::dnf_repo::DnfRepoOperation
+message DnfRepoOperation {
+  DnfRepoInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
-// crate::state::attribute::container::docker::DockerApiCall
-message DockerApiCall {
-  DockerInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::network::dns::DnsOperation
+message DnsOperation {
 }
 
 // crate::state::attribute::container::docker::DockerAttachedNetworking
@@ -461,35 +464,35 @@ message DockerContainerConfig {
   MapOf_String_String log_options = 27;
 }
 
-// crate::state::attribute::container::docker::DockerInternalApiCall
-message DockerInternalApiCall {
+// crate::state::attribute::container::docker::DockerInternalOperation
+message DockerInternalOperation {
   oneof variant_kind {
     string pull = 1;
-    DockerInternalApiCall_Create create = 2;
-    DockerInternalApiCall_Recreate recreate = 3;
+    DockerInternalOperation_Create create = 2;
+    DockerInternalOperation_Recreate recreate = 3;
     string remove = 4;
     string start = 5;
     string stop = 6;
     string unpause = 7;
-    DockerInternalApiCall_UpdateRestartPolicy update_restart_policy = 8;
+    DockerInternalOperation_UpdateRestartPolicy update_restart_policy = 8;
   }
 }
 
-// crate::state::attribute::container::docker::DockerInternalApiCall::Create
-message DockerInternalApiCall_Create {
+// crate::state::attribute::container::docker::DockerInternalOperation::Create
+message DockerInternalOperation_Create {
   string name = 1;
   DockerContainerConfig config = 2;
 }
 
-// crate::state::attribute::container::docker::DockerInternalApiCall::Recreate
-message DockerInternalApiCall_Recreate {
+// crate::state::attribute::container::docker::DockerInternalOperation::Recreate
+message DockerInternalOperation_Recreate {
   string name = 1;
   DockerContainerConfig config = 2;
   repeated string reasons = 3;
 }
 
-// crate::state::attribute::container::docker::DockerInternalApiCall::UpdateRestartPolicy
-message DockerInternalApiCall_UpdateRestartPolicy {
+// crate::state::attribute::container::docker::DockerInternalOperation::UpdateRestartPolicy
+message DockerInternalOperation_UpdateRestartPolicy {
   string name = 1;
   RestartPolicy restart_policy = 2;
 }
@@ -503,6 +506,12 @@ message DockerNetworking {
   }
 }
 
+// crate::state::attribute::container::docker::DockerOperation
+message DockerOperation {
+  DockerInternalOperation operation = 1;
+  Become become_ = 2;
+}
+
 // crate::state::attribute::shared::DriverDistro
 message DriverDistro {
   oneof variant_kind {
@@ -514,12 +523,6 @@ message DriverDistro {
     Unit fedora = 6;
     Unit suse = 7;
   }
-}
-
-// crate::state::attribute::container::enroot::EnrootApiCall
-message EnrootApiCall {
-  EnrootInternalApiCall api_call = 1;
-  Privilege privilege = 2;
 }
 
 // crate::state::attribute::container::enroot::EnrootImage
@@ -536,32 +539,32 @@ message EnrootImportedImage {
   string path = 2;
 }
 
-// crate::state::attribute::container::enroot::EnrootInternalApiCall
-message EnrootInternalApiCall {
+// crate::state::attribute::container::enroot::EnrootInternalOperation
+message EnrootInternalOperation {
   oneof variant_kind {
     EnrootImportedImage import = 1;
-    EnrootInternalApiCall_CreateContainer create_container = 2;
-    EnrootInternalApiCall_RemoveContainer remove_container = 3;
-    EnrootInternalApiCall_WriteServiceFiles write_service_files = 4;
-    EnrootInternalApiCall_Service service = 5;
+    EnrootInternalOperation_CreateContainer create_container = 2;
+    EnrootInternalOperation_RemoveContainer remove_container = 3;
+    EnrootInternalOperation_WriteServiceFiles write_service_files = 4;
+    EnrootInternalOperation_Service service = 5;
   }
 }
 
-// crate::state::attribute::container::enroot::EnrootInternalApiCall::CreateContainer
-message EnrootInternalApiCall_CreateContainer {
+// crate::state::attribute::container::enroot::EnrootInternalOperation::CreateContainer
+message EnrootInternalOperation_CreateContainer {
   ServiceUnitId unit = 1;
   string image = 2;
   repeated string reasons = 3;
 }
 
-// crate::state::attribute::container::enroot::EnrootInternalApiCall::RemoveContainer
-message EnrootInternalApiCall_RemoveContainer {
+// crate::state::attribute::container::enroot::EnrootInternalOperation::RemoveContainer
+message EnrootInternalOperation_RemoveContainer {
   ServiceUnitId unit = 1;
   bool is_container_present = 2;
 }
 
-// crate::state::attribute::container::enroot::EnrootInternalApiCall::WriteServiceFiles
-message EnrootInternalApiCall_WriteServiceFiles {
+// crate::state::attribute::container::enroot::EnrootInternalOperation::WriteServiceFiles
+message EnrootInternalOperation_WriteServiceFiles {
   ServiceUnitId unit = 1;
   EnrootServiceConfig config = 2;
   string enroot_path = 3;
@@ -569,10 +572,16 @@ message EnrootInternalApiCall_WriteServiceFiles {
   repeated string reasons = 5;
 }
 
-// crate::state::attribute::container::enroot::EnrootInternalApiCall::Service
-message EnrootInternalApiCall_Service {
+// crate::state::attribute::container::enroot::EnrootInternalOperation::Service
+message EnrootInternalOperation_Service {
   ServiceUnitId unit = 1;
   ServiceUnitAction action = 2;
+}
+
+// crate::state::attribute::container::enroot::EnrootOperation
+message EnrootOperation {
+  EnrootInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::container::enroot::EnrootServiceConfig
@@ -593,12 +602,6 @@ message ExtraHost {
   string address = 2;
 }
 
-// crate::state::attribute::observability::fluentbit::FluentBitApiCall
-message FluentBitApiCall {
-  FluentBitInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
 // crate::state::attribute::observability::fluentbit::FluentBitConfig
 message FluentBitConfig {
   FluentBitConfigFormat format = 1;
@@ -613,26 +616,32 @@ message FluentBitConfigFormat {
   }
 }
 
-// crate::state::attribute::observability::fluentbit::FluentBitInternalApiCall
-message FluentBitInternalApiCall {
+// crate::state::attribute::observability::fluentbit::FluentBitInternalOperation
+message FluentBitInternalOperation {
   oneof variant_kind {
     AgentRepository add_repository = 1;
-    FluentBitInternalApiCall_Install install = 2;
+    FluentBitInternalOperation_Install install = 2;
     FluentBitConfig write_config = 3;
-    FluentBitInternalApiCall_Remove remove = 4;
+    FluentBitInternalOperation_Remove remove = 4;
   }
 }
 
-// crate::state::attribute::observability::fluentbit::FluentBitInternalApiCall::Install
-message FluentBitInternalApiCall_Install {
+// crate::state::attribute::observability::fluentbit::FluentBitInternalOperation::Install
+message FluentBitInternalOperation_Install {
   PackageFamily family = 1;
   AgentVersion version = 2;
   VersionChange change = 3;
 }
 
-// crate::state::attribute::observability::fluentbit::FluentBitInternalApiCall::Remove
-message FluentBitInternalApiCall_Remove {
+// crate::state::attribute::observability::fluentbit::FluentBitInternalOperation::Remove
+message FluentBitInternalOperation_Remove {
   PackageFamily family = 1;
+}
+
+// crate::state::attribute::observability::fluentbit::FluentBitOperation
+message FluentBitOperation {
+  FluentBitInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::container::container_spec::GpuList
@@ -648,24 +657,18 @@ message GpuSelection {
   }
 }
 
-// crate::state::attribute::system::group::GroupApiCall
-message GroupApiCall {
-  GroupModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::system::group::GroupModuleInternalApiCall
-message GroupModuleInternalApiCall {
+// crate::state::attribute::system::group::GroupInternalOperation
+message GroupInternalOperation {
   oneof variant_kind {
-    GroupModuleInternalApiCall_Add add = 1;
-    GroupModuleInternalApiCall_ModifyGid modify_gid = 2;
-    GroupModuleInternalApiCall_ModifyMembers modify_members = 3;
-    GroupModuleInternalApiCall_Delete delete = 4;
+    GroupInternalOperation_Add add = 1;
+    GroupInternalOperation_ModifyGid modify_gid = 2;
+    GroupInternalOperation_ModifyMembers modify_members = 3;
+    GroupInternalOperation_Delete delete = 4;
   }
 }
 
-// crate::state::attribute::system::group::GroupModuleInternalApiCall::Add
-message GroupModuleInternalApiCall_Add {
+// crate::state::attribute::system::group::GroupInternalOperation::Add
+message GroupInternalOperation_Add {
   string groupname = 1;
   optional uint32 gid = 2;
   ListOf_String members = 3;
@@ -673,22 +676,28 @@ message GroupModuleInternalApiCall_Add {
   bool local = 5;
 }
 
-// crate::state::attribute::system::group::GroupModuleInternalApiCall::ModifyGid
-message GroupModuleInternalApiCall_ModifyGid {
+// crate::state::attribute::system::group::GroupInternalOperation::ModifyGid
+message GroupInternalOperation_ModifyGid {
   string groupname = 1;
   uint32 gid = 2;
 }
 
-// crate::state::attribute::system::group::GroupModuleInternalApiCall::ModifyMembers
-message GroupModuleInternalApiCall_ModifyMembers {
+// crate::state::attribute::system::group::GroupInternalOperation::ModifyMembers
+message GroupInternalOperation_ModifyMembers {
   string groupname = 1;
   repeated string members = 2;
 }
 
-// crate::state::attribute::system::group::GroupModuleInternalApiCall::Delete
-message GroupModuleInternalApiCall_Delete {
+// crate::state::attribute::system::group::GroupInternalOperation::Delete
+message GroupInternalOperation_Delete {
   string groupname = 1;
   bool local = 2;
+}
+
+// crate::state::attribute::system::group::GroupOperation
+message GroupOperation {
+  GroupInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::container::docker::HealthCheck
@@ -717,18 +726,25 @@ message HostDevice {
 // crate::state::compliance::HostStatus
 message HostStatus {
   oneof variant_kind {
-    Unit already_compliant = 1;
-    Unit not_compliant = 2;
-    Unit reach_compliance_failed = 3;
-    Unit reach_compliance_success = 4;
-    Unit aborted = 5;
+    Unit compliant = 1;
+    Unit non_compliant = 2;
+    Unit failed = 3;
+    Unit remediated = 4;
+    Unit cancelled = 5;
   }
 }
 
-// crate::state::attribute::system::hostname::HostnameApiCall
-message HostnameApiCall {
-  HostnameModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::system::hostname::HostnameInternalOperation
+message HostnameInternalOperation {
+  oneof variant_kind {
+    HostnameInternalOperation_SetHostname set_hostname = 1;
+  }
+}
+
+// crate::state::attribute::system::hostname::HostnameInternalOperation::SetHostname
+message HostnameInternalOperation_SetHostname {
+  string name = 1;
+  HostnameMethod method = 2;
 }
 
 // crate::state::attribute::system::hostname::HostnameMethod
@@ -740,21 +756,14 @@ message HostnameMethod {
   }
 }
 
-// crate::state::attribute::system::hostname::HostnameModuleInternalApiCall
-message HostnameModuleInternalApiCall {
-  oneof variant_kind {
-    HostnameModuleInternalApiCall_SetHostname set_hostname = 1;
-  }
+// crate::state::attribute::system::hostname::HostnameOperation
+message HostnameOperation {
+  HostnameInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
-// crate::state::attribute::system::hostname::HostnameModuleInternalApiCall::SetHostname
-message HostnameModuleInternalApiCall_SetHostname {
-  string name = 1;
-  HostnameMethod method = 2;
-}
-
-// crate::hosts::managed_host::InternalApiCallOutcome
-message InternalApiCallOutcome {
+// crate::hosts::managed_host::InternalOperationOutcome
+message InternalOperationOutcome {
   oneof variant_kind {
     OptionOf_String success = 1;
     string failure = 2;
@@ -771,56 +780,50 @@ message IpcNamespace {
   }
 }
 
-// crate::state::attribute::network::iptables::IptablesApiCall
-message IptablesApiCall {
-  IptablesModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::network::iptables::IptablesModuleInternalApiCall
-message IptablesModuleInternalApiCall {
+// crate::state::attribute::network::iptables::IptablesInternalOperation
+message IptablesInternalOperation {
   oneof variant_kind {
-    IptablesModuleInternalApiCall_CreateChain create_chain = 1;
-    IptablesModuleInternalApiCall_FlushAndDeleteChain flush_and_delete_chain = 2;
-    IptablesModuleInternalApiCall_SetPolicy set_policy = 3;
-    IptablesModuleInternalApiCall_AppendRule append_rule = 4;
-    IptablesModuleInternalApiCall_InsertRule insert_rule = 5;
-    IptablesModuleInternalApiCall_DeleteRule delete_rule = 6;
+    IptablesInternalOperation_CreateChain create_chain = 1;
+    IptablesInternalOperation_FlushAndDeleteChain flush_and_delete_chain = 2;
+    IptablesInternalOperation_SetPolicy set_policy = 3;
+    IptablesInternalOperation_AppendRule append_rule = 4;
+    IptablesInternalOperation_InsertRule insert_rule = 5;
+    IptablesInternalOperation_DeleteRule delete_rule = 6;
   }
 }
 
-// crate::state::attribute::network::iptables::IptablesModuleInternalApiCall::CreateChain
-message IptablesModuleInternalApiCall_CreateChain {
+// crate::state::attribute::network::iptables::IptablesInternalOperation::CreateChain
+message IptablesInternalOperation_CreateChain {
   string binary = 1;
   string table_arg = 2;
   string chain = 3;
 }
 
-// crate::state::attribute::network::iptables::IptablesModuleInternalApiCall::FlushAndDeleteChain
-message IptablesModuleInternalApiCall_FlushAndDeleteChain {
+// crate::state::attribute::network::iptables::IptablesInternalOperation::FlushAndDeleteChain
+message IptablesInternalOperation_FlushAndDeleteChain {
   string binary = 1;
   string table_arg = 2;
   string chain = 3;
 }
 
-// crate::state::attribute::network::iptables::IptablesModuleInternalApiCall::SetPolicy
-message IptablesModuleInternalApiCall_SetPolicy {
+// crate::state::attribute::network::iptables::IptablesInternalOperation::SetPolicy
+message IptablesInternalOperation_SetPolicy {
   string binary = 1;
   string table_arg = 2;
   string chain = 3;
   string policy = 4;
 }
 
-// crate::state::attribute::network::iptables::IptablesModuleInternalApiCall::AppendRule
-message IptablesModuleInternalApiCall_AppendRule {
+// crate::state::attribute::network::iptables::IptablesInternalOperation::AppendRule
+message IptablesInternalOperation_AppendRule {
   string binary = 1;
   string table_arg = 2;
   string chain = 3;
   string rule_args = 4;
 }
 
-// crate::state::attribute::network::iptables::IptablesModuleInternalApiCall::InsertRule
-message IptablesModuleInternalApiCall_InsertRule {
+// crate::state::attribute::network::iptables::IptablesInternalOperation::InsertRule
+message IptablesInternalOperation_InsertRule {
   string binary = 1;
   string table_arg = 2;
   string chain = 3;
@@ -828,20 +831,18 @@ message IptablesModuleInternalApiCall_InsertRule {
   string rule_args = 5;
 }
 
-// crate::state::attribute::network::iptables::IptablesModuleInternalApiCall::DeleteRule
-message IptablesModuleInternalApiCall_DeleteRule {
+// crate::state::attribute::network::iptables::IptablesInternalOperation::DeleteRule
+message IptablesInternalOperation_DeleteRule {
   string binary = 1;
   string table_arg = 2;
   string chain = 3;
   string rule_args = 4;
 }
 
-// crate::task::Job
-message Job {
-  oneof variant_kind {
-    Unit assess = 1;
-    Unit reach = 2;
-  }
+// crate::state::attribute::network::iptables::IptablesOperation
+message IptablesOperation {
+  IptablesInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::shared::KernelModuleFlavor
@@ -868,77 +869,77 @@ message Line_RegexpWithBackrefs {
   string content_to_insert = 2;
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileApiCall
-message LineInFileApiCall {
-  string file_path = 1;
-  Line line = 2;
-  LineInFileModuleInternalApiCall api_call = 3;
-  Privilege privilege = 4;
-}
-
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall
-message LineInFileModuleInternalApiCall {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation
+message LineInFileInternalOperation {
   oneof variant_kind {
-    LineInFileModuleInternalApiCall_InsertTop insert_top = 1;
-    LineInFileModuleInternalApiCall_InsertBottom insert_bottom = 2;
-    LineInFileModuleInternalApiCall_InsertAfterLine insert_after_line = 3;
-    LineInFileModuleInternalApiCall_InsertBeforeLine insert_before_line = 4;
-    LineInFileModuleInternalApiCall_ReplaceLine replace_line = 5;
-    LineInFileModuleInternalApiCall_ReplaceWithBackrefs replace_with_backrefs = 6;
-    LineInFileModuleInternalApiCall_DeleteLines delete_lines = 7;
-    LineInFileModuleInternalApiCall_DeleteByRegexp delete_by_regexp = 8;
-    LineInFileModuleInternalApiCall_CreateFile create_file = 9;
+    LineInFileInternalOperation_InsertTop insert_top = 1;
+    LineInFileInternalOperation_InsertBottom insert_bottom = 2;
+    LineInFileInternalOperation_InsertAfterLine insert_after_line = 3;
+    LineInFileInternalOperation_InsertBeforeLine insert_before_line = 4;
+    LineInFileInternalOperation_ReplaceLine replace_line = 5;
+    LineInFileInternalOperation_ReplaceWithBackrefs replace_with_backrefs = 6;
+    LineInFileInternalOperation_DeleteLines delete_lines = 7;
+    LineInFileInternalOperation_DeleteByRegexp delete_by_regexp = 8;
+    LineInFileInternalOperation_CreateFile create_file = 9;
   }
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::InsertTop
-message LineInFileModuleInternalApiCall_InsertTop {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::InsertTop
+message LineInFileInternalOperation_InsertTop {
   string line_content = 1;
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::InsertBottom
-message LineInFileModuleInternalApiCall_InsertBottom {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::InsertBottom
+message LineInFileInternalOperation_InsertBottom {
   string line_content = 1;
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::InsertAfterLine
-message LineInFileModuleInternalApiCall_InsertAfterLine {
-  string line_content = 1;
-  uint64 line_number = 2;
-}
-
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::InsertBeforeLine
-message LineInFileModuleInternalApiCall_InsertBeforeLine {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::InsertAfterLine
+message LineInFileInternalOperation_InsertAfterLine {
   string line_content = 1;
   uint64 line_number = 2;
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::ReplaceLine
-message LineInFileModuleInternalApiCall_ReplaceLine {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::InsertBeforeLine
+message LineInFileInternalOperation_InsertBeforeLine {
   string line_content = 1;
   uint64 line_number = 2;
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::ReplaceWithBackrefs
-message LineInFileModuleInternalApiCall_ReplaceWithBackrefs {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::ReplaceLine
+message LineInFileInternalOperation_ReplaceLine {
+  string line_content = 1;
+  uint64 line_number = 2;
+}
+
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::ReplaceWithBackrefs
+message LineInFileInternalOperation_ReplaceWithBackrefs {
   string line_content = 1;
   uint64 line_number = 2;
   string regexp = 3;
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::DeleteLines
-message LineInFileModuleInternalApiCall_DeleteLines {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::DeleteLines
+message LineInFileInternalOperation_DeleteLines {
   repeated uint64 line_numbers = 1;
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::DeleteByRegexp
-message LineInFileModuleInternalApiCall_DeleteByRegexp {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::DeleteByRegexp
+message LineInFileInternalOperation_DeleteByRegexp {
   string regexp = 1;
 }
 
-// crate::state::attribute::utilities::lineinfile::LineInFileModuleInternalApiCall::CreateFile
-message LineInFileModuleInternalApiCall_CreateFile {
+// crate::state::attribute::utilities::lineinfile::LineInFileInternalOperation::CreateFile
+message LineInFileInternalOperation_CreateFile {
   string line_content = 1;
+}
+
+// crate::state::attribute::utilities::lineinfile::LineInFileOperation
+message LineInFileOperation {
+  string file_path = 1;
+  Line line = 2;
+  LineInFileInternalOperation operation = 3;
+  Become become_ = 4;
 }
 
 // crate::hosts::live::LiveEvent
@@ -951,7 +952,7 @@ message LiveEvent {
     LiveEvent_CommandStarted command_started = 5;
     LiveEvent_Output output = 6;
     LiveEvent_CommandFinished command_finished = 7;
-    Unit aborted = 8;
+    Unit cancelled = 8;
     LiveEvent_Dropped dropped = 9;
   }
 }
@@ -977,7 +978,7 @@ message LiveEvent_RemediationStarted {
 // crate::hosts::live::LiveEvent::RemediationFinished
 message LiveEvent_RemediationFinished {
   uint64 index = 1;
-  InternalApiCallOutcome outcome = 2;
+  InternalOperationOutcome outcome = 2;
 }
 
 // crate::hosts::live::LiveEvent::CommandStarted
@@ -1008,7 +1009,7 @@ message LiveEvent_Dropped {
 message LiveUpdate {
   string run_id = 1;
   string host_id = 2;
-  Job job = 3;
+  Mode mode = 3;
   uint64 seq = 4;
   Timestamp at = 5;
   LiveEvent event = 6;
@@ -1017,7 +1018,7 @@ message LiveUpdate {
 // crate::state::compliance::ManagedHostStatus
 message ManagedHostStatus {
   HostStatus state = 1;
-  ListOf_Action actions_taken = 2;
+  ListOf_Change changes = 2;
 }
 
 // crate::state::attribute::container::container_spec::MemorySize
@@ -1026,52 +1027,54 @@ message MemorySize {
   int64 bytes = 2;
 }
 
+// crate::task::Mode
+message Mode {
+  oneof variant_kind {
+    Unit assess = 1;
+    Unit apply = 2;
+  }
+}
+
 // crate::state::attribute::container::container_spec::NetworkList
 message NetworkList {
   repeated string f0 = 1;
 }
 
-// crate::state::attribute::observability::node_exporter::NodeExporterApiCall
-message NodeExporterApiCall {
-  NodeExporterInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::observability::node_exporter::NodeExporterInternalApiCall
-message NodeExporterInternalApiCall {
+// crate::state::attribute::observability::node_exporter::NodeExporterInternalOperation
+message NodeExporterInternalOperation {
   oneof variant_kind {
     Unit create_user = 1;
-    NodeExporterInternalApiCall_Install install = 2;
+    NodeExporterInternalOperation_Install install = 2;
     string create_textfile_directory = 3;
-    NodeExporterInternalApiCall_WriteUnit write_unit = 4;
+    NodeExporterInternalOperation_WriteUnit write_unit = 4;
     Unit uninstall = 5;
   }
 }
 
-// crate::state::attribute::observability::node_exporter::NodeExporterInternalApiCall::Install
-message NodeExporterInternalApiCall_Install {
+// crate::state::attribute::observability::node_exporter::NodeExporterInternalOperation::Install
+message NodeExporterInternalOperation_Install {
   AgentVersion version = 1;
   ReleaseArch arch = 2;
   VersionChange change = 3;
 }
 
-// crate::state::attribute::observability::node_exporter::NodeExporterInternalApiCall::WriteUnit
-message NodeExporterInternalApiCall_WriteUnit {
+// crate::state::attribute::observability::node_exporter::NodeExporterInternalOperation::WriteUnit
+message NodeExporterInternalOperation_WriteUnit {
   string content = 1;
 }
 
-// crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitApiCall
-message NvidiaContainerToolkitApiCall {
-  NvidiaContainerToolkitInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::observability::node_exporter::NodeExporterOperation
+message NodeExporterOperation {
+  NodeExporterInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
-// crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitInternalApiCall
-message NvidiaContainerToolkitInternalApiCall {
+// crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitInternalOperation
+message NvidiaContainerToolkitInternalOperation {
   oneof variant_kind {
     PackageFamily add_repository = 1;
-    NvidiaContainerToolkitInternalApiCall_Install install = 2;
-    NvidiaContainerToolkitInternalApiCall_RemovePackages remove_packages = 3;
+    NvidiaContainerToolkitInternalOperation_Install install = 2;
+    NvidiaContainerToolkitInternalOperation_RemovePackages remove_packages = 3;
     ContainerRuntime configure_runtime = 4;
     Unit refresh_cdi_spec = 5;
     Unit disable_cdi_refresh = 6;
@@ -1079,149 +1082,149 @@ message NvidiaContainerToolkitInternalApiCall {
   }
 }
 
-// crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitInternalApiCall::Install
-message NvidiaContainerToolkitInternalApiCall_Install {
+// crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitInternalOperation::Install
+message NvidiaContainerToolkitInternalOperation_Install {
   PackageFamily family = 1;
   ToolkitVersion version = 2;
   repeated string upgrades = 3;
   repeated string downgrades = 4;
 }
 
-// crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitInternalApiCall::RemovePackages
-message NvidiaContainerToolkitInternalApiCall_RemovePackages {
+// crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitInternalOperation::RemovePackages
+message NvidiaContainerToolkitInternalOperation_RemovePackages {
   PackageFamily family = 1;
   repeated string packages = 2;
 }
 
-// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverApiCall
-message NvidiaDriverApiCall {
-  NvidiaDriverInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::gpu::nvidia_container_toolkit::NvidiaContainerToolkitOperation
+message NvidiaContainerToolkitOperation {
+  NvidiaContainerToolkitInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
-// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalApiCall
-message NvidiaDriverInternalApiCall {
+// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalOperation
+message NvidiaDriverInternalOperation {
   oneof variant_kind {
     CudaRepository add_repository = 1;
-    NvidiaDriverInternalApiCall_SelectBranch select_branch = 2;
-    NvidiaDriverInternalApiCall_RemoveDriver remove_driver = 3;
-    NvidiaDriverInternalApiCall_InstallDriver install_driver = 4;
-    NvidiaDriverInternalApiCall_InstallCudaToolkit install_cuda_toolkit = 5;
-    NvidiaDriverInternalApiCall_LoadKernelModule load_kernel_module = 6;
+    NvidiaDriverInternalOperation_SelectBranch select_branch = 2;
+    NvidiaDriverInternalOperation_RemoveDriver remove_driver = 3;
+    NvidiaDriverInternalOperation_InstallDriver install_driver = 4;
+    NvidiaDriverInternalOperation_InstallCudaToolkit install_cuda_toolkit = 5;
+    NvidiaDriverInternalOperation_LoadKernelModule load_kernel_module = 6;
     bool set_persistence_mode = 7;
   }
 }
 
-// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalApiCall::SelectBranch
-message NvidiaDriverInternalApiCall_SelectBranch {
+// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalOperation::SelectBranch
+message NvidiaDriverInternalOperation_SelectBranch {
   DriverDistro distro = 1;
   BranchSelection selection = 2;
   repeated string undo = 3;
 }
 
-// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalApiCall::RemoveDriver
-message NvidiaDriverInternalApiCall_RemoveDriver {
+// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalOperation::RemoveDriver
+message NvidiaDriverInternalOperation_RemoveDriver {
   DriverDistro distro = 1;
   repeated string packages = 2;
   string reason = 3;
 }
 
-// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalApiCall::InstallDriver
-message NvidiaDriverInternalApiCall_InstallDriver {
+// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalOperation::InstallDriver
+message NvidiaDriverInternalOperation_InstallDriver {
   PackageFamily family = 1;
   repeated string packages = 2;
 }
 
-// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalApiCall::InstallCudaToolkit
-message NvidiaDriverInternalApiCall_InstallCudaToolkit {
+// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalOperation::InstallCudaToolkit
+message NvidiaDriverInternalOperation_InstallCudaToolkit {
   PackageFamily family = 1;
   CudaVersion version = 2;
 }
 
-// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalApiCall::LoadKernelModule
-message NvidiaDriverInternalApiCall_LoadKernelModule {
+// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverInternalOperation::LoadKernelModule
+message NvidiaDriverInternalOperation_LoadKernelModule {
   KernelModuleFlavor flavor = 1;
   optional uint32 branch = 2;
   string reason = 3;
 }
 
-// crate::state::attribute::ai::ollama::OllamaApiCall
-message OllamaApiCall {
-  OllamaModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::gpu::nvidia_driver::NvidiaDriverOperation
+message NvidiaDriverOperation {
+  NvidiaDriverInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
-// crate::state::attribute::ai::ollama::OllamaModuleInternalApiCall
-message OllamaModuleInternalApiCall {
+// crate::state::attribute::ai::ollama::OllamaInternalOperation
+message OllamaInternalOperation {
   oneof variant_kind {
     Unit install = 1;
-    OllamaModuleInternalApiCall_Uninstall uninstall = 2;
-    OllamaModuleInternalApiCall_PullModel pull_model = 3;
-    OllamaModuleInternalApiCall_RemoveModel remove_model = 4;
-    OllamaModuleInternalApiCall_WriteApiConfig write_api_config = 5;
+    OllamaInternalOperation_Uninstall uninstall = 2;
+    OllamaInternalOperation_PullModel pull_model = 3;
+    OllamaInternalOperation_RemoveModel remove_model = 4;
+    OllamaInternalOperation_WriteApiConfig write_api_config = 5;
     Unit restart_service = 6;
     Unit upgrade = 7;
-    OllamaModuleInternalApiCall_SetVersion set_version = 8;
+    OllamaInternalOperation_SetVersion set_version = 8;
   }
 }
 
-// crate::state::attribute::ai::ollama::OllamaModuleInternalApiCall::Uninstall
-message OllamaModuleInternalApiCall_Uninstall {
+// crate::state::attribute::ai::ollama::OllamaInternalOperation::Uninstall
+message OllamaInternalOperation_Uninstall {
   string binary_path = 1;
 }
 
-// crate::state::attribute::ai::ollama::OllamaModuleInternalApiCall::PullModel
-message OllamaModuleInternalApiCall_PullModel {
+// crate::state::attribute::ai::ollama::OllamaInternalOperation::PullModel
+message OllamaInternalOperation_PullModel {
   string name = 1;
   optional string host = 2;
 }
 
-// crate::state::attribute::ai::ollama::OllamaModuleInternalApiCall::RemoveModel
-message OllamaModuleInternalApiCall_RemoveModel {
+// crate::state::attribute::ai::ollama::OllamaInternalOperation::RemoveModel
+message OllamaInternalOperation_RemoveModel {
   string name = 1;
   optional string host = 2;
 }
 
-// crate::state::attribute::ai::ollama::OllamaModuleInternalApiCall::WriteApiConfig
-message OllamaModuleInternalApiCall_WriteApiConfig {
+// crate::state::attribute::ai::ollama::OllamaInternalOperation::WriteApiConfig
+message OllamaInternalOperation_WriteApiConfig {
   string content = 1;
 }
 
-// crate::state::attribute::ai::ollama::OllamaModuleInternalApiCall::SetVersion
-message OllamaModuleInternalApiCall_SetVersion {
+// crate::state::attribute::ai::ollama::OllamaInternalOperation::SetVersion
+message OllamaInternalOperation_SetVersion {
   string version = 1;
 }
 
-// crate::state::attribute::ai::onnx::OnnxApiCall
-message OnnxApiCall {
-  OnnxModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::ai::ollama::OllamaOperation
+message OllamaOperation {
+  OllamaInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
-// crate::state::attribute::ai::onnx::OnnxModuleInternalApiCall
-message OnnxModuleInternalApiCall {
+// crate::state::attribute::ai::onnx::OnnxInternalOperation
+message OnnxInternalOperation {
   oneof variant_kind {
-    OnnxModuleInternalApiCall_InstallRuntime install_runtime = 1;
-    OnnxModuleInternalApiCall_RemoveRuntime remove_runtime = 2;
+    OnnxInternalOperation_InstallRuntime install_runtime = 1;
+    OnnxInternalOperation_RemoveRuntime remove_runtime = 2;
   }
 }
 
-// crate::state::attribute::ai::onnx::OnnxModuleInternalApiCall::InstallRuntime
-message OnnxModuleInternalApiCall_InstallRuntime {
+// crate::state::attribute::ai::onnx::OnnxInternalOperation::InstallRuntime
+message OnnxInternalOperation_InstallRuntime {
   optional string version = 1;
   bool gpu = 2;
   string python = 3;
 }
 
-// crate::state::attribute::ai::onnx::OnnxModuleInternalApiCall::RemoveRuntime
-message OnnxModuleInternalApiCall_RemoveRuntime {
+// crate::state::attribute::ai::onnx::OnnxInternalOperation::RemoveRuntime
+message OnnxInternalOperation_RemoveRuntime {
   string python = 1;
 }
 
-// crate::state::attribute::observability::otel_collector::OtelCollectorApiCall
-message OtelCollectorApiCall {
-  OtelCollectorInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::ai::onnx::OnnxOperation
+message OnnxOperation {
+  OnnxInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::observability::otel_collector::OtelCollectorDistribution
@@ -1232,17 +1235,17 @@ message OtelCollectorDistribution {
   }
 }
 
-// crate::state::attribute::observability::otel_collector::OtelCollectorInternalApiCall
-message OtelCollectorInternalApiCall {
+// crate::state::attribute::observability::otel_collector::OtelCollectorInternalOperation
+message OtelCollectorInternalOperation {
   oneof variant_kind {
-    OtelCollectorInternalApiCall_Install install = 1;
-    OtelCollectorInternalApiCall_WriteConfig write_config = 2;
-    OtelCollectorInternalApiCall_Remove remove = 3;
+    OtelCollectorInternalOperation_Install install = 1;
+    OtelCollectorInternalOperation_WriteConfig write_config = 2;
+    OtelCollectorInternalOperation_Remove remove = 3;
   }
 }
 
-// crate::state::attribute::observability::otel_collector::OtelCollectorInternalApiCall::Install
-message OtelCollectorInternalApiCall_Install {
+// crate::state::attribute::observability::otel_collector::OtelCollectorInternalOperation::Install
+message OtelCollectorInternalOperation_Install {
   PackageFamily family = 1;
   OtelCollectorDistribution distribution = 2;
   AgentVersion version = 3;
@@ -1250,16 +1253,22 @@ message OtelCollectorInternalApiCall_Install {
   VersionChange change = 5;
 }
 
-// crate::state::attribute::observability::otel_collector::OtelCollectorInternalApiCall::WriteConfig
-message OtelCollectorInternalApiCall_WriteConfig {
+// crate::state::attribute::observability::otel_collector::OtelCollectorInternalOperation::WriteConfig
+message OtelCollectorInternalOperation_WriteConfig {
   OtelCollectorDistribution distribution = 1;
   string content = 2;
 }
 
-// crate::state::attribute::observability::otel_collector::OtelCollectorInternalApiCall::Remove
-message OtelCollectorInternalApiCall_Remove {
+// crate::state::attribute::observability::otel_collector::OtelCollectorInternalOperation::Remove
+message OtelCollectorInternalOperation_Remove {
   PackageFamily family = 1;
   repeated string packages = 2;
+}
+
+// crate::state::attribute::observability::otel_collector::OtelCollectorOperation
+message OtelCollectorOperation {
+  OtelCollectorInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::hosts::live::OutputStream
@@ -1279,14 +1288,8 @@ message PackageFamily {
   }
 }
 
-// crate::state::attribute::package::pacman::PacmanApiCall
-message PacmanApiCall {
-  PacmanModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::package::pacman::PacmanModuleInternalApiCall
-message PacmanModuleInternalApiCall {
+// crate::state::attribute::package::pacman::PacmanInternalOperation
+message PacmanInternalOperation {
   oneof variant_kind {
     string install = 1;
     string remove = 2;
@@ -1294,7 +1297,13 @@ message PacmanModuleInternalApiCall {
   }
 }
 
-// crate::state::expected_state::Parameter
+// crate::state::attribute::package::pacman::PacmanOperation
+message PacmanOperation {
+  PacmanInternalOperation operation = 1;
+  Become become_ = 2;
+}
+
+// crate::state::desired_state::Parameter
 message Parameter_String {
   oneof variant_kind {
     string clear = 1;
@@ -1302,15 +1311,9 @@ message Parameter_String {
   }
 }
 
-// crate::state::attribute::utilities::ping::PingApiCall
-message PingApiCall {
-  Privilege privilege = 1;
-}
-
-// crate::state::attribute::container::podman::PodmanApiCall
-message PodmanApiCall {
-  PodmanInternalApiCall api_call = 1;
-  Privilege privilege = 2;
+// crate::state::attribute::utilities::ping::PingOperation
+message PingOperation {
+  Become become_ = 1;
 }
 
 // crate::state::attribute::container::podman::PodmanAttachedNetworking
@@ -1347,12 +1350,12 @@ message PodmanContainerConfig {
   MapOf_String_String log_options = 22;
 }
 
-// crate::state::attribute::container::podman::PodmanInternalApiCall
-message PodmanInternalApiCall {
+// crate::state::attribute::container::podman::PodmanInternalOperation
+message PodmanInternalOperation {
   oneof variant_kind {
     string pull = 1;
-    PodmanInternalApiCall_Create create = 2;
-    PodmanInternalApiCall_Recreate recreate = 3;
+    PodmanInternalOperation_Create create = 2;
+    PodmanInternalOperation_Recreate recreate = 3;
     string remove = 4;
     string start = 5;
     string stop = 6;
@@ -1360,14 +1363,14 @@ message PodmanInternalApiCall {
   }
 }
 
-// crate::state::attribute::container::podman::PodmanInternalApiCall::Create
-message PodmanInternalApiCall_Create {
+// crate::state::attribute::container::podman::PodmanInternalOperation::Create
+message PodmanInternalOperation_Create {
   string name = 1;
   PodmanContainerConfig config = 2;
 }
 
-// crate::state::attribute::container::podman::PodmanInternalApiCall::Recreate
-message PodmanInternalApiCall_Recreate {
+// crate::state::attribute::container::podman::PodmanInternalOperation::Recreate
+message PodmanInternalOperation_Recreate {
   string name = 1;
   PodmanContainerConfig config = 2;
   repeated string reasons = 3;
@@ -1380,6 +1383,12 @@ message PodmanNetworking {
     Unit isolated = 2;
     PodmanAttachedNetworking attached = 3;
   }
+}
+
+// crate::state::attribute::container::podman::PodmanOperation
+message PodmanOperation {
+  PodmanInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::container::podman::PodmanPlacement
@@ -1421,15 +1430,6 @@ message PrivateIpc {
   MemorySize shm_size = 1;
 }
 
-// crate::hosts::privilege::Privilege
-message Privilege {
-  oneof variant_kind {
-    Unit none = 1;
-    Unit with_sudo = 2;
-    Unit with_sudo_rs = 3;
-  }
-}
-
 // crate::state::attribute::container::container_spec::PublishedPort
 message PublishedPort {
   string spec = 1;
@@ -1463,7 +1463,7 @@ message RegentError {
     string failed_tcp_binding = 6;
     string failed_task_dry_run = 7;
     string failed_dry_run_evaluation = 8;
-    string failed_to_apply_expected_state = 9;
+    string failed_to_apply_desired_state = 9;
     string failed_to_get_secret = 10;
     string failure_to_consider_context = 11;
     string missing_initialization = 12;
@@ -1472,7 +1472,7 @@ message RegentError {
     string work_flow_not_followed = 15;
     string wrong_initialization = 16;
     string any_other_error = 17;
-    string incoherent_expected_state = 18;
+    string incoherent_desired_state = 18;
     string internal_logic_error = 19;
     Unit not_connected_to_host = 20;
     string problem_with_host_connection = 21;
@@ -1486,11 +1486,11 @@ message RegentError {
   }
 }
 
-// crate::task::RegentTaskResult
-message RegentTaskResult {
+// crate::task::RegentTaskReport
+message RegentTaskReport {
   string idempotency_key = 1;
   string host_id = 2;
-  Job job = 3;
+  Mode mode = 3;
   Timestamp started_at = 4;
   Timestamp finished_at = 5;
   oneof outcome {
@@ -1511,37 +1511,37 @@ message ReleaseArch {
 message Remediation {
   oneof variant_kind {
     string none = 1;
-    PacmanApiCall pacman = 2;
-    AptApiCall apt = 3;
-    AptRepoApiCall apt_repo = 4;
-    YumDnfApiCall yum_dnf = 5;
-    DnfRepoApiCall dnf_repo = 6;
-    DnsApiCall dns = 7;
-    LineInFileApiCall line_in_file = 8;
-    DebugApiCall debug = 9;
-    PingApiCall ping = 10;
-    ServiceApiCall service = 11;
-    CommandApiCall command = 12;
-    UserApiCall user = 13;
-    GroupApiCall group = 14;
-    CronApiCall cron = 15;
-    HostnameApiCall hostname = 16;
-    IptablesApiCall iptables = 17;
-    OllamaApiCall ollama = 18;
-    OnnxApiCall onnx = 19;
-    TemplateApiCall template = 20;
-    DockerApiCall docker = 21;
-    PodmanApiCall podman = 22;
-    ApptainerApiCall apptainer = 23;
-    EnrootApiCall enroot = 24;
-    NvidiaDriverApiCall nvidia_driver = 25;
-    NvidiaContainerToolkitApiCall nvidia_container_toolkit = 26;
-    AppleMpsApiCall apple_mps = 27;
-    StorageApiCall storage = 28;
-    FluentBitApiCall fluent_bit = 29;
-    NodeExporterApiCall node_exporter = 30;
-    OtelCollectorApiCall otel_collector = 31;
-    AlloyApiCall alloy = 32;
+    PacmanOperation pacman = 2;
+    AptOperation apt = 3;
+    AptRepoOperation apt_repo = 4;
+    YumDnfOperation yum_dnf = 5;
+    DnfRepoOperation dnf_repo = 6;
+    DnsOperation dns = 7;
+    LineInFileOperation line_in_file = 8;
+    DebugOperation debug = 9;
+    PingOperation ping = 10;
+    ServiceOperation service = 11;
+    CommandOperation command = 12;
+    UserOperation user = 13;
+    GroupOperation group = 14;
+    CronOperation cron = 15;
+    HostnameOperation hostname = 16;
+    IptablesOperation iptables = 17;
+    OllamaOperation ollama = 18;
+    OnnxOperation onnx = 19;
+    TemplateOperation template = 20;
+    DockerOperation docker = 21;
+    PodmanOperation podman = 22;
+    ApptainerOperation apptainer = 23;
+    EnrootOperation enroot = 24;
+    NvidiaDriverOperation nvidia_driver = 25;
+    NvidiaContainerToolkitOperation nvidia_container_toolkit = 26;
+    AppleMpsOperation apple_mps = 27;
+    StorageOperation storage = 28;
+    FluentBitOperation fluent_bit = 29;
+    NodeExporterOperation node_exporter = 30;
+    OtelCollectorOperation otel_collector = 31;
+    AlloyOperation alloy = 32;
   }
 }
 
@@ -1570,12 +1570,6 @@ message SecretReference {
   optional string provider = 2;
 }
 
-// crate::state::attribute::system::service::ServiceApiCall
-message ServiceApiCall {
-  ServiceModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
 // crate::state::attribute::container::service_unit::ServiceEngine
 message ServiceEngine {
   oneof variant_kind {
@@ -1584,8 +1578,8 @@ message ServiceEngine {
   }
 }
 
-// crate::state::attribute::system::service::ServiceModuleInternalApiCall
-message ServiceModuleInternalApiCall {
+// crate::state::attribute::system::service::ServiceInternalOperation
+message ServiceInternalOperation {
   oneof variant_kind {
     string start = 1;
     string stop = 2;
@@ -1594,6 +1588,12 @@ message ServiceModuleInternalApiCall {
     string enable = 5;
     string disable = 6;
   }
+}
+
+// crate::state::attribute::system::service::ServiceOperation
+message ServiceOperation {
+  ServiceInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::container::service_unit::ServiceUnitAction
@@ -1617,17 +1617,17 @@ message ServiceUnitId {
   UnitScope scope = 3;
 }
 
-// crate::state::attribute::system::storage::StorageApiCall
-message StorageApiCall {
-  StorageTarget target = 1;
-  Threshold threshold = 2;
-  StorageModuleInternalApiCall api_call = 3;
-  Privilege privilege = 4;
+// crate::state::attribute::system::storage::StorageInternalOperation
+message StorageInternalOperation {
+  repeated string cleanup = 1;
 }
 
-// crate::state::attribute::system::storage::StorageModuleInternalApiCall
-message StorageModuleInternalApiCall {
-  repeated string cleanup = 1;
+// crate::state::attribute::system::storage::StorageOperation
+message StorageOperation {
+  StorageTarget target = 1;
+  Threshold threshold = 2;
+  StorageInternalOperation operation = 3;
+  Become become_ = 4;
 }
 
 // crate::state::attribute::system::storage::StorageTarget
@@ -1638,13 +1638,13 @@ message StorageTarget {
   }
 }
 
-// crate::state::attribute::utilities::template::TemplateApiCall
-message TemplateApiCall {
+// crate::state::attribute::utilities::template::TemplateOperation
+message TemplateOperation {
   TemplateOrigin template = 1;
   string destination = 2;
   DestinationFileAction destination_action = 3;
   MapOf_String_String context = 4;
-  Privilege privilege = 5;
+  Become become_ = 5;
 }
 
 // crate::state::attribute::utilities::template::TemplateOrigin
@@ -1690,23 +1690,17 @@ message UnitScope {
   }
 }
 
-// crate::state::attribute::system::user::UserApiCall
-message UserApiCall {
-  UserModuleInternalApiCall api_call = 1;
-  Privilege privilege = 2;
-}
-
-// crate::state::attribute::system::user::UserModuleInternalApiCall
-message UserModuleInternalApiCall {
+// crate::state::attribute::system::user::UserInternalOperation
+message UserInternalOperation {
   oneof variant_kind {
-    UserModuleInternalApiCall_Add add = 1;
-    UserModuleInternalApiCall_Modify modify = 2;
-    UserModuleInternalApiCall_Delete delete = 3;
+    UserInternalOperation_Add add = 1;
+    UserInternalOperation_Modify modify = 2;
+    UserInternalOperation_Delete delete = 3;
   }
 }
 
-// crate::state::attribute::system::user::UserModuleInternalApiCall::Add
-message UserModuleInternalApiCall_Add {
+// crate::state::attribute::system::user::UserInternalOperation::Add
+message UserInternalOperation_Add {
   string username = 1;
   optional uint32 uid = 2;
   optional string group = 3;
@@ -1719,8 +1713,8 @@ message UserModuleInternalApiCall_Add {
   bool create_home = 10;
 }
 
-// crate::state::attribute::system::user::UserModuleInternalApiCall::Modify
-message UserModuleInternalApiCall_Modify {
+// crate::state::attribute::system::user::UserInternalOperation::Modify
+message UserInternalOperation_Modify {
   string username = 1;
   optional uint32 uid = 2;
   optional string group = 3;
@@ -1732,10 +1726,16 @@ message UserModuleInternalApiCall_Modify {
   optional string password = 9;
 }
 
-// crate::state::attribute::system::user::UserModuleInternalApiCall::Delete
-message UserModuleInternalApiCall_Delete {
+// crate::state::attribute::system::user::UserInternalOperation::Delete
+message UserInternalOperation_Delete {
   string username = 1;
   bool remove_home = 2;
+}
+
+// crate::state::attribute::system::user::UserOperation
+message UserOperation {
+  UserInternalOperation operation = 1;
+  Become become_ = 2;
 }
 
 // crate::state::attribute::observability::VersionChange
@@ -1747,15 +1747,8 @@ message VersionChange {
   }
 }
 
-// crate::state::attribute::package::yumdnf::YumDnfApiCall
-message YumDnfApiCall {
-  YumDnfModuleInternalApiCall api_call = 1;
-  RedHatFlavoredPackageManager package_manager = 2;
-  Privilege privilege = 3;
-}
-
-// crate::state::attribute::package::yumdnf::YumDnfModuleInternalApiCall
-message YumDnfModuleInternalApiCall {
+// crate::state::attribute::package::yumdnf::YumDnfInternalOperation
+message YumDnfInternalOperation {
   oneof variant_kind {
     string install = 1;
     string remove = 2;
@@ -1763,9 +1756,11 @@ message YumDnfModuleInternalApiCall {
   }
 }
 
-// wrapper for a nested container
-message ListOf_Action {
-  repeated Action items = 1;
+// crate::state::attribute::package::yumdnf::YumDnfOperation
+message YumDnfOperation {
+  YumDnfInternalOperation operation = 1;
+  RedHatFlavoredPackageManager package_manager = 2;
+  Become become_ = 3;
 }
 
 // wrapper for a nested container
@@ -1776,6 +1771,11 @@ message ListOf_BindMount {
 // wrapper for a nested container
 message ListOf_Capability {
   repeated string items = 1;
+}
+
+// wrapper for a nested container
+message ListOf_Change {
+  repeated Change items = 1;
 }
 
 // wrapper for a nested container

@@ -13,9 +13,9 @@
 //! - `SshoqTlsConfig::known_hosts_file(path)`: trust pinned certificates
 //! - `SshoqTlsConfig::custom(known_hosts_file, additional_roots)`: known_hosts + DER root certs
 
-use regent_sdk::hosts::handlers::ConnectionMethod;
-use regent_sdk::hosts::handlers::sshoq::{SshoqAuth, SshoqAuthReference, SshoqTlsConfig};
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::Connection;
+use regent_sdk::hosts::transports::sshoq::{SshoqAuth, SshoqAuthReference, SshoqTlsConfig};
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder, SecretReference};
 
 #[tokio::main]
@@ -79,7 +79,7 @@ async fn main() {
     let _managed_host = ManagedHostBuilder::new(
         "<host-id>",
         "<sshoq-server-address>", // e.g. "example.com" or "example.com:4433"
-        Some(ConnectionMethod::Sshoq(_auth_insecure)),
+        Some(Connection::Sshoq(_auth_insecure)),
     )
     .build(Some(secrets_providers_pool))
     .await

@@ -1,9 +1,9 @@
-use regent_sdk::attribute::utilities::lineinfile::LineInFileExpectedState;
-use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
+use regent_sdk::attribute::utilities::lineinfile::LineInFileDesiredState;
 use regent_sdk::hosts::inventory::Inventory;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::{Connection, TargetUser};
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder, SecretReference};
-use regent_sdk::{Attribute, ExpectedState, Privilege};
+use regent_sdk::{Attribute, Become, DesiredState};
 use std::collections::HashMap;
 
 #[tokio::main]
@@ -13,7 +13,7 @@ async fn main() {
     let managed_host = ManagedHostBuilder::new(
         "my_managed_host",
         "localhost",
-        Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+        Some(Connection::Localhost(TargetUser::current_user())),
     );
 
     let mut inventory = Inventory::from(
@@ -37,47 +37,47 @@ async fn main() {
     // Each line of the file comes from a different provider
     let conf_file = "~/.my_app_conf_file";
 
-    let first_line_from_aws = LineInFileExpectedState::present_at_top(
+    let first_line_from_aws = LineInFileDesiredState::present_at_top(
         conf_file,
-        LineInFileExpectedState::raw_line_from_secret(SecretReference::from_provider(
+        LineInFileDesiredState::raw_line_from_secret(SecretReference::from_provider(
             "arn:aws:secretsmanager:eu-central-1:123456789:secret:MY_TOKEN_CONTENT-xyz",
             &aws_secretsmanager_prod_account,
         )),
         None,
     );
 
-    let second_line_from_gcp = LineInFileExpectedState::present_at_bottom(
+    let second_line_from_gcp = LineInFileDesiredState::present_at_bottom(
         conf_file,
-        LineInFileExpectedState::raw_line_from_secret(SecretReference::from_provider(
+        LineInFileDesiredState::raw_line_from_secret(SecretReference::from_provider(
             "projects/123456789123/secrets/MY_VERY_LONG_TOKEN/versions/latest",
             &gcp_secretmanager_regent_project,
         )),
         None,
     );
 
-    let third_line_from_env_var = LineInFileExpectedState::present_at_bottom(
+    let third_line_from_env_var = LineInFileDesiredState::present_at_bottom(
         conf_file,
-        LineInFileExpectedState::raw_line_from_secret(SecretReference::from_provider(
+        LineInFileDesiredState::raw_line_from_secret(SecretReference::from_provider(
             "THIRD_LINE_CONTENT",
             &default_secrets_provider,
         )),
         None,
     );
 
-    let expected_state = ExpectedState::new()
+    let desired_state = DesiredState::new()
         .with_attribute(Attribute::lineinfile(
             first_line_from_aws,
-            Privilege::None,
+            Become::None,
             Some("first line from AWS...".to_string()),
         ))
         .with_attribute(Attribute::lineinfile(
             second_line_from_gcp,
-            Privilege::None,
+            Become::None,
             Some("...second line from GCP...".to_string()),
         ))
         .with_attribute(Attribute::lineinfile(
             third_line_from_env_var,
-            Privilege::None,
+            Become::None,
             Some("...and the 3rd line taken out of an environment variable".to_string()),
         ))
         .build();
@@ -89,10 +89,10 @@ async fn main() {
         .build()
         .unwrap();
 
-    let mut living_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
+    let mut connected_inventory = inventory.init(Some(secrets_providers_pool)).await.unwrap();
 
-    living_inventory
-        .reach_compliance(&expected_state)
+    connected_inventory
+        .apply_desired_state(&desired_state)
         .await
         .unwrap();
 }

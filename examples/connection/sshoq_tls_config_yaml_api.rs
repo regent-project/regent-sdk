@@ -7,13 +7,13 @@
 //!
 //! ```yaml
 //! # Username + password (secret reference to a Credentials YAML file)
-//! HostConnectionMethod: !Sshoq
+//! Connection: !Sshoq
 //!   AuthMethod: !UsernamePassword
 //!     SecRef: /path/to/credentials/secret
 //!     Provider: files
 //!
 //! # SSH private key (username + secret reference to a key file)
-//! HostConnectionMethod: !Sshoq
+//! Connection: !Sshoq
 //!   AuthMethod: !Key
 //!     Username: alice
 //!     Key:
@@ -21,7 +21,7 @@
 //!       Provider: files
 //!
 //! # Raw bearer token (e.g. OIDC ID token)
-//! HostConnectionMethod: !Sshoq
+//! Connection: !Sshoq
 //!   AuthMethod: !BearerToken
 //!     SecRef: /path/to/oidc/token
 //!     Provider: files
@@ -30,7 +30,7 @@
 //! # Optional fields
 //!
 //! ```yaml
-//! HostConnectionMethod: !Sshoq
+//! Connection: !Sshoq
 //!   AuthMethod: !UsernamePassword
 //!     SecRef: /path/to/credentials/secret
 //!     Provider: files
@@ -67,7 +67,7 @@ async fn main() {
     let yaml_password = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !UsernamePassword
     SecRef: /path/to/credentials/secret
     Provider: files
@@ -77,7 +77,7 @@ HostConnectionMethod: !Sshoq
     let yaml_key = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !Key
     Username: alice
     Key:
@@ -89,7 +89,7 @@ HostConnectionMethod: !Sshoq
     let yaml_token = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !BearerToken
     SecRef: /path/to/oidc/token
     Provider: files
@@ -100,7 +100,7 @@ HostConnectionMethod: !Sshoq
     let yaml_path = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !UsernamePassword
     SecRef: /path/to/credentials/secret
     Provider: files
@@ -113,7 +113,7 @@ HostConnectionMethod: !Sshoq
     let yaml_insecure = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !UsernamePassword
     SecRef: /path/to/credentials/secret
     Provider: files
@@ -124,7 +124,7 @@ HostConnectionMethod: !Sshoq
     let yaml_known_hosts = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !UsernamePassword
     SecRef: /path/to/credentials/secret
     Provider: files
@@ -135,7 +135,7 @@ HostConnectionMethod: !Sshoq
     let yaml_custom = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !UsernamePassword
     SecRef: /path/to/credentials/secret
     Provider: files
@@ -151,7 +151,7 @@ HostConnectionMethod: !Sshoq
     let yaml_full = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !UsernamePassword
     SecRef: /path/to/credentials/secret
     Provider: files

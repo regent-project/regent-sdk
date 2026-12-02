@@ -5,29 +5,28 @@ use axum::{Router, extract::State, routing::get};
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
 use serde::Serialize;
 
-use regent_sdk::{ExpectedState, ManagedHost};
+use regent_sdk::{DesiredState, ManagedHost};
 
 #[tokio::main]
 async fn main() {
     // Build up the expected configuration of this host.
     // You can fetch this from a remote location (http endpoint, git, ftp...).
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: http_service_up_and_running
-    Privilege: !None
+    Become: !None
     Detail: !Service
       Name: httpd
       State: Started
       Enabled: true
 "#;
 
-    let localhost_expected_state =
-        ExpectedState::from_raw_yaml(expected_state_description).unwrap();
+    let localhost_desired_state = DesiredState::from_raw_yaml(desired_state_description).unwrap();
 
     let host_description = r#"---
 Id: local_server
 Endpoint: localhost
-HostConnectionMethod: !Localhost
+Connection: !Localhost
   UserKind: CurrentUser
 "#;
 
@@ -39,7 +38,7 @@ HostConnectionMethod: !Localhost
 
     let app_state = AppState {
         managed_host: localhost_manager,
-        expected_state: localhost_expected_state,
+        desired_state: localhost_desired_state,
     };
 
     let api_app = Router::new()
@@ -78,13 +77,13 @@ struct HealthCheckResponse {
 #[derive(Serialize)]
 enum HostStatus {
     Compliant,
-    NotCompliant,
+    NonCompliant,
 }
 
 #[derive(Clone)]
 struct AppState {
     managed_host: ManagedHost,
-    expected_state: ExpectedState,
+    desired_state: DesiredState,
 }
 
 impl AppState {
@@ -93,7 +92,7 @@ impl AppState {
     ) -> Result<(StatusCode, HealthCheckResponse), String> {
         match self
             .managed_host
-            .assess_compliance(&self.expected_state, true)
+            .assess_compliance(&self.desired_state, true)
             .await
         {
             Ok(compliance_status) => {
@@ -101,7 +100,7 @@ impl AppState {
                     .format("%Y-%m-%dT%H:%M:%S+00:00")
                     .to_string();
 
-                if compliance_status.is_already_compliant() {
+                if compliance_status.is_compliant() {
                     Ok((
                         StatusCode::OK,
                         HealthCheckResponse {
@@ -121,7 +120,7 @@ impl AppState {
                         StatusCode::UNPROCESSABLE_ENTITY,
                         HealthCheckResponse {
                             date,
-                            status: HostStatus::NotCompliant,
+                            status: HostStatus::NonCompliant,
                             remediations: remediations_display,
                         },
                     ))

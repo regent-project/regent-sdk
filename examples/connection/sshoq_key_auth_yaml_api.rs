@@ -6,7 +6,7 @@
 //! The private key is retrieved from a secret provider (e.g. a file on disk)
 //! and used to sign a JWT bearer token for authentication.
 
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder};
 
@@ -20,7 +20,7 @@ async fn main() {
     let host_description = r#"---
 Id: <host-id>
 Endpoint: <sshoq-server-address>
-HostConnectionMethod: !Sshoq
+Connection: !Sshoq
   AuthMethod: !Key
     Username: alice
     Key:
@@ -39,21 +39,21 @@ HostConnectionMethod: !Sshoq
 
     assert!(managed_host.connect().await.is_ok());
 
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: httpd service is active and enabled
-    Privilege: !None
+    Become: !None
     Detail: !Service
       Name: httpd
       State: Started
       Enabled: true
 "#;
 
-    let expected_state = ExpectedState::from_raw_yaml(expected_state_description).unwrap();
+    let desired_state = DesiredState::from_raw_yaml(desired_state_description).unwrap();
 
-    match managed_host.assess_compliance(&expected_state, true).await {
+    match managed_host.assess_compliance(&desired_state, true).await {
         Ok(compliance_status) => {
-            if compliance_status.is_already_compliant() {
+            if compliance_status.is_compliant() {
                 println!("Congratulations, host is already compliant !");
             } else {
                 println!(

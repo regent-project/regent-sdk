@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for ServiceApiCall {
-    type Out = crate::proto::ServiceApiCall;
+impl crate::proto::convert::IntoProtoValue for ServiceOperation {
+    type Out = crate::proto::ServiceOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::ServiceApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::ServiceOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for ServiceApiCall {
-    type In = ::protobuf::View<'a, crate::proto::ServiceApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for ServiceOperation {
+    type In = ::protobuf::View<'a, crate::proto::ServiceOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "ServiceApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "ServiceOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "ServiceApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "ServiceOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for ServiceApiCall {
+impl crate::proto::convert::ProtoSample for ServiceOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for ServiceApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_service_api_call() {
-    for sample in <ServiceApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_service_operation() {
+    for sample in <ServiceOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for ServiceModuleInternalApiCall {
-    type Out = crate::proto::ServiceModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for ServiceInternalOperation {
+    type Out = crate::proto::ServiceInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::ServiceModuleInternalApiCall::new();
+        let mut m = crate::proto::ServiceInternalOperation::new();
         match self {
             Self::Start(a0) => m.set_start(::std::clone::Clone::clone(a0)),
             Self::Stop(a0) => m.set_stop(::std::clone::Clone::clone(a0)),
@@ -78,9 +78,9 @@ impl crate::proto::convert::IntoProtoValue for ServiceModuleInternalApiCall {
     }
 }
 
-impl ServiceModuleInternalApiCall {
+impl ServiceInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::ServiceModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::ServiceInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.start_opt() {
             return ::std::result::Result::Ok(Self::Start(crate::proto::convert::string_from(x)?));
@@ -105,20 +105,20 @@ impl ServiceModuleInternalApiCall {
             )?));
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "ServiceModuleInternalApiCall",
+            "ServiceInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for ServiceModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::ServiceModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for ServiceInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::ServiceInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for ServiceModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for ServiceInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Start(::std::string::String::from("sample")));
@@ -133,9 +133,8 @@ impl crate::proto::convert::ProtoSample for ServiceModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_service_module_internal_api_call() {
-    for sample in
-        <ServiceModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+fn proto_roundtrip_service_internal_operation() {
+    for sample in <ServiceInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

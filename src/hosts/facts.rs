@@ -2,31 +2,30 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::hosts::handlers::HostHandler;
+use crate::hosts::transports::Transport;
 
-use crate::{Privilege, RegentError};
+use crate::{Become, RegentError};
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
-pub struct HostProperties {
+pub struct HostFacts {
     os_kind: OsKind,
     hostname: Option<String>,
 }
 
-impl HostProperties {
-    pub async fn collect_dynamically<Handler: HostHandler>(
-        host_handler: &mut Handler,
-    ) -> Result<HostProperties, RegentError> {
-        if !host_handler.is_connected().await {
+impl HostFacts {
+    pub async fn collect_dynamically<Handler: Transport>(
+        transport: &mut Handler,
+    ) -> Result<HostFacts, RegentError> {
+        if !transport.is_connected().await {
             return Err(RegentError::NotConnectedToHost);
         }
 
         let mut os_kind = OsKind::Unknown;
 
         // Linux & FreeBSD -> try to get file /etc/os-release
-        if let Ok(os_release_file_content) = host_handler
-            .get_file(PathBuf::from("/etc/os-release"))
-            .await
+        if let Ok(os_release_file_content) =
+            transport.get_file(PathBuf::from("/etc/os-release")).await
         {
             let content = String::from_utf8_lossy(&os_release_file_content);
             for line in content.lines() {
@@ -60,7 +59,7 @@ impl HostProperties {
                             LinuxFlavor::Debian
                         };
 
-                        let init_system = Self::detect_init_system(host_handler).await;
+                        let init_system = Self::detect_init_system(transport).await;
                         os_kind = OsKind::Linux(LinuxSpecifics {
                             linux_flavor,
                             init_system,
@@ -75,7 +74,7 @@ impl HostProperties {
         // OsKind still unknown, trying to detect Windows -> run "systeminfo"
         #[cfg(feature = "windows")]
         if let OsKind::Unknown = os_kind {
-            if let Ok(cmd_result) = host_handler.run_windows_command("systeminfo").await {
+            if let Ok(cmd_result) = transport.run_windows_command("systeminfo").await {
                 if cmd_result.stdout.contains("Microsoft Windows") {
                     os_kind = OsKind::Windows(WindowsSpecifics);
                 }
@@ -84,8 +83,8 @@ impl HostProperties {
 
         // OsKind still unknown, trying to detect MacOS -> run "sw_vers -productName"
         if let OsKind::Unknown = os_kind {
-            if let Ok(cmd_result) = host_handler
-                .run_command("sw_vers -productName", &Privilege::None)
+            if let Ok(cmd_result) = transport
+                .run_command("sw_vers -productName", &Become::None)
                 .await
             {
                 if cmd_result.stdout.contains("macOS") {
@@ -94,9 +93,9 @@ impl HostProperties {
             }
         }
 
-        let hostname = Self::collect_hostname(host_handler, os_kind.clone()).await;
+        let hostname = Self::collect_hostname(transport, os_kind.clone()).await;
 
-        Ok(HostProperties { os_kind, hostname })
+        Ok(HostFacts { os_kind, hostname })
     }
 
     pub fn os_kind(&self) -> &OsKind {
@@ -107,15 +106,15 @@ impl HostProperties {
         &self.hostname
     }
 
-    async fn collect_hostname<Handler: HostHandler>(
-        host_handler: &mut Handler,
+    async fn collect_hostname<Handler: Transport>(
+        transport: &mut Handler,
         os_kind: OsKind,
     ) -> Option<String> {
         match os_kind {
             OsKind::Unknown => None,
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => {
-                let cmd_result = host_handler.run_windows_command("hostname").await.ok()?;
+                let cmd_result = transport.run_windows_command("hostname").await.ok()?;
                 if cmd_result.return_code == 0 {
                     Some(cmd_result.stdout.trim().to_string())
                 } else {
@@ -124,7 +123,7 @@ impl HostProperties {
             }
             OsKind::Linux(_) | OsKind::FreeBsd(_) | OsKind::MacOs(_) => {
                 if let Ok(hostname_file_content) =
-                    host_handler.get_file(PathBuf::from("/etc/hostname")).await
+                    transport.get_file(PathBuf::from("/etc/hostname")).await
                 {
                     Some(
                         String::from_utf8_lossy(&hostname_file_content)
@@ -132,8 +131,8 @@ impl HostProperties {
                             .to_string(),
                     )
                 } else {
-                    let cmd_result = host_handler
-                        .run_command("hostname", &Privilege::None)
+                    let cmd_result = transport
+                        .run_command("hostname", &Become::None)
                         .await
                         .ok()?;
                     if cmd_result.return_code == 0 {
@@ -146,9 +145,9 @@ impl HostProperties {
         }
     }
 
-    async fn detect_init_system<Handler: HostHandler>(host_handler: &mut Handler) -> InitSystem {
+    async fn detect_init_system<Handler: Transport>(transport: &mut Handler) -> InitSystem {
         // Check for systemd by looking for the /run/systemd/system directory
-        if host_handler
+        if transport
             .get_file(PathBuf::from("/run/systemd/system"))
             .await
             .is_ok()
@@ -157,8 +156,8 @@ impl HostProperties {
         }
 
         // Alternative check: see if systemd is PID 1
-        if let Ok(cmd_result) = host_handler
-            .run_command("ps -p 1 -o comm=", &Privilege::None)
+        if let Ok(cmd_result) = transport
+            .run_command("ps -p 1 -o comm=", &Become::None)
             .await
         {
             if cmd_result.return_code == 0 {

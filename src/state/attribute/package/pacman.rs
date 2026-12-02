@@ -1,6 +1,6 @@
 //! Pacman package management attribute
 //!
-//! This module provides the `PacmanExpectedState` type for managing Arch Linux packages
+//! This module provides the `PacmanDesiredState` type for managing Arch Linux packages
 //! using the pacman package manager.
 //!
 //! **Compatible OS:** Linux (Arch-based distributions)
@@ -10,20 +10,20 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::package::pacman::PacmanExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::package::pacman::PacmanDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Install a package
-//! let pkg = PacmanExpectedState::package_present("nginx");
+//! let pkg = PacmanDesiredState::package_present("nginx");
 //!
 //! // Remove a package
-//! let pkg = PacmanExpectedState::package_absent("nginx");
+//! let pkg = PacmanDesiredState::package_absent("nginx");
 //!
 //! // Trigger a full system upgrade
-//! let upgrade = PacmanExpectedState::system_upgrade();
+//! let upgrade = PacmanDesiredState::system_upgrade();
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::pacman(pkg, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::pacman(pkg, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -32,7 +32,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Nginx package must be present
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Pacman
 //!       Package: nginx
 //!       State: Present
@@ -43,40 +43,40 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: System must be up to date
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Pacman
 //!       SystemUpgrade
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
-use crate::state::attribute::package::PackageExpectedState;
+use crate::state::attribute::Transport;
+use crate::state::attribute::package::PackageState;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum PacmanModuleInternalApiCall {
+pub enum PacmanInternalOperation {
     Install(String),
     Remove(String),
     Upgrade,
 }
 
-impl std::fmt::Display for PacmanModuleInternalApiCall {
+impl std::fmt::Display for PacmanInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PacmanModuleInternalApiCall::Install(package) => write!(f, "install {}", package),
-            PacmanModuleInternalApiCall::Remove(package) => write!(f, "remove {}", package),
-            PacmanModuleInternalApiCall::Upgrade => write!(f, "upgrade"),
+            PacmanInternalOperation::Install(package) => write!(f, "install {}", package),
+            PacmanInternalOperation::Remove(package) => write!(f, "remove {}", package),
+            PacmanInternalOperation::Upgrade => write!(f, "upgrade"),
         }
     }
 }
@@ -85,17 +85,17 @@ impl std::fmt::Display for PacmanModuleInternalApiCall {
 #[serde(rename_all_fields = "PascalCase")]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum PacmanExpectedState {
+pub enum PacmanDesiredState {
     /// Perform a full system upgrade (pacman -Syu)
     SystemUpgrade,
     #[serde(untagged)]
     PackageState {
         package: String,
-        state: PackageExpectedState,
+        state: PackageState,
     },
 }
 
-impl Timeout for PacmanExpectedState {
+impl Timeout for PacmanDesiredState {
     fn default_timeout(&self) -> Duration {
         match self {
             Self::SystemUpgrade => Duration::from_secs(300),
@@ -107,43 +107,40 @@ impl Timeout for PacmanExpectedState {
     }
 }
 
-impl PacmanExpectedState {
-    pub fn system_upgrade() -> PacmanExpectedState {
-        PacmanExpectedState::SystemUpgrade
+impl PacmanDesiredState {
+    pub fn system_upgrade() -> PacmanDesiredState {
+        PacmanDesiredState::SystemUpgrade
     }
 
-    pub fn package_state(package: &str, state: PackageExpectedState) -> PacmanExpectedState {
-        PacmanExpectedState::PackageState {
+    pub fn package_state(package: &str, state: PackageState) -> PacmanDesiredState {
+        PacmanDesiredState::PackageState {
             package: package.to_string(),
             state,
         }
     }
 
-    pub fn package_present(package: &str) -> PacmanExpectedState {
-        PacmanExpectedState::PackageState {
+    pub fn package_present(package: &str) -> PacmanDesiredState {
+        PacmanDesiredState::PackageState {
             package: package.to_string(),
-            state: PackageExpectedState::Present,
+            state: PackageState::Present,
         }
     }
 
-    pub fn package_absent(package: &str) -> PacmanExpectedState {
-        PacmanExpectedState::PackageState {
+    pub fn package_absent(package: &str) -> PacmanDesiredState {
+        PacmanDesiredState::PackageState {
             package: package.to_string(),
-            state: PackageExpectedState::Absent,
+            state: PackageState::Absent,
         }
     }
 }
 
-impl Check for PacmanExpectedState {
+impl Check for PacmanDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(LinuxSpecifics {
                 linux_flavor: LinuxFlavor::Arch,
                 ..
@@ -156,20 +153,20 @@ impl Check for PacmanExpectedState {
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for PacmanExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for PacmanDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        if !host_handler
-            .is_this_command_available("pacman", &Privilege::None)
+        if !transport
+            .is_this_command_available("pacman", &Become::None)
             .await
             .unwrap()
         {
@@ -183,33 +180,32 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PacmanExpectedState {
         match &self {
             Self::SystemUpgrade => {
                 // No cheap probe for pending upgrades - always remediate
-                remediations.push(Remediation::Pacman(PacmanApiCall::from(
-                    PacmanModuleInternalApiCall::Upgrade,
-                    privilege.clone(),
+                remediations.push(Remediation::Pacman(PacmanOperation::from(
+                    PacmanInternalOperation::Upgrade,
+                    r#become.clone(),
                 )));
             }
             Self::PackageState {
                 package,
-                state: expected_state,
+                state: desired_state,
             } => {
-                let package_is_currently_installed =
-                    is_package_installed(host_handler, package).await;
+                let package_is_currently_installed = is_package_installed(transport, package).await;
 
-                match (package_is_currently_installed, expected_state) {
-                    (true, PackageExpectedState::Present) => {}
-                    (true, PackageExpectedState::Absent) => {
-                        remediations.push(Remediation::Pacman(PacmanApiCall::from(
-                            PacmanModuleInternalApiCall::Remove(package.clone()),
-                            privilege.clone(),
+                match (package_is_currently_installed, desired_state) {
+                    (true, PackageState::Present) => {}
+                    (true, PackageState::Absent) => {
+                        remediations.push(Remediation::Pacman(PacmanOperation::from(
+                            PacmanInternalOperation::Remove(package.clone()),
+                            r#become.clone(),
                         )));
                     }
-                    (false, PackageExpectedState::Present) => {
-                        remediations.push(Remediation::Pacman(PacmanApiCall::from(
-                            PacmanModuleInternalApiCall::Install(package.clone()),
-                            privilege.clone(),
+                    (false, PackageState::Present) => {
+                        remediations.push(Remediation::Pacman(PacmanOperation::from(
+                            PacmanInternalOperation::Install(package.clone()),
+                            r#become.clone(),
                         )));
                     }
-                    (false, PackageExpectedState::Absent) => {}
+                    (false, PackageState::Absent) => {}
                 }
             }
         }
@@ -225,21 +221,18 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PacmanExpectedState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PacmanApiCall {
-    pub api_call: PacmanModuleInternalApiCall,
-    privilege: Privilege,
+pub struct PacmanOperation {
+    pub operation: PacmanInternalOperation,
+    r#become: Become,
 }
 
-impl Check for PacmanApiCall {
+impl Check for PacmanOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(LinuxSpecifics {
                 linux_flavor: LinuxFlavor::Arch,
                 ..
@@ -252,80 +245,75 @@ impl Check for PacmanApiCall {
     }
 }
 
-impl PacmanApiCall {
+impl PacmanOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            PacmanModuleInternalApiCall::Install(package_name) => {
+        match &self.operation {
+            PacmanInternalOperation::Install(package_name) => {
                 format!("Install - {}", package_name)
             }
-            PacmanModuleInternalApiCall::Remove(package_name) => {
+            PacmanInternalOperation::Remove(package_name) => {
                 format!("Remove - {}", package_name)
             }
-            PacmanModuleInternalApiCall::Upgrade => String::from("Upgrade"),
+            PacmanInternalOperation::Upgrade => String::from("Upgrade"),
         }
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for PacmanApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for PacmanOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let (cmd, privilege, package_name) = match &self.api_call {
-            PacmanModuleInternalApiCall::Install(package_name) => (
+        let (cmd, r#become, package_name) = match &self.operation {
+            PacmanInternalOperation::Install(package_name) => (
                 format!("pacman --noconfirm -S {}", package_name),
-                &self.privilege,
+                &self.r#become,
                 Some(package_name.clone()),
             ),
-            PacmanModuleInternalApiCall::Remove(package_name) => (
+            PacmanInternalOperation::Remove(package_name) => (
                 format!("pacman --noconfirm -R {}", package_name),
-                &self.privilege,
+                &self.r#become,
                 Some(package_name.clone()),
             ),
-            PacmanModuleInternalApiCall::Upgrade => {
-                ("pacman -Syu".to_string(), &self.privilege, None)
-            }
+            PacmanInternalOperation::Upgrade => ("pacman -Syu".to_string(), &self.r#become, None),
         };
 
-        let cmd_result = host_handler
-            .run_command(cmd.as_str(), privilege)
-            .await
-            .unwrap();
+        let cmd_result = transport.run_command(cmd.as_str(), r#become).await.unwrap();
 
         if cmd_result.return_code == 0 {
             if let Some(pkg_name) = &package_name {
-                let verification_result = match &self.api_call {
-                    PacmanModuleInternalApiCall::Install(_) => {
-                        is_package_installed(host_handler, pkg_name).await
+                let verification_result = match &self.operation {
+                    PacmanInternalOperation::Install(_) => {
+                        is_package_installed(transport, pkg_name).await
                     }
-                    PacmanModuleInternalApiCall::Remove(_) => {
-                        !is_package_installed(host_handler, pkg_name).await
+                    PacmanInternalOperation::Remove(_) => {
+                        !is_package_installed(transport, pkg_name).await
                     }
-                    PacmanModuleInternalApiCall::Upgrade => {
+                    PacmanInternalOperation::Upgrade => {
                         // System-wide operation - no per-package post-verification
                         true
                     }
                 };
 
                 if verification_result {
-                    Ok(InternalApiCallOutcome::Success(None))
+                    Ok(InternalOperationOutcome::Success(None))
                 } else {
-                    Ok(InternalApiCallOutcome::Failure(format!(
+                    Ok(InternalOperationOutcome::Failure(format!(
                         "Command succeeded but post-verification failed: package {} state does not match expected",
                         pkg_name
                     )))
                 }
             } else {
-                Ok(InternalApiCallOutcome::Success(None))
+                Ok(InternalOperationOutcome::Success(None))
             }
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "RC : {}, STDOUT : {}, STDERR : {}",
                 cmd_result.return_code, cmd_result.stdout, cmd_result.stderr
             )))
@@ -333,23 +321,20 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for PacmanApiCall {
     }
 }
 
-impl PacmanApiCall {
-    fn from(api_call: PacmanModuleInternalApiCall, privilege: Privilege) -> PacmanApiCall {
-        PacmanApiCall {
-            api_call,
-            privilege,
+impl PacmanOperation {
+    fn from(operation: PacmanInternalOperation, r#become: Become) -> PacmanOperation {
+        PacmanOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-async fn is_package_installed<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    package: &str,
-) -> bool {
-    let test = host_handler
+async fn is_package_installed<Handler: Transport>(transport: &mut Handler, package: &str) -> bool {
+    let test = transport
         .run_command(
             format!("LC_ALL=en_US.UTF-8 pacman -Q -i {}", package).as_str(),
-            &Privilege::None,
+            &Become::None,
         )
         .await
         .unwrap();
@@ -374,25 +359,25 @@ mod tests {
 - SystemUpgrade
     ";
 
-        let attributes: Vec<PacmanExpectedState> = yaml_serde::from_str(raw_attributes).unwrap();
+        let attributes: Vec<PacmanDesiredState> = yaml_serde::from_str(raw_attributes).unwrap();
 
         assert_eq!(
             attributes[0],
-            PacmanExpectedState::PackageState {
+            PacmanDesiredState::PackageState {
                 package: "apache".to_string(),
-                state: PackageExpectedState::Present
+                state: PackageState::Present
             }
         );
 
         assert_eq!(
             attributes[1],
-            PacmanExpectedState::PackageState {
+            PacmanDesiredState::PackageState {
                 package: "apache".to_string(),
-                state: PackageExpectedState::Absent
+                state: PackageState::Absent
             }
         );
 
-        assert_eq!(attributes[2], PacmanExpectedState::SystemUpgrade);
+        assert_eq!(attributes[2], PacmanDesiredState::SystemUpgrade);
     }
 
     #[test]
@@ -400,20 +385,20 @@ mod tests {
         let raw_attribute = "---
 Package: apache
     ";
-        assert!(yaml_serde::from_str::<PacmanExpectedState>(raw_attribute).is_err());
+        assert!(yaml_serde::from_str::<PacmanDesiredState>(raw_attribute).is_err());
 
         let raw_attribute = "---
 Package:
 State: Absent
     ";
-        assert!(yaml_serde::from_str::<PacmanExpectedState>(raw_attribute).is_err());
+        assert!(yaml_serde::from_str::<PacmanDesiredState>(raw_attribute).is_err());
 
         let raw_attribute = "---
 Package: apache
 State: Absent
 unknown_key: unknown_value
     ";
-        assert!(yaml_serde::from_str::<PacmanExpectedState>(raw_attribute).is_err());
+        assert!(yaml_serde::from_str::<PacmanDesiredState>(raw_attribute).is_err());
     }
 }
 

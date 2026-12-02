@@ -1,6 +1,6 @@
 //! Cron job management attribute
 //!
-//! This module provides the `CronExpectedState` type for managing cron jobs
+//! This module provides the `CronDesiredState` type for managing cron jobs
 //! on Unix-like systems, supporting both user crontabs and system cron.d files.
 //!
 //! **Compatible OS:** Linux (all distributions)
@@ -11,23 +11,23 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::system::cron::{
-//!     CronCommand, CronExpectedState, CronSchedule, CronSpecialTime, CronTarget,
+//!     CronCommand, CronDesiredState, CronSchedule, CronSpecialTime, CronTarget,
 //! };
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Schedule a daily backup job for the current user's crontab
-//! let backup = CronExpectedState::daily("backup", "/usr/local/bin/backup.sh");
+//! let backup = CronDesiredState::daily("backup", "/usr/local/bin/backup.sh");
 //!
 //! // Schedule a weekly cleanup job in /etc/cron.d/cleanup_jobs, run as a specific user
-//! let cleanup = CronExpectedState::weekly("cleanup", "/usr/local/bin/cleanup.sh")
+//! let cleanup = CronDesiredState::weekly("cleanup", "/usr/local/bin/cleanup.sh")
 //!     .in_cron_d_file("backupuser", "cleanup_jobs");
 //!
 //! // Schedule a job at boot in the crontab of a specific user
-//! let warmup = CronExpectedState::at_reboot("warmup", "/usr/local/bin/warmup.sh")
+//! let warmup = CronDesiredState::at_reboot("warmup", "/usr/local/bin/warmup.sh")
 //!     .in_crontab_of("appuser");
 //!
 //! // Custom schedules and absent jobs use the explicit form
-//! let report = CronExpectedState::present(
+//! let report = CronDesiredState::present(
 //!     CronSchedule::Custom {
 //!         minute: Some("30".to_string()),
 //!         hour: Some("2".to_string()),
@@ -41,7 +41,7 @@
 //! );
 //!
 //! // Ensure a cron job is absent
-//! let remove_old_job = CronExpectedState::absent(
+//! let remove_old_job = CronDesiredState::absent(
 //!     CronSchedule::SpecialTime(CronSpecialTime::Daily),
 //!     CronCommand::Any,
 //!     Some("old_job".to_string()),
@@ -49,12 +49,12 @@
 //! )
 //! .in_crontab_of("user");
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::cron(backup, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::cron(cleanup, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::cron(warmup, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::cron(report, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::cron(remove_old_job, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::cron(backup, Become::Sudo, None))
+//!     .with_attribute(Attribute::cron(cleanup, Become::Sudo, None))
+//!     .with_attribute(Attribute::cron(warmup, Become::Sudo, None))
+//!     .with_attribute(Attribute::cron(report, Become::Sudo, None))
+//!     .with_attribute(Attribute::cron(remove_old_job, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -64,7 +64,7 @@
 //! Attributes:
 //!   # User crontab example
 //!   - Name: Daily backup job must be present
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Cron
 //!       Name: backup
 //!       Job: /usr/local/bin/backup.sh
@@ -73,7 +73,7 @@
 //!
 //!   # System cron.d file example
 //!   - Name: Weekly cleanup job must be present
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Cron
 //!       Name: cleanup
 //!       Job: /usr/local/bin/cleanup.sh
@@ -82,7 +82,7 @@
 //!
 //!   # Ensure a job is absent
 //!   - Name: Old job must be absent
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Cron
 //!       Name: old_job
 //!       State: !Absent
@@ -99,16 +99,16 @@
 /// For system-wide cron jobs, use `CronTarget::CronDFile(user, filename)` to specify a file in /etc/cron.d/.
 /// For user-specific jobs, use `CronTarget::Crontab(user)` to specify the username (or None for current user).
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -118,7 +118,7 @@ const REGENT_MARKER_PREFIX: &str = "# regent: ";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum CronExpectedStatus {
+pub enum CronState {
     Present,
     Absent,
 }
@@ -211,33 +211,33 @@ pub enum CronTarget {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct CronExpectedState {
+pub struct CronDesiredState {
     schedule: CronSchedule,
     /// Command to execute
     command: CronCommand,
-    state: CronExpectedStatus,
+    state: CronState,
     /// Unique identifier for this cron job (used in marker comment)
     name: Option<String>,
     target: CronTarget,
 }
 
-impl Timeout for CronExpectedState {
+impl Timeout for CronDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(5)
     }
 }
 
-impl CronExpectedState {
+impl CronDesiredState {
     pub fn absent(
         schedule: CronSchedule,
         command: CronCommand,
         name: Option<String>,
         target: CronTarget,
-    ) -> CronExpectedState {
-        CronExpectedState {
+    ) -> CronDesiredState {
+        CronDesiredState {
             schedule,
             command,
-            state: CronExpectedStatus::Absent,
+            state: CronState::Absent,
             name,
             target,
         }
@@ -248,11 +248,11 @@ impl CronExpectedState {
         command: CronCommand,
         name: Option<String>,
         target: CronTarget,
-    ) -> CronExpectedState {
-        CronExpectedState {
+    ) -> CronDesiredState {
+        CronDesiredState {
             schedule,
             command,
-            state: CronExpectedStatus::Present,
+            state: CronState::Present,
             name,
             target,
         }
@@ -261,32 +261,32 @@ impl CronExpectedState {
     // --- Present jobs on a special time, in the current user's crontab ---
 
     /// Create a job run once at boot time (`@reboot`)
-    pub fn at_reboot(name: &str, command: &str) -> CronExpectedState {
+    pub fn at_reboot(name: &str, command: &str) -> CronDesiredState {
         Self::present_on_special_time(name, command, CronSpecialTime::Reboot)
     }
 
     /// Create a job run once an hour (`@hourly`)
-    pub fn hourly(name: &str, command: &str) -> CronExpectedState {
+    pub fn hourly(name: &str, command: &str) -> CronDesiredState {
         Self::present_on_special_time(name, command, CronSpecialTime::Hourly)
     }
 
     /// Create a job run once a day at midnight (`@daily`)
-    pub fn daily(name: &str, command: &str) -> CronExpectedState {
+    pub fn daily(name: &str, command: &str) -> CronDesiredState {
         Self::present_on_special_time(name, command, CronSpecialTime::Daily)
     }
 
     /// Create a job run once a week at midnight on Sunday (`@weekly`)
-    pub fn weekly(name: &str, command: &str) -> CronExpectedState {
+    pub fn weekly(name: &str, command: &str) -> CronDesiredState {
         Self::present_on_special_time(name, command, CronSpecialTime::Weekly)
     }
 
     /// Create a job run once a month at midnight on the first day (`@monthly`)
-    pub fn monthly(name: &str, command: &str) -> CronExpectedState {
+    pub fn monthly(name: &str, command: &str) -> CronDesiredState {
         Self::present_on_special_time(name, command, CronSpecialTime::Monthly)
     }
 
     /// Create a job run once a year at midnight on Jan 1 (`@yearly`)
-    pub fn yearly(name: &str, command: &str) -> CronExpectedState {
+    pub fn yearly(name: &str, command: &str) -> CronDesiredState {
         Self::present_on_special_time(name, command, CronSpecialTime::Yearly)
     }
 
@@ -294,7 +294,7 @@ impl CronExpectedState {
         name: &str,
         command: &str,
         special_time: CronSpecialTime,
-    ) -> CronExpectedState {
+    ) -> CronDesiredState {
         Self::present(
             CronSchedule::SpecialTime(special_time),
             CronCommand::Specific(command.to_string()),
@@ -318,16 +318,13 @@ impl CronExpectedState {
     }
 }
 
-impl Check for CronExpectedState {
+impl Check for CronDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
                 "Host is {:?} but cron management is only supported on Linux",
@@ -337,22 +334,22 @@ impl Check for CronExpectedState {
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for CronExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for CronDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
         match &self.target {
             CronTarget::Crontab(_) => {
-                if !host_handler
-                    .is_this_command_available("crontab", privilege)
+                if !transport
+                    .is_this_command_available("crontab", r#become)
                     .await
                     .unwrap()
                 {
@@ -366,7 +363,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for CronExpectedState {
             }
         }
 
-        let content = match get_cron_content(host_handler, &self.target).await {
+        let content = match get_cron_content(transport, &self.target).await {
             Ok(c) => c,
             Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
         };
@@ -385,7 +382,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for CronExpectedState {
         };
 
         match &self.state {
-            CronExpectedStatus::Absent => {
+            CronState::Absent => {
                 if existing_entry.is_none() {
                     return Ok(AttributeComplianceAssessment::Compliant);
                 }
@@ -400,18 +397,18 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for CronExpectedState {
                     ),
                 };
                 Ok(AttributeComplianceAssessment::NonCompliant(
-                    RemediationsList::from(vec![Remediation::Cron(CronApiCall::from(
-                        CronModuleInternalApiCall::Remove {
+                    RemediationsList::from(vec![Remediation::Cron(CronOperation::from(
+                        CronInternalOperation::Remove {
                             name,
                             user,
                             cron_file,
                         },
-                        privilege.clone(),
+                        r#become.clone(),
                     ))])
                     .unwrap(),
                 ))
             }
-            CronExpectedStatus::Present => {
+            CronState::Present => {
                 let expected_line = build_cron_line(&self.schedule, cron_d_user, command);
                 let needs_upsert = match existing_entry {
                     None => true,
@@ -430,14 +427,14 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for CronExpectedState {
                         ),
                     };
                     return Ok(AttributeComplianceAssessment::NonCompliant(
-                        RemediationsList::from(vec![Remediation::Cron(CronApiCall::from(
-                            CronModuleInternalApiCall::Upsert {
+                        RemediationsList::from(vec![Remediation::Cron(CronOperation::from(
+                            CronInternalOperation::Upsert {
                                 name,
                                 cron_line: expected_line,
                                 user,
                                 cron_file,
                             },
-                            privilege.clone(),
+                            r#become.clone(),
                         ))])
                         .unwrap(),
                     ));
@@ -451,7 +448,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for CronExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum CronModuleInternalApiCall {
+pub enum CronInternalOperation {
     // Creates or updates a named cron entry (identified by its regent marker comment)
     Upsert {
         name: String,
@@ -466,13 +463,13 @@ pub enum CronModuleInternalApiCall {
     },
 }
 
-impl std::fmt::Display for CronModuleInternalApiCall {
+impl std::fmt::Display for CronInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CronModuleInternalApiCall::Upsert { name, .. } => {
+            CronInternalOperation::Upsert { name, .. } => {
                 write!(f, "upsert cron entry '{}'", name)
             }
-            CronModuleInternalApiCall::Remove { name, .. } => {
+            CronInternalOperation::Remove { name, .. } => {
                 write!(f, "remove cron entry '{}'", name)
             }
         }
@@ -480,41 +477,38 @@ impl std::fmt::Display for CronModuleInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CronApiCall {
-    pub api_call: CronModuleInternalApiCall,
-    privilege: Privilege,
+pub struct CronOperation {
+    pub operation: CronInternalOperation,
+    r#become: Become,
 }
 
-impl CronApiCall {
+impl CronOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            CronModuleInternalApiCall::Upsert { name, .. } => {
+        match &self.operation {
+            CronInternalOperation::Upsert { name, .. } => {
                 format!("Upsert cron entry '{}'", name)
             }
-            CronModuleInternalApiCall::Remove { name, .. } => {
+            CronInternalOperation::Remove { name, .. } => {
                 format!("Remove cron entry '{}'", name)
             }
         }
     }
 
-    fn from(api_call: CronModuleInternalApiCall, privilege: Privilege) -> CronApiCall {
-        CronApiCall {
-            api_call,
-            privilege,
+    fn from(operation: CronInternalOperation, r#become: Become) -> CronOperation {
+        CronOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for CronApiCall {
+impl Check for CronOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
                 "Host is {:?} but cron management is only supported on Linux",
@@ -524,19 +518,19 @@ impl Check for CronApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for CronApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for CronOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let (cmd, privilege) = match &self.api_call {
-            CronModuleInternalApiCall::Upsert {
+        let (cmd, r#become) = match &self.operation {
+            CronInternalOperation::Upsert {
                 name,
                 cron_line,
                 user,
@@ -550,19 +544,19 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for CronApiCall {
                         n = name,
                         l = cron_line
                     );
-                    (cmd, &self.privilege)
+                    (cmd, &self.r#become)
                 } else {
                     return rewrite_user_crontab(
-                        host_handler,
+                        transport,
                         name,
                         Some(cron_line),
                         user,
-                        &self.privilege,
+                        &self.r#become,
                     )
                     .await;
                 }
             }
-            CronModuleInternalApiCall::Remove {
+            CronInternalOperation::Remove {
                 name,
                 user,
                 cron_file,
@@ -573,23 +567,19 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for CronApiCall {
                         n = name,
                         f = file
                     );
-                    (cmd, &self.privilege)
+                    (cmd, &self.r#become)
                 } else {
-                    return rewrite_user_crontab(host_handler, name, None, user, &self.privilege)
-                        .await;
+                    return rewrite_user_crontab(transport, name, None, user, &self.r#become).await;
                 }
             }
         };
 
-        let cmd_result = host_handler
-            .run_command(cmd.as_str(), privilege)
-            .await
-            .unwrap();
+        let cmd_result = transport.run_command(cmd.as_str(), r#become).await.unwrap();
 
         if cmd_result.return_code == 0 {
-            Ok(InternalApiCallOutcome::Success(None))
+            Ok(InternalOperationOutcome::Success(None))
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "RC: {}, STDOUT: {}, STDERR: {}",
                 cmd_result.return_code, cmd_result.stdout, cmd_result.stderr
             )))
@@ -608,18 +598,18 @@ fn user_flag(user: &Option<String>) -> String {
 /// marker plus the line after it), append a fresh entry when `cron_line` is
 /// `Some`, then install. Reading and editing happen in Rust; the install
 /// ships the new content through a temp file (no pipes).
-async fn rewrite_user_crontab<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn rewrite_user_crontab<Handler: Transport>(
+    transport: &mut Handler,
     name: &str,
     cron_line: Option<&str>,
     user: &Option<String>,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     let uf = user_flag(user);
 
     // rc != 0 means "no crontab for this user": start from an empty one.
-    let mut lines: Vec<String> = match host_handler
-        .run_command(&format!("crontab {uf}-l 2>/dev/null"), privilege)
+    let mut lines: Vec<String> = match transport
+        .run_command(&format!("crontab {uf}-l 2>/dev/null"), r#become)
         .await
     {
         Ok(result) if result.return_code == 0 => {
@@ -627,7 +617,7 @@ async fn rewrite_user_crontab<Handler: HostHandler>(
         }
         Ok(_) => Vec::new(),
         Err(details) => {
-            return Ok(InternalApiCallOutcome::Failure(format!(
+            return Ok(InternalOperationOutcome::Failure(format!(
                 "Failed to read the current crontab: {details:?}"
             )));
         }
@@ -661,20 +651,20 @@ async fn rewrite_user_crontab<Handler: HostHandler>(
         " > /tmp/regent-crontab-install && crontab {uf}/tmp/regent-crontab-install && rm -f /tmp/regent-crontab-install"
     ));
 
-    match host_handler.run_command(&install, privilege).await {
-        Ok(result) if result.return_code == 0 => Ok(InternalApiCallOutcome::Success(None)),
-        Ok(result) => Ok(InternalApiCallOutcome::Failure(format!(
+    match transport.run_command(&install, r#become).await {
+        Ok(result) if result.return_code == 0 => Ok(InternalOperationOutcome::Success(None)),
+        Ok(result) => Ok(InternalOperationOutcome::Failure(format!(
             "RC: {}, STDOUT: {}, STDERR: {}",
             result.return_code, result.stdout, result.stderr
         ))),
-        Err(details) => Ok(InternalApiCallOutcome::Failure(format!(
+        Err(details) => Ok(InternalOperationOutcome::Failure(format!(
             "Failed to install the new crontab: {details:?}"
         ))),
     }
 }
 
-async fn get_cron_content<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn get_cron_content<Handler: Transport>(
+    transport: &mut Handler,
     target: &CronTarget,
 ) -> Result<String, String> {
     match target {
@@ -683,8 +673,8 @@ async fn get_cron_content<Handler: HostHandler>(
                 Some(u) => format!("crontab -l -u {}", u),
                 None => "crontab -l".to_string(),
             };
-            let result = host_handler
-                .run_command(&cmd, &Privilege::None)
+            let result = transport
+                .run_command(&cmd, &Become::None)
                 .await
                 .map_err(|e| format!("Failed to read crontab: {:?}", e))?;
             // rc=1 means "no crontab for user" — treat as empty
@@ -695,8 +685,8 @@ async fn get_cron_content<Handler: HostHandler>(
             })
         }
         CronTarget::CronDFile(_user, filename) => {
-            let result = host_handler
-                .run_command(&format!("cat /etc/cron.d/{}", filename), &Privilege::None)
+            let result = transport
+                .run_command(&format!("cat /etc/cron.d/{}", filename), &Become::None)
                 .await
                 .map_err(|e| format!("Failed to read cron file: {:?}", e))?;
             Ok(if result.return_code == 0 {
@@ -778,8 +768,8 @@ mod tests {
         assert!(find_cron_entry(content, "backup").is_none());
     }
 
-    fn explicit_present(special_time: CronSpecialTime) -> CronExpectedState {
-        CronExpectedState::present(
+    fn explicit_present(special_time: CronSpecialTime) -> CronDesiredState {
+        CronDesiredState::present(
             CronSchedule::SpecialTime(special_time),
             CronCommand::Specific("/usr/local/bin/job.sh".to_string()),
             Some("job".to_string()),
@@ -791,27 +781,27 @@ mod tests {
     fn special_time_constructors_match_explicit_form() {
         let command = "/usr/local/bin/job.sh";
         assert_eq!(
-            CronExpectedState::at_reboot("job", command),
+            CronDesiredState::at_reboot("job", command),
             explicit_present(CronSpecialTime::Reboot)
         );
         assert_eq!(
-            CronExpectedState::hourly("job", command),
+            CronDesiredState::hourly("job", command),
             explicit_present(CronSpecialTime::Hourly)
         );
         assert_eq!(
-            CronExpectedState::daily("job", command),
+            CronDesiredState::daily("job", command),
             explicit_present(CronSpecialTime::Daily)
         );
         assert_eq!(
-            CronExpectedState::weekly("job", command),
+            CronDesiredState::weekly("job", command),
             explicit_present(CronSpecialTime::Weekly)
         );
         assert_eq!(
-            CronExpectedState::monthly("job", command),
+            CronDesiredState::monthly("job", command),
             explicit_present(CronSpecialTime::Monthly)
         );
         assert_eq!(
-            CronExpectedState::yearly("job", command),
+            CronDesiredState::yearly("job", command),
             explicit_present(CronSpecialTime::Yearly)
         );
     }
@@ -819,8 +809,8 @@ mod tests {
     #[test]
     fn target_builders_match_explicit_form() {
         assert_eq!(
-            CronExpectedState::daily("job", "/usr/local/bin/job.sh").in_crontab_of("alice"),
-            CronExpectedState::present(
+            CronDesiredState::daily("job", "/usr/local/bin/job.sh").in_crontab_of("alice"),
+            CronDesiredState::present(
                 CronSchedule::SpecialTime(CronSpecialTime::Daily),
                 CronCommand::Specific("/usr/local/bin/job.sh".to_string()),
                 Some("job".to_string()),
@@ -828,9 +818,8 @@ mod tests {
             )
         );
         assert_eq!(
-            CronExpectedState::daily("job", "/usr/local/bin/job.sh")
-                .in_cron_d_file("alice", "jobs"),
-            CronExpectedState::present(
+            CronDesiredState::daily("job", "/usr/local/bin/job.sh").in_cron_d_file("alice", "jobs"),
+            CronDesiredState::present(
                 CronSchedule::SpecialTime(CronSpecialTime::Daily),
                 CronCommand::Specific("/usr/local/bin/job.sh".to_string()),
                 Some("job".to_string()),
@@ -838,14 +827,14 @@ mod tests {
             )
         );
         assert_eq!(
-            CronExpectedState::absent(
+            CronDesiredState::absent(
                 CronSchedule::SpecialTime(CronSpecialTime::Daily),
                 CronCommand::Any,
                 Some("job".to_string()),
                 CronTarget::Crontab(None),
             )
             .in_crontab_of("alice"),
-            CronExpectedState::absent(
+            CronDesiredState::absent(
                 CronSchedule::SpecialTime(CronSpecialTime::Daily),
                 CronCommand::Any,
                 Some("job".to_string()),

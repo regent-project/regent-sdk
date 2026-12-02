@@ -1,10 +1,10 @@
 //! Live view (`regent_sdk::hosts::live`) of a run on localhost: the sink, and (with
 //! feature `logging`) its tracing form, redaction included.
 
-use regent_sdk::hosts::handlers::{ConnectionMethod, TargetUser};
 use regent_sdk::hosts::live::{AttributeVerdict, LiveEvent, LiveSink, REDACTED};
+use regent_sdk::hosts::transports::{Connection, TargetUser};
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool, SecretProvidersPoolBuilder};
-use regent_sdk::{ExpectedState, ManagedHost, ManagedHostBuilder};
+use regent_sdk::{DesiredState, ManagedHost, ManagedHostBuilder};
 use std::time::{Duration, Instant};
 
 /// A command (read from a secret) printing its own command line: the secret shows
@@ -14,11 +14,11 @@ const SECRET_CMD: &str = r"tr '\0' ' ' < /proc/$$/cmdline";
 const STATE: &str = r#"---
 Attributes:
   - Name: slow
-    Privilege: !None
+    Become: !None
     Detail: !Command
       Cmd: "printf 'first\n'; sleep 1; printf 'second\n'"
   - Name: from a secret
-    Privilege: !None
+    Become: !None
     Detail: !Command
       Cmd:
         SecRef: REGENT_LIVE_VIEW_TEST_CMD
@@ -39,7 +39,7 @@ fn localhost() -> ManagedHostBuilder {
     let mut builder = ManagedHostBuilder::new(
         "local",
         "localhost",
-        Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+        Some(Connection::Localhost(TargetUser::current_user())),
     );
     builder.set_host_lock(None);
     builder
@@ -66,9 +66,9 @@ async fn reach_streams_commands_while_they_run() {
         received
     });
 
-    let state = ExpectedState::from_raw_yaml(STATE).unwrap();
-    let status = host.reach_compliance(&state).await.unwrap();
-    assert!(status.is_reach_compliance_success());
+    let state = DesiredState::from_raw_yaml(STATE).unwrap();
+    let status = host.apply_desired_state(&state).await.unwrap();
+    assert!(status.is_remediated());
     host.disable_live(); // last sender: ends the receiver
     let received = receiver.await.unwrap();
 
@@ -160,8 +160,8 @@ fn a_run_fits_in_a_small_stack() {
                 let mut host = connected_host().await;
                 let (sink, _updates) = LiveSink::channel(1024);
                 host.enable_live(Some(sink));
-                let state = ExpectedState::from_raw_yaml(STATE).unwrap();
-                host.reach_compliance(&state).await.unwrap();
+                let state = DesiredState::from_raw_yaml(STATE).unwrap();
+                host.apply_desired_state(&state).await.unwrap();
                 host.assess_compliance(&state, true).await.unwrap();
             });
         })
@@ -179,7 +179,7 @@ async fn no_live_view_by_default() {
 mod logs {
     use super::*;
     use regent_sdk::logging::{JsonLayer, non_blocking};
-    use regent_sdk::task::{Job, RegentTask};
+    use regent_sdk::task::{Mode, RegentTask};
     use serde_json::Value;
     use std::io::Write;
     use std::sync::{Arc, Mutex};
@@ -221,8 +221,8 @@ mod logs {
         let (text, lines) = json_logs(Box::pin(async {
             let mut host = connected_host().await;
             host.enable_live(None); // logs only
-            let state = ExpectedState::from_raw_yaml(STATE).unwrap();
-            host.reach_compliance(&state).await.unwrap();
+            let state = DesiredState::from_raw_yaml(STATE).unwrap();
+            host.apply_desired_state(&state).await.unwrap();
         }))
         .await;
 
@@ -243,7 +243,7 @@ mod logs {
         for (n, line) in live.iter().enumerate() {
             assert_eq!(line["run_id"], run_id);
             assert_eq!(line["host_id"], "local");
-            assert_eq!(line["job"], "reach");
+            assert_eq!(line["mode"], "apply");
             assert_eq!(line["seq"], n as u64 + 1, "in order, numbered from 1");
         }
         let output: Vec<&Value> = live
@@ -259,38 +259,39 @@ mod logs {
         assert_eq!(output[0]["attribute"], "slow");
 
         // The SDK's other logs of the run carry the run too (through its span)
-        let not_compliant = lines
+        let non_compliant = lines
             .iter()
             .find(|line| line["message"] == "Not compliant")
             .unwrap();
-        assert_eq!(not_compliant["run_id"], run_id);
+        assert_eq!(non_compliant["run_id"], run_id);
     }
 
     #[tokio::test]
     async fn a_task_run_is_identified_by_its_key() {
         let (_, lines) = json_logs(Box::pin(async {
-            let state = ExpectedState::from_raw_yaml(STATE).unwrap();
-            let mut task = RegentTask::from(localhost(), state, Job::Assess)
+            let state = DesiredState::from_raw_yaml(STATE).unwrap();
+            let mut task = RegentTask::from(localhost(), state, Mode::Assess)
                 .with_idempotency_key("task-key-1");
             task.run(Some(secrets())).await;
         }))
         .await;
-        let not_compliant = lines
+        let non_compliant = lines
             .iter()
             .find(|line| line["message"] == "Not compliant")
             .unwrap();
-        assert_eq!(not_compliant["run_id"], "task-key-1");
-        assert_eq!(not_compliant["job"], "assess");
+        assert_eq!(non_compliant["run_id"], "task-key-1");
+        assert_eq!(non_compliant["mode"], "assess");
     }
 }
 
 #[tokio::test]
 async fn task_runs_live_with_its_key_as_run_id() {
     use regent_sdk::hosts::live::RunLog;
-    use regent_sdk::task::{Job, RegentTask};
+    use regent_sdk::task::{Mode, RegentTask};
 
-    let state = ExpectedState::from_raw_yaml(STATE).unwrap();
-    let mut task = RegentTask::from(localhost(), state, Job::Assess).with_idempotency_key("job-42");
+    let state = DesiredState::from_raw_yaml(STATE).unwrap();
+    let mut task =
+        RegentTask::from(localhost(), state, Mode::Assess).with_idempotency_key("job-42");
     assert!(!task.is_live());
     let (sink, mut updates) = LiveSink::channel(1024);
     task.enable_live(Some(sink));

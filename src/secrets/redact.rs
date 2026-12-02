@@ -7,7 +7,7 @@
 //!
 //! Limit: a value the command transforms (e.g. the base64 of a secret) is not caught.
 
-use crate::hosts::managed_host::InternalApiCallOutcome;
+use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::secrets::SecretCache;
 
 /// What replaces a secret value.
@@ -81,16 +81,16 @@ impl Redaction {
     }
 
     /// The outcome with its details (often the command's output) redacted.
-    pub(crate) fn outcome(&self, outcome: InternalApiCallOutcome) -> InternalApiCallOutcome {
+    pub(crate) fn outcome(&self, outcome: InternalOperationOutcome) -> InternalOperationOutcome {
         match outcome {
-            InternalApiCallOutcome::Success(details) => {
-                InternalApiCallOutcome::Success(details.map(|details| self.apply(&details)))
+            InternalOperationOutcome::Success(details) => {
+                InternalOperationOutcome::Success(details.map(|details| self.apply(&details)))
             }
-            InternalApiCallOutcome::Failure(details) => {
-                InternalApiCallOutcome::Failure(self.apply(&details))
+            InternalOperationOutcome::Failure(details) => {
+                InternalOperationOutcome::Failure(self.apply(&details))
             }
-            InternalApiCallOutcome::AllowedFailure(details) => {
-                InternalApiCallOutcome::AllowedFailure(self.apply(&details))
+            InternalOperationOutcome::AllowedFailure(details) => {
+                InternalOperationOutcome::AllowedFailure(self.apply(&details))
             }
         }
     }
@@ -123,8 +123,8 @@ mod tests {
     fn outcome_details() {
         let redaction = Redaction::of(&["pw"]);
         assert!(matches!(
-            redaction.outcome(InternalApiCallOutcome::Failure("pw rejected".into())),
-            InternalApiCallOutcome::Failure(details) if details == "******** rejected"
+            redaction.outcome(InternalOperationOutcome::Failure("pw rejected".into())),
+            InternalOperationOutcome::Failure(details) if details == "******** rejected"
         ));
     }
 }

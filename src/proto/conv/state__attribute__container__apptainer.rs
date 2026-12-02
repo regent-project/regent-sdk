@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for ApptainerApiCall {
-    type Out = crate::proto::ApptainerApiCall;
+impl crate::proto::convert::IntoProtoValue for ApptainerOperation {
+    type Out = crate::proto::ApptainerOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::ApptainerApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::ApptainerOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for ApptainerApiCall {
-    type In = ::protobuf::View<'a, crate::proto::ApptainerApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for ApptainerOperation {
+    type In = ::protobuf::View<'a, crate::proto::ApptainerOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "ApptainerApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "ApptainerOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "ApptainerApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "ApptainerOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for ApptainerApiCall {
+impl crate::proto::convert::ProtoSample for ApptainerOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for ApptainerApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_apptainer_api_call() {
-    for sample in <ApptainerApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_apptainer_operation() {
+    for sample in <ApptainerOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for ApptainerInternalApiCall {
-    type Out = crate::proto::ApptainerInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for ApptainerInternalOperation {
+    type Out = crate::proto::ApptainerInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::ApptainerInternalApiCall::new();
+        let mut m = crate::proto::ApptainerInternalOperation::new();
         match self {
             Self::Pull(a0) => {
                 m.set_pull(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
@@ -76,7 +76,7 @@ impl crate::proto::convert::IntoProtoValue for ApptainerInternalApiCall {
                 apptainer_path,
                 reasons,
             } => {
-                let mut c = crate::proto::ApptainerInternalApiCall_WriteServiceFiles::new();
+                let mut c = crate::proto::ApptainerInternalOperation_WriteServiceFiles::new();
                 c.set_unit(crate::proto::convert::IntoProtoValue::into_proto_value(
                     unit,
                 ));
@@ -90,7 +90,7 @@ impl crate::proto::convert::IntoProtoValue for ApptainerInternalApiCall {
                 m.set_write_service_files(c);
             }
             Self::Service { unit, action } => {
-                let mut c = crate::proto::ApptainerInternalApiCall_Service::new();
+                let mut c = crate::proto::ApptainerInternalOperation_Service::new();
                 c.set_unit(crate::proto::convert::IntoProtoValue::into_proto_value(
                     unit,
                 ));
@@ -104,9 +104,9 @@ impl crate::proto::convert::IntoProtoValue for ApptainerInternalApiCall {
     }
 }
 
-impl ApptainerInternalApiCall {
+impl ApptainerInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::ApptainerInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::ApptainerInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.pull_opt() {
             return ::std::result::Result::Ok(Self::Pull(
@@ -118,14 +118,14 @@ impl ApptainerInternalApiCall {
                 unit: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.unit_opt(),
-                        "ApptainerInternalApiCall_WriteServiceFiles.unit",
+                        "ApptainerInternalOperation_WriteServiceFiles.unit",
                     )?,
                 )?,
                 config: ::std::boxed::Box::new(
                     crate::proto::convert::FromProtoValue::from_proto_value(
                         crate::proto::convert::required(
                             c.config_opt(),
-                            "ApptainerInternalApiCall_WriteServiceFiles.config",
+                            "ApptainerInternalOperation_WriteServiceFiles.config",
                         )?,
                     )?,
                 ),
@@ -144,32 +144,32 @@ impl ApptainerInternalApiCall {
                 unit: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.unit_opt(),
-                        "ApptainerInternalApiCall_Service.unit",
+                        "ApptainerInternalOperation_Service.unit",
                     )?,
                 )?,
                 action: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.action_opt(),
-                        "ApptainerInternalApiCall_Service.action",
+                        "ApptainerInternalOperation_Service.action",
                     )?,
                 )?,
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "ApptainerInternalApiCall",
+            "ApptainerInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for ApptainerInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::ApptainerInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for ApptainerInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::ApptainerInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for ApptainerInternalApiCall {
+impl crate::proto::convert::ProtoSample for ApptainerInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Pull(crate::proto::convert::first_sample()));
@@ -189,8 +189,9 @@ impl crate::proto::convert::ProtoSample for ApptainerInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_apptainer_internal_api_call() {
-    for sample in <ApptainerInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+fn proto_roundtrip_apptainer_internal_operation() {
+    for sample in
+        <ApptainerInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

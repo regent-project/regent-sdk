@@ -1,6 +1,6 @@
 //! OpenTelemetry Collector attribute
 //!
-//! This module provides the `OtelCollectorExpectedState` type for installing the
+//! This module provides the `OtelCollectorDesiredState` type for installing the
 //! [OpenTelemetry Collector](https://opentelemetry.io/docs/collector/) from the packages of its
 //! [GitHub releases](https://github.com/open-telemetry/opentelemetry-collector-releases/releases)
 //! and managing its configuration.
@@ -12,7 +12,7 @@
 //! **Compatible OS:** Linux distributions based on `apt-get` (`.deb`), `dnf` or `zypper`
 //! (`.rpm`), on x86_64 or aarch64.
 //!
-//! **Privilege:** installing packages and writing to `/etc` needs root, use `!WithSudo`.
+//! **Become:** installing packages and writing to `/etc` needs root, use `!Sudo`.
 //!
 //! # How compliance is assessed
 //!
@@ -35,14 +35,14 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::observability::otel_collector::{
-//!     OtelCollectorDistribution, OtelCollectorExpectedState,
+//!     OtelCollectorDistribution, OtelCollectorDesiredState,
 //! };
-//! use regent_sdk::state::attribute::system::service::ServiceExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::state::attribute::system::service::ServiceDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn telemetry_pipeline() -> Result<ExpectedState, RegentError> {
+//! fn telemetry_pipeline() -> Result<DesiredState, RegentError> {
 //!     let collector =
-//!         OtelCollectorExpectedState::present(OtelCollectorDistribution::Contrib, "0.164.0".parse()?)
+//!         OtelCollectorDesiredState::present(OtelCollectorDistribution::Contrib, "0.164.0".parse()?)
 //!             .with_config(
 //!                 r#"receivers:
 //!   otlp:
@@ -67,11 +67,11 @@
 //! "#,
 //!             );
 //!
-//!     Ok(ExpectedState::new()
-//!         .with_attribute(Attribute::otel_collector(collector, Privilege::WithSudo, None))
+//!     Ok(DesiredState::new()
+//!         .with_attribute(Attribute::otel_collector(collector, Become::Sudo, None))
 //!         .with_attribute(Attribute::service(
-//!             ServiceExpectedState::started_and_enabled("otelcol-contrib"),
-//!             Privilege::WithSudo,
+//!             ServiceDesiredState::started_and_enabled("otelcol-contrib"),
+//!             Become::Sudo,
 //!             None,
 //!         ))
 //!         .build())
@@ -83,7 +83,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: OpenTelemetry Collector forwards traces and metrics
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !OtelCollector
 //!       State: Present
 //!       Distribution: Contrib      # Core | Contrib
@@ -103,7 +103,7 @@
 //!               receivers: [otlp]
 //!               exporters: [otlphttp]
 //!   - Name: OpenTelemetry Collector runs
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Service
 //!       Name: otelcol-contrib
 //!       State: Started
@@ -115,21 +115,21 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: OpenTelemetry Collector must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !OtelCollector
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::attribute::observability::{
     AgentVersion, ReleaseArch, VersionChange, apply_to_running_unit, as_remediation_error,
     check_config_content, check_linux_host, file_content, host_release_arch,
@@ -157,7 +157,7 @@ const RELEASES_URL: &str =
     deny_unknown_fields
 )]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum OtelCollectorExpectedState {
+pub enum OtelCollectorDesiredState {
     Present {
         distribution: OtelCollectorDistribution,
         version: AgentVersion,
@@ -223,16 +223,16 @@ const DISTRIBUTIONS: [OtelCollectorDistribution; 2] = [
     OtelCollectorDistribution::Contrib,
 ];
 
-impl Timeout for OtelCollectorExpectedState {
+impl Timeout for OtelCollectorDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(600)
     }
 }
 
-impl OtelCollectorExpectedState {
+impl OtelCollectorDesiredState {
     /// Collector installed in `version`, with its configuration left alone
     pub fn present(distribution: OtelCollectorDistribution, version: AgentVersion) -> Self {
-        OtelCollectorExpectedState::Present {
+        OtelCollectorDesiredState::Present {
             distribution,
             version,
             config: None,
@@ -240,22 +240,22 @@ impl OtelCollectorExpectedState {
     }
 
     pub fn absent() -> Self {
-        OtelCollectorExpectedState::Absent
+        OtelCollectorDesiredState::Absent
     }
 
     /// Manage `/etc/<package>/config.yaml` (no effect on `Absent`)
     pub fn with_config(mut self, content: &str) -> Self {
-        if let OtelCollectorExpectedState::Present { config, .. } = &mut self {
+        if let OtelCollectorDesiredState::Present { config, .. } = &mut self {
             *config = Some(content.to_string());
         }
         self
     }
 }
 
-impl Check for OtelCollectorExpectedState {
+impl Check for OtelCollectorDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         match self {
-            OtelCollectorExpectedState::Present {
+            OtelCollectorDesiredState::Present {
                 config: Some(config),
                 ..
             } => check_config_content(ATTRIBUTE, config),
@@ -263,45 +263,42 @@ impl Check for OtelCollectorExpectedState {
         }
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for OtelCollectorExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for OtelCollectorDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let Some(family) = host_package_family(host_handler, privilege).await? else {
+        let Some(family) = host_package_family(transport, r#become).await? else {
             return Ok(AttributeComplianceAssessment::NonCompliantFatal(
                 "the distribution (/etc/os-release) is not based on apt-get, dnf or zypper: the OpenTelemetry Collector packages can't be installed".to_string(),
             ));
         };
         let packages = DISTRIBUTIONS.map(|distribution| distribution.package());
-        let installed = installed_packages(host_handler, family, &packages, privilege).await?;
+        let installed = installed_packages(transport, family, &packages, r#become).await?;
 
-        let mut api_calls = Vec::new();
+        let mut operations = Vec::new();
         match self {
-            OtelCollectorExpectedState::Absent => {
+            OtelCollectorDesiredState::Absent => {
                 if !installed.is_empty() {
-                    api_calls.push(OtelCollectorInternalApiCall::Remove {
+                    operations.push(OtelCollectorInternalOperation::Remove {
                         family,
                         packages: installed.into_keys().collect(),
                     });
                 }
             }
-            OtelCollectorExpectedState::Present {
+            OtelCollectorDesiredState::Present {
                 distribution,
                 version,
                 config,
@@ -310,13 +307,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for OtelCollectorExpectedSt
                     installed.get(distribution.package()).map(String::as_str),
                     Some(version),
                 ) {
-                    let arch = match host_release_arch(host_handler, privilege).await? {
+                    let arch = match host_release_arch(transport, r#become).await? {
                         Ok(arch) => arch,
                         Err(reason) => {
                             return Ok(AttributeComplianceAssessment::NonCompliantFatal(reason));
                         }
                     };
-                    api_calls.push(OtelCollectorInternalApiCall::Install {
+                    operations.push(OtelCollectorInternalOperation::Install {
                         family,
                         distribution: *distribution,
                         version: version.clone(),
@@ -327,12 +324,12 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for OtelCollectorExpectedSt
 
                 if let Some(config) = config {
                     let expected = with_trailing_newline(config);
-                    if file_content(host_handler, &distribution.config_file(), privilege)
+                    if file_content(transport, &distribution.config_file(), r#become)
                         .await?
                         .as_deref()
                         != Some(expected.as_str())
                     {
-                        api_calls.push(OtelCollectorInternalApiCall::WriteConfig {
+                        operations.push(OtelCollectorInternalOperation::WriteConfig {
                             distribution: *distribution,
                             content: expected,
                         });
@@ -341,13 +338,16 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for OtelCollectorExpectedSt
             }
         }
 
-        if api_calls.is_empty() {
+        if operations.is_empty() {
             return Ok(AttributeComplianceAssessment::Compliant);
         }
-        let remediations = api_calls
+        let remediations = operations
             .into_iter()
-            .map(|api_call| {
-                Remediation::OtelCollector(OtelCollectorApiCall::from(api_call, privilege.clone()))
+            .map(|operation| {
+                Remediation::OtelCollector(OtelCollectorOperation::from(
+                    operation,
+                    r#become.clone(),
+                ))
             })
             .collect();
         Ok(AttributeComplianceAssessment::NonCompliant(
@@ -358,7 +358,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for OtelCollectorExpectedSt
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum OtelCollectorInternalApiCall {
+pub enum OtelCollectorInternalOperation {
     /// Install, upgrade or downgrade the package downloaded from the GitHub release, restart the
     /// service if running
     Install {
@@ -380,74 +380,71 @@ pub enum OtelCollectorInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OtelCollectorApiCall {
-    pub api_call: OtelCollectorInternalApiCall,
-    privilege: Privilege,
+pub struct OtelCollectorOperation {
+    pub operation: OtelCollectorInternalOperation,
+    r#become: Become,
 }
 
-impl OtelCollectorApiCall {
+impl OtelCollectorOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            OtelCollectorInternalApiCall::Install {
+        match &self.operation {
+            OtelCollectorInternalOperation::Install {
                 distribution,
                 version,
                 arch,
                 change,
                 ..
             } => format!("{} {} {} ({})", change, distribution, version, arch),
-            OtelCollectorInternalApiCall::WriteConfig { distribution, .. } => format!(
+            OtelCollectorInternalOperation::WriteConfig { distribution, .. } => format!(
                 "Write the {} configuration {} and restart it if running",
                 distribution,
                 distribution.config_file()
             ),
-            OtelCollectorInternalApiCall::Remove { packages, .. } => {
+            OtelCollectorInternalOperation::Remove { packages, .. } => {
                 format!("Remove {}", packages.join(", "))
             }
         }
     }
 
-    fn from(api_call: OtelCollectorInternalApiCall, privilege: Privilege) -> OtelCollectorApiCall {
-        OtelCollectorApiCall {
-            api_call,
-            privilege,
+    fn from(operation: OtelCollectorInternalOperation, r#become: Become) -> OtelCollectorOperation {
+        OtelCollectorOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for OtelCollectorApiCall {
+impl Check for OtelCollectorOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for OtelCollectorApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for OtelCollectorOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let privilege = &self.privilege;
-        match &self.api_call {
-            OtelCollectorInternalApiCall::Install {
+        let r#become = &self.r#become;
+        match &self.operation {
+            OtelCollectorInternalOperation::Install {
                 family,
                 distribution,
                 version,
                 arch,
                 ..
             } => {
-                let tmp = match make_temp_dir(host_handler, privilege)
+                let tmp = match make_temp_dir(transport, r#become)
                     .await
                     .map_err(as_remediation_error)?
                 {
@@ -456,70 +453,65 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for OtelCollectorApiCall {
                 };
                 let url = distribution.package_url(version, *arch, *family);
                 let file = format!("{}/{}", tmp, url.rsplit('/').next().unwrap_or_default());
-                let mut outcome = download(host_handler, &url, &file, privilege).await;
+                let mut outcome = download(transport, &url, &file, r#become).await;
                 if is_success(&outcome) {
                     outcome = run_step(
-                        host_handler,
+                        transport,
                         &install_package_file_command(*family, &file),
-                        privilege,
+                        r#become,
                     )
                     .await;
                 }
-                remove_temp_dir(host_handler, &tmp, privilege).await;
+                remove_temp_dir(transport, &tmp, r#become).await;
                 if !is_success(&outcome) {
                     return Ok(outcome);
                 }
                 let outcome = verify_installed_package(
-                    host_handler,
+                    transport,
                     *family,
                     distribution.package(),
                     Some(version),
-                    privilege,
+                    r#become,
                 )
                 .await?;
                 if !is_success(&outcome) {
                     return Ok(outcome);
                 }
-                let restart = apply_to_running_unit(
-                    host_handler,
-                    distribution.package(),
-                    "restart",
-                    privilege,
-                )
-                .await?;
+                let restart =
+                    apply_to_running_unit(transport, distribution.package(), "restart", r#become)
+                        .await?;
                 Ok(if is_success(&restart) {
                     outcome
                 } else {
                     restart
                 })
             }
-            OtelCollectorInternalApiCall::WriteConfig {
+            OtelCollectorInternalOperation::WriteConfig {
                 distribution,
                 content,
             } => {
                 write_unit_files(
-                    host_handler,
+                    transport,
                     &[(&distribution.config_file(), content)],
                     distribution.package(),
                     "restart",
-                    privilege,
+                    r#become,
                 )
                 .await
             }
-            OtelCollectorInternalApiCall::Remove { family, packages } => {
-                let outcome =
-                    run_step(host_handler, &family.remove_command(packages), privilege).await;
+            OtelCollectorInternalOperation::Remove { family, packages } => {
+                let outcome = run_step(transport, &family.remove_command(packages), r#become).await;
                 if !is_success(&outcome) {
                     return Ok(outcome);
                 }
                 let patterns: Vec<&str> = packages.iter().map(String::as_str).collect();
-                let installed = installed_packages(host_handler, *family, &patterns, privilege)
+                let installed = installed_packages(transport, *family, &patterns, r#become)
                     .await
                     .map_err(as_remediation_error)?;
                 if installed.is_empty() {
                     Ok(outcome)
                 } else {
-                    Ok(InternalApiCallOutcome::Failure(format!(
+                    Ok(InternalOperationOutcome::Failure(format!(
                         "{} still installed after their removal",
                         installed.into_keys().collect::<Vec<_>>().join(", ")
                     )))
@@ -544,20 +536,20 @@ Config: |
   receivers:
     otlp:
 ";
-        let block: OtelCollectorExpectedState = yaml_serde::from_str(raw).unwrap();
+        let block: OtelCollectorDesiredState = yaml_serde::from_str(raw).unwrap();
         assert!(block.check().is_ok());
         assert_eq!(
             block,
-            OtelCollectorExpectedState::present(
+            OtelCollectorDesiredState::present(
                 OtelCollectorDistribution::Contrib,
                 "0.164.0".parse().unwrap()
             )
             .with_config("receivers:\n  otlp:\n")
         );
 
-        let block: OtelCollectorExpectedState =
+        let block: OtelCollectorDesiredState =
             yaml_serde::from_str("---\nState: Absent\n").unwrap();
-        assert_eq!(block, OtelCollectorExpectedState::absent());
+        assert_eq!(block, OtelCollectorDesiredState::absent());
     }
 
     #[test]
@@ -569,7 +561,7 @@ Config: |
             "---\nState: Present\nDistribution: Core\nVersion: '0.164.0'\nConfigFile: x\n",
         ] {
             assert!(
-                yaml_serde::from_str::<OtelCollectorExpectedState>(raw).is_err(),
+                yaml_serde::from_str::<OtelCollectorDesiredState>(raw).is_err(),
                 "{raw}"
             );
         }
@@ -579,7 +571,7 @@ Config: |
     fn parsing_full_otel_collector_attribute_envelope_from_yaml_str() {
         let raw_attribute = "---
 Name: OpenTelemetry Collector must be installed
-Privilege: !WithSudo
+Become: !Sudo
 Timeout: 15m
 Detail: !OtelCollector
   State: Present

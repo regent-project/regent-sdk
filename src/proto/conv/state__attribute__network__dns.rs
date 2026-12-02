@@ -10,23 +10,23 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for DnsApiCall {
-    type Out = crate::proto::DnsApiCall;
+impl crate::proto::convert::IntoProtoValue for DnsOperation {
+    type Out = crate::proto::DnsOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::DnsApiCall::new();
+        let mut m = crate::proto::DnsOperation::new();
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for DnsApiCall {
-    type In = ::protobuf::View<'a, crate::proto::DnsApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for DnsOperation {
+    type In = ::protobuf::View<'a, crate::proto::DnsOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {})
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for DnsApiCall {
+impl crate::proto::convert::ProtoSample for DnsOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![Self {}, Self {}]
     }
@@ -34,8 +34,8 @@ impl crate::proto::convert::ProtoSample for DnsApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_dns_api_call() {
-    for sample in <DnsApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_dns_operation() {
+    for sample in <DnsOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

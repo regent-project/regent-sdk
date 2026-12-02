@@ -1,20 +1,20 @@
-//! JSON Schema of expected states and attributes (feature `schema`), as the
+//! JSON Schema of desired states and attributes (feature `schema`), as the
 //! YAML/JSON forms read by serde: e.g. to build attribute forms in a UI and
 //! keep them in step with the SDK.
 
 use schemars::Schema;
 
-use crate::state::ExpectedState;
+use crate::state::DesiredState;
 use crate::state::attribute::Attribute;
 
-/// Schema of one [`Attribute`] (`Name`, `Privilege`, `Detail`, `Timeout`).
+/// Schema of one [`Attribute`] (`Name`, `Become`, `Detail`, `Timeout`).
 pub fn attribute() -> Schema {
     schemars::schema_for!(Attribute)
 }
 
-/// Schema of an [`ExpectedState`] (its `Attributes`).
-pub fn expected_state() -> Schema {
-    schemars::schema_for!(ExpectedState)
+/// Schema of an [`DesiredState`] (its `Attributes`).
+pub fn desired_state() -> Schema {
+    schemars::schema_for!(DesiredState)
 }
 
 #[cfg(test)]
@@ -161,7 +161,7 @@ mod tests {
                 .unwrap();
             kinds += 1;
             let def = defs
-                .get(&format!("{kind}ExpectedState"))
+                .get(&format!("{kind}DesiredState"))
                 .cloned()
                 .unwrap_or(Value::Null);
             let mut details: Vec<Value> = generator
@@ -173,7 +173,7 @@ mod tests {
                 details = vec![detail.clone()];
             }
             for detail in details {
-                let attribute = json!({"Name": "n", "Privilege": "None", "Detail": detail});
+                let attribute = json!({"Name": "n", "Become": "None", "Detail": detail});
                 if let Err(e) =
                     serde_json::from_value::<crate::state::attribute::Attribute>(attribute.clone())
                 {

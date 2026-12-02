@@ -15,36 +15,36 @@ use crate::secrets::SecretReference;
 /// # Variants
 ///
 /// - `None`: Execute as the currently authenticated user
-/// - `WithSudo`: Execute with `sudo` for root privileges
-/// - `WithSudoRs`: Execute with `sudo-rs` for root privileges
+/// - `Sudo`: Execute with `sudo` for root privileges
+/// - `SudoRs`: Execute with `sudo-rs` for root privileges
 ///
 /// # Example
 ///
 /// ```no_run
-/// use regent_sdk::Privilege;
+/// use regent_sdk::Become;
 ///
 /// // Execute as current user
-/// let privilege = Privilege::None;
+/// let privilege = Become::None;
 ///
 /// // Execute with sudo
-/// let privilege = Privilege::WithSudo;
+/// let privilege = Become::Sudo;
 ///
 /// // Execute with sudo-rs
-/// let privilege = Privilege::WithSudoRs;
+/// let privilege = Become::SudoRs;
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum Privilege {
+pub enum Become {
     /// Run command as the current authenticated user (no privilege escalation).
     None,
     // /// Run cmd as another user using su
     // WithSuAsUser(Credentials),
     /// Run command with sudo for root privileges.
-    WithSudo,
+    Sudo,
     // /// Run cmd as another user using sudo
     // WithSudoAsUser(Credentials),
     /// Run command with sudo-rs for root privileges.
-    WithSudoRs,
+    SudoRs,
     // /// Run cmd as another user using sudo-rs
     // WithSudoRsAsUser(Credentials),
 }

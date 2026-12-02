@@ -1,6 +1,6 @@
 //! APT repository management attribute
 //!
-//! This module provides the `AptRepoExpectedState` type for managing APT repository
+//! This module provides the `AptRepoDesiredState` type for managing APT repository
 //! sources in `/etc/apt/sources.list.d/`. Supports both legacy `.list` format and modern
 //! `.sources` (deb822) format.
 //!
@@ -11,18 +11,18 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::package::apt_repo::AptRepoExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::package::apt_repo::AptRepoDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Add a repository using legacy format, then update the APT cache
-//! let repo = AptRepoExpectedState::present_legacy(
+//! let repo = AptRepoDesiredState::present_legacy(
 //!     "docker",
 //!     "deb [arch=amd64] https://download.docker.com/linux/ubuntu jammy stable",
 //!     true,
 //! );
 //!
 //! // Add a repository using deb822 format (binary packages only)
-//! let repo_deb822 = AptRepoExpectedState::present_deb822(
+//! let repo_deb822 = AptRepoDesiredState::present_deb822(
 //!     "docker",
 //!     vec!["https://download.docker.com/linux/ubuntu".to_string()],
 //!     vec!["jammy".to_string()],
@@ -34,10 +34,10 @@
 //! );
 //!
 //! // Remove a repository
-//! let repo_absent = AptRepoExpectedState::absent("docker", true);
+//! let repo_absent = AptRepoDesiredState::absent("docker", true);
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::apt_repo(repo, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::apt_repo(repo, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -46,7 +46,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Docker repository must be present
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !AptRepo
 //!       Filename: docker
 //!       State: Present
@@ -56,16 +56,16 @@
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
-use crate::state::attribute::package::RepoExpectedStatus;
+use crate::state::attribute::Transport;
+use crate::state::attribute::package::RepoState;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -103,10 +103,10 @@ impl AptRepoType {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct AptRepoExpectedState {
+pub struct AptRepoDesiredState {
     /// Filename (without extension) for the repository file in /etc/apt/sources.list.d/
     filename: String,
-    state: RepoExpectedStatus,
+    state: RepoState,
     /// Whether to run apt-get update after adding/removing repositories
     #[serde(default)]
     cache_up_to_date: bool,
@@ -137,20 +137,20 @@ pub enum AptRepoFormat {
     },
 }
 
-impl Timeout for AptRepoExpectedState {
+impl Timeout for AptRepoDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(3)
     }
 }
 
-impl AptRepoExpectedState {
+impl AptRepoDesiredState {
     pub fn legacy_format(
         filename: &str,
         repo: &str,
-        state: RepoExpectedStatus,
+        state: RepoState,
         cache_up_to_date: bool,
-    ) -> AptRepoExpectedState {
-        AptRepoExpectedState {
+    ) -> AptRepoDesiredState {
+        AptRepoDesiredState {
             filename: filename.to_string(),
             state,
             cache_up_to_date,
@@ -163,7 +163,7 @@ impl AptRepoExpectedState {
     #[allow(clippy::too_many_arguments)]
     pub fn deb822_format(
         filename: &str,
-        state: RepoExpectedStatus,
+        state: RepoState,
         types: Vec<AptRepoType>,
         uris: Vec<String>,
         suites: Vec<String>,
@@ -172,8 +172,8 @@ impl AptRepoExpectedState {
         enabled: Option<bool>,
         architectures: Option<Vec<String>>,
         cache_up_to_date: bool,
-    ) -> AptRepoExpectedState {
-        AptRepoExpectedState {
+    ) -> AptRepoDesiredState {
+        AptRepoDesiredState {
             filename: filename.to_string(),
             state,
             cache_up_to_date,
@@ -194,13 +194,8 @@ impl AptRepoExpectedState {
         filename: &str,
         repo: &str,
         cache_up_to_date: bool,
-    ) -> AptRepoExpectedState {
-        AptRepoExpectedState::legacy_format(
-            filename,
-            repo,
-            RepoExpectedStatus::Present,
-            cache_up_to_date,
-        )
+    ) -> AptRepoDesiredState {
+        AptRepoDesiredState::legacy_format(filename, repo, RepoState::Present, cache_up_to_date)
     }
 
     /// Repository must be present, written in deb822 format (`.sources`), for binary
@@ -215,10 +210,10 @@ impl AptRepoExpectedState {
         enabled: Option<bool>,
         architectures: Option<Vec<String>>,
         cache_up_to_date: bool,
-    ) -> AptRepoExpectedState {
-        AptRepoExpectedState::deb822_format(
+    ) -> AptRepoDesiredState {
+        AptRepoDesiredState::deb822_format(
             filename,
-            RepoExpectedStatus::Present,
+            RepoState::Present,
             vec![AptRepoType::Deb],
             uris,
             suites,
@@ -242,10 +237,10 @@ impl AptRepoExpectedState {
         enabled: Option<bool>,
         architectures: Option<Vec<String>>,
         cache_up_to_date: bool,
-    ) -> AptRepoExpectedState {
-        AptRepoExpectedState::deb822_format(
+    ) -> AptRepoDesiredState {
+        AptRepoDesiredState::deb822_format(
             filename,
-            RepoExpectedStatus::Present,
+            RepoState::Present,
             vec![AptRepoType::Deb, AptRepoType::DebSrc],
             uris,
             suites,
@@ -258,26 +253,23 @@ impl AptRepoExpectedState {
     }
 
     /// Repository file must be removed (no format to describe)
-    pub fn absent(filename: &str, cache_up_to_date: bool) -> AptRepoExpectedState {
-        AptRepoExpectedState {
+    pub fn absent(filename: &str, cache_up_to_date: bool) -> AptRepoDesiredState {
+        AptRepoDesiredState {
             filename: filename.to_string(),
-            state: RepoExpectedStatus::Absent,
+            state: RepoState::Absent,
             cache_up_to_date,
             format: None,
         }
     }
 }
 
-impl Check for AptRepoExpectedState {
+impl Check for AptRepoDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(LinuxSpecifics {
                 linux_flavor: LinuxFlavor::Debian,
                 ..
@@ -290,37 +282,37 @@ impl Check for AptRepoExpectedState {
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for AptRepoExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for AptRepoDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
         let mut remediations: Vec<Remediation> = Vec::new();
 
-        let current_content = match read_file(host_handler, &self.filename).await {
+        let current_content = match read_file(transport, &self.filename).await {
             Ok(c) => c,
             Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
         };
 
         match self.state {
-            RepoExpectedStatus::Absent => {
+            RepoState::Absent => {
                 if current_content.is_some() {
-                    remediations.push(Remediation::AptRepo(AptRepoApiCall::from(
-                        AptRepoModuleInternalApiCall::RemoveFile {
+                    remediations.push(Remediation::AptRepo(AptRepoOperation::from(
+                        AptRepoInternalOperation::RemoveFile {
                             path: self.filename.clone(),
                         },
-                        privilege.clone(),
+                        r#become.clone(),
                     )));
                 }
             }
-            RepoExpectedStatus::Present => {
+            RepoState::Present => {
                 let format = self
                     .format
                     .as_ref()
@@ -342,30 +334,30 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for AptRepoExpectedState {
                     if let Some(current) = current_content
                         && current.trim() != expected_content.trim()
                     {
-                        remediations.push(Remediation::AptRepo(AptRepoApiCall::from(
-                            AptRepoModuleInternalApiCall::WriteFile {
+                        remediations.push(Remediation::AptRepo(AptRepoOperation::from(
+                            AptRepoInternalOperation::WriteFile {
                                 path: self.filename.clone(),
                                 content: expected_content,
                             },
-                            privilege.clone(),
+                            r#become.clone(),
                         )));
                     }
                 } else {
-                    remediations.push(Remediation::AptRepo(AptRepoApiCall::from(
-                        AptRepoModuleInternalApiCall::WriteFile {
+                    remediations.push(Remediation::AptRepo(AptRepoOperation::from(
+                        AptRepoInternalOperation::WriteFile {
                             path: self.filename.clone(),
                             content: expected_content,
                         },
-                        privilege.clone(),
+                        r#become.clone(),
                     )));
                 }
             }
         }
 
         if self.cache_up_to_date {
-            remediations.push(Remediation::AptRepo(AptRepoApiCall::from(
-                AptRepoModuleInternalApiCall::UpdateCache,
-                privilege.clone(),
+            remediations.push(Remediation::AptRepo(AptRepoOperation::from(
+                AptRepoInternalOperation::UpdateCache,
+                r#become.clone(),
             )));
         }
 
@@ -381,42 +373,39 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for AptRepoExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum AptRepoModuleInternalApiCall {
+pub enum AptRepoInternalOperation {
     WriteFile { path: String, content: String },
     RemoveFile { path: String },
     UpdateCache,
 }
 
-impl std::fmt::Display for AptRepoModuleInternalApiCall {
+impl std::fmt::Display for AptRepoInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            AptRepoModuleInternalApiCall::WriteFile { path, .. } => {
+            AptRepoInternalOperation::WriteFile { path, .. } => {
                 write!(f, "write apt repo file {}", path)
             }
-            AptRepoModuleInternalApiCall::RemoveFile { path } => {
+            AptRepoInternalOperation::RemoveFile { path } => {
                 write!(f, "remove apt repo file {}", path)
             }
-            AptRepoModuleInternalApiCall::UpdateCache => write!(f, "apt-get update"),
+            AptRepoInternalOperation::UpdateCache => write!(f, "apt-get update"),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AptRepoApiCall {
-    pub api_call: AptRepoModuleInternalApiCall,
-    privilege: Privilege,
+pub struct AptRepoOperation {
+    pub operation: AptRepoInternalOperation,
+    r#become: Become,
 }
 
-impl Check for AptRepoApiCall {
+impl Check for AptRepoOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(LinuxSpecifics {
                 linux_flavor: LinuxFlavor::Debian,
                 ..
@@ -429,60 +418,55 @@ impl Check for AptRepoApiCall {
     }
 }
 
-impl AptRepoApiCall {
+impl AptRepoOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            AptRepoModuleInternalApiCall::WriteFile { path, .. } => {
+        match &self.operation {
+            AptRepoInternalOperation::WriteFile { path, .. } => {
                 format!("Write apt repo file {}", path)
             }
-            AptRepoModuleInternalApiCall::RemoveFile { path } => {
+            AptRepoInternalOperation::RemoveFile { path } => {
                 format!("Remove apt repo file {}", path)
             }
-            AptRepoModuleInternalApiCall::UpdateCache => "Run apt-get update".to_string(),
+            AptRepoInternalOperation::UpdateCache => "Run apt-get update".to_string(),
         }
     }
 
-    fn from(api_call: AptRepoModuleInternalApiCall, privilege: Privilege) -> AptRepoApiCall {
-        AptRepoApiCall {
-            api_call,
-            privilege,
+    fn from(operation: AptRepoInternalOperation, r#become: Become) -> AptRepoOperation {
+        AptRepoOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for AptRepoApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for AptRepoOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let (cmd, privilege) = match &self.api_call {
-            AptRepoModuleInternalApiCall::WriteFile { path, content } => (
+        let (cmd, r#become) = match &self.operation {
+            AptRepoInternalOperation::WriteFile { path, content } => (
                 format!("printf '{}' > {}", escape_for_printf(content), path),
-                &self.privilege,
+                &self.r#become,
             ),
-            AptRepoModuleInternalApiCall::RemoveFile { path } => {
-                (format!("rm -f {}", path), &self.privilege)
+            AptRepoInternalOperation::RemoveFile { path } => {
+                (format!("rm -f {}", path), &self.r#become)
             }
-            AptRepoModuleInternalApiCall::UpdateCache => {
-                ("apt-get update".to_string(), &self.privilege)
-            }
+            AptRepoInternalOperation::UpdateCache => ("apt-get update".to_string(), &self.r#become),
         };
 
-        let cmd_result = host_handler
-            .run_command(cmd.as_str(), privilege)
-            .await
-            .unwrap();
+        let cmd_result = transport.run_command(cmd.as_str(), r#become).await.unwrap();
 
         if cmd_result.return_code == 0 {
-            Ok(InternalApiCallOutcome::Success(None))
+            Ok(InternalOperationOutcome::Success(None))
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "RC: {}, STDOUT: {}, STDERR: {}",
                 cmd_result.return_code, cmd_result.stdout, cmd_result.stderr
             )))
@@ -575,12 +559,12 @@ fn extract_uris_from_deb822(content: &str) -> Option<Vec<String>> {
     None
 }
 
-async fn read_file<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn read_file<Handler: Transport>(
+    transport: &mut Handler,
     path: &str,
 ) -> Result<Option<String>, String> {
-    match host_handler
-        .run_command(&format!("cat {}", path), &Privilege::None)
+    match transport
+        .run_command(&format!("cat {}", path), &Become::None)
         .await
     {
         Ok(result) => {
@@ -609,7 +593,7 @@ mod tests {
 - Filename: docker
   State: Absent
         ";
-        let _attrs: Vec<AptRepoExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let _attrs: Vec<AptRepoDesiredState> = yaml_serde::from_str(raw).unwrap();
     }
 
     #[test]
@@ -628,7 +612,7 @@ mod tests {
       - stable
     SignedBy: /usr/share/keyrings/docker-archive-keyring.gpg
         ";
-        let _attrs: Vec<AptRepoExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let _attrs: Vec<AptRepoDesiredState> = yaml_serde::from_str(raw).unwrap();
     }
 
     #[test]
@@ -646,15 +630,15 @@ mod tests {
     #[test]
     fn present_and_absent_shortcuts_match_explicit_states() {
         assert_eq!(
-            AptRepoExpectedState::present_legacy(
+            AptRepoDesiredState::present_legacy(
                 "docker",
                 "deb https://example.com focal main",
                 true
             ),
-            AptRepoExpectedState::legacy_format(
+            AptRepoDesiredState::legacy_format(
                 "docker",
                 "deb https://example.com focal main",
-                RepoExpectedStatus::Present,
+                RepoState::Present,
                 true
             )
         );
@@ -665,9 +649,9 @@ mod tests {
         let signed_by = Some("/usr/share/keyrings/docker.gpg".to_string());
         let architectures = Some(vec!["amd64".to_string()]);
         let explicit = |types: Vec<AptRepoType>| {
-            AptRepoExpectedState::deb822_format(
+            AptRepoDesiredState::deb822_format(
                 "docker",
-                RepoExpectedStatus::Present,
+                RepoState::Present,
                 types,
                 uris.clone(),
                 suites.clone(),
@@ -679,7 +663,7 @@ mod tests {
             )
         };
         assert_eq!(
-            AptRepoExpectedState::present_deb822(
+            AptRepoDesiredState::present_deb822(
                 "docker",
                 uris.clone(),
                 suites.clone(),
@@ -692,7 +676,7 @@ mod tests {
             explicit(vec![AptRepoType::Deb])
         );
         assert_eq!(
-            AptRepoExpectedState::present_deb822_with_source_packages(
+            AptRepoDesiredState::present_deb822_with_source_packages(
                 "docker",
                 uris.clone(),
                 suites.clone(),
@@ -706,9 +690,9 @@ mod tests {
         );
 
         // Same as `State: Absent` in YAML: no format
-        let parsed: AptRepoExpectedState =
+        let parsed: AptRepoDesiredState =
             yaml_serde::from_str("Filename: docker\nState: Absent\nCacheUpToDate: true\n").unwrap();
-        assert_eq!(AptRepoExpectedState::absent("docker", true), parsed);
+        assert_eq!(AptRepoDesiredState::absent("docker", true), parsed);
     }
 }
 

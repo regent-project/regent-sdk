@@ -10,10 +10,10 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for InternalApiCallOutcome {
-    type Out = crate::proto::InternalApiCallOutcome;
+impl crate::proto::convert::IntoProtoValue for InternalOperationOutcome {
+    type Out = crate::proto::InternalOperationOutcome;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::InternalApiCallOutcome::new();
+        let mut m = crate::proto::InternalOperationOutcome::new();
         match self {
             Self::Success(a0) => m.set_success({
                 let mut w = crate::proto::OptionOf_String::new();
@@ -29,9 +29,9 @@ impl crate::proto::convert::IntoProtoValue for InternalApiCallOutcome {
     }
 }
 
-impl InternalApiCallOutcome {
+impl InternalOperationOutcome {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::InternalApiCallOutcome>,
+        p: ::protobuf::View<'_, crate::proto::InternalOperationOutcome>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.success_opt() {
             return ::std::result::Result::Ok(Self::Success(match (x).value_opt() {
@@ -52,20 +52,20 @@ impl InternalApiCallOutcome {
             ));
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "InternalApiCallOutcome",
+            "InternalOperationOutcome",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for InternalApiCallOutcome {
-    type In = ::protobuf::View<'a, crate::proto::InternalApiCallOutcome>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for InternalOperationOutcome {
+    type In = ::protobuf::View<'a, crate::proto::InternalOperationOutcome>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for InternalApiCallOutcome {
+impl crate::proto::convert::ProtoSample for InternalOperationOutcome {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Success(::std::option::Option::Some(
@@ -79,8 +79,9 @@ impl crate::proto::convert::ProtoSample for InternalApiCallOutcome {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_internal_api_call_outcome() {
-    for sample in <InternalApiCallOutcome as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_internal_operation_outcome() {
+    for sample in <InternalOperationOutcome as crate::proto::convert::ProtoSample>::proto_samples()
+    {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

@@ -10,58 +10,58 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for Privilege {
-    type Out = crate::proto::Privilege;
+impl crate::proto::convert::IntoProtoValue for Become {
+    type Out = crate::proto::Become;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::Privilege::new();
+        let mut m = crate::proto::Become::new();
         match self {
             Self::None => m.set_none(crate::proto::Unit::new()),
-            Self::WithSudo => m.set_with_sudo(crate::proto::Unit::new()),
-            Self::WithSudoRs => m.set_with_sudo_rs(crate::proto::Unit::new()),
+            Self::Sudo => m.set_sudo(crate::proto::Unit::new()),
+            Self::SudoRs => m.set_sudo_rs(crate::proto::Unit::new()),
         }
         m
     }
 }
 
-impl Privilege {
+impl Become {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::Privilege>,
+        p: ::protobuf::View<'_, crate::proto::Become>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if p.has_none() {
             return ::std::result::Result::Ok(Self::None);
         }
-        if p.has_with_sudo() {
-            return ::std::result::Result::Ok(Self::WithSudo);
+        if p.has_sudo() {
+            return ::std::result::Result::Ok(Self::Sudo);
         }
-        if p.has_with_sudo_rs() {
-            return ::std::result::Result::Ok(Self::WithSudoRs);
+        if p.has_sudo_rs() {
+            return ::std::result::Result::Ok(Self::SudoRs);
         }
-        ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("Privilege"))
+        ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("Become"))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for Privilege {
-    type In = ::protobuf::View<'a, crate::proto::Privilege>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for Become {
+    type In = ::protobuf::View<'a, crate::proto::Become>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for Privilege {
+impl crate::proto::convert::ProtoSample for Become {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::None);
-        out.push(Self::WithSudo);
-        out.push(Self::WithSudoRs);
+        out.push(Self::Sudo);
+        out.push(Self::SudoRs);
         out
     }
 }
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_privilege() {
-    for sample in <Privilege as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_become() {
+    for sample in <Become as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

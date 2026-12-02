@@ -1,12 +1,12 @@
-use regent_sdk::Privilege;
-use regent_sdk::attribute::package::pacman::PacmanExpectedState;
-use regent_sdk::hosts::handlers::ConnectionMethod;
-use regent_sdk::hosts::handlers::TargetUser;
+use regent_sdk::Become;
+use regent_sdk::attribute::package::pacman::PacmanDesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::Connection;
+use regent_sdk::hosts::transports::TargetUser;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
-use regent_sdk::task::Job;
-use regent_sdk::task::{RegentTask, RegentTaskResult};
-use regent_sdk::{Attribute, ExpectedState};
+use regent_sdk::task::Mode;
+use regent_sdk::task::{RegentTask, RegentTaskReport};
+use regent_sdk::{Attribute, DesiredState};
 
 #[tokio::main]
 async fn main() {
@@ -21,32 +21,28 @@ async fn main() {
     let secret_providers =
         SecretProvidersPool::with_default_provider(&SecretProvider::env_var("env_vars"));
 
-    let regent_task_result =
+    let regent_task_report =
         run_a_given_regent_task(serialized_regent_task, Some(secret_providers)).await;
-    println!("{:?}", regent_task_result);
+    println!("{:?}", regent_task_report);
 }
 
 fn create_a_regent_task() -> String {
     let managed_host_builder = ManagedHostBuilder::new(
         "<host-id>",
         "<address:port>",
-        Some(ConnectionMethod::Localhost(TargetUser::user(
+        Some(Connection::Localhost(TargetUser::user(
             "MY_CREDENTIALS_ENV_VAR_NAME",
             Some("env_vars".to_string()),
         ))),
     );
 
-    let apache_expected_state = PacmanExpectedState::package_present("apache");
+    let apache_desired_state = PacmanDesiredState::package_present("apache");
 
-    let expected_state = ExpectedState::new()
-        .with_attribute(Attribute::pacman(
-            apache_expected_state,
-            Privilege::WithSudo,
-            None,
-        ))
+    let desired_state = DesiredState::new()
+        .with_attribute(Attribute::pacman(apache_desired_state, Become::Sudo, None))
         .build();
 
-    let regent_task = RegentTask::from(managed_host_builder, expected_state, Job::Assess);
+    let regent_task = RegentTask::from(managed_host_builder, desired_state, Mode::Assess);
 
     serde_json::to_string(&regent_task).unwrap()
 }
@@ -54,7 +50,7 @@ fn create_a_regent_task() -> String {
 async fn run_a_given_regent_task(
     raw_regent_task: String,
     secret_provider: Option<SecretProvidersPool>,
-) -> RegentTaskResult {
+) -> RegentTaskReport {
     let mut regent_task = serde_json::from_str::<RegentTask>(&raw_regent_task).unwrap();
 
     regent_task.run(secret_provider).await

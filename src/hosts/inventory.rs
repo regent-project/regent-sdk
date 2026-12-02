@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use tokio::task::JoinSet;
 use tracing::Instrument;
 
-use crate::ExpectedState;
+use crate::DesiredState;
 use crate::error::RegentError;
-use crate::hosts::handlers::ConnectionMethod;
 use crate::hosts::live::LiveSink;
 use crate::hosts::managed_host::ManagedHost;
 use crate::hosts::managed_host::ManagedHostBuilder;
+use crate::hosts::transports::Connection;
 use crate::secrets::SecretProvider;
 use crate::secrets::SecretProvidersPool;
 use crate::state::compliance::HostStatus;
@@ -24,7 +24,7 @@ use tracing::{Level, debug, error, info, span, trace, warn};
 struct InventoryBuilder {
     name: Option<String>,
     hosts: Vec<ManagedHostBuilder>,
-    default_connection_method: Option<ConnectionMethod>,
+    default_connection: Option<Connection>,
     global_vars: Option<HashMap<String, String>>,
 }
 
@@ -86,16 +86,16 @@ impl InventoryBuilder {
                 host.set_host_vars(Some(final_host_vars));
             }
 
-            // ConnectionMethod overloading
-            if let None = host.host_connection_method {
-                match &self.default_connection_method {
-                    Some(connection_method) => {
-                        host.set_connection_method(connection_method.clone());
+            // Connection overloading
+            if let None = host.connection {
+                match &self.default_connection {
+                    Some(connection) => {
+                        host.set_connection(connection.clone());
                     }
                     None => {
-                        // In this branch, neither host ConnectionMethod nor global ConnectionMethod are set. We don't know how to connect to this host. Abord
+                        // In this branch, neither host Connection nor global Connection are set. We don't know how to connect to this host. Abord
                         let error_msg = format!(
-                            "No HostConnectionMethod or GlobalConnectionMethod set. At least one of them must be set.",
+                            "No Connection or DefaultConnection set. At least one of them must be set.",
                         );
                         error!(name = host.id, "{}", error_msg);
                         return Err(RegentError::WrongInitialization(error_msg));
@@ -142,7 +142,7 @@ impl Inventory {
     pub async fn init(
         &mut self,
         optional_secret_provider: Option<SecretProvidersPool>,
-    ) -> Result<LivingInventory, RegentError> {
+    ) -> Result<ConnectedInventory, RegentError> {
         let span = span!(Level::INFO, "inventory_init", inventory = self.name);
         let _enter = span.enter();
 
@@ -200,7 +200,7 @@ impl Inventory {
 
         if failures.is_empty() {
             info!(target: "inventory","Successfully connected to {} host(s)", managed_hosts.len());
-            Ok(LivingInventory::from(self.name.clone(), managed_hosts))
+            Ok(ConnectedInventory::from(self.name.clone(), managed_hosts))
         } else {
             Err(RegentError::ProblemWithHostConnection(format!(
                 "Following hosts encountered problems while trying to init: {}",
@@ -210,12 +210,12 @@ impl Inventory {
     }
 }
 
-pub struct LivingInventory {
+pub struct ConnectedInventory {
     name: String,
     hosts: HashMap<String, ManagedHost>,
 }
 
-impl LivingInventory {
+impl ConnectedInventory {
     pub fn from(name: String, hosts: HashMap<String, ManagedHost>) -> Self {
         Self { name, hosts }
     }
@@ -223,7 +223,7 @@ impl LivingInventory {
     /// Turn the live mode on for every host (see [`ManagedHost::enable_live`] and
     /// [`crate::hosts::live`]); each update carries its host id and run id.
     ///
-    /// The hosts keep a clone of the sink: call [`LivingInventory::disable_live`]
+    /// The hosts keep a clone of the sink: call [`ConnectedInventory::disable_live`]
     /// once the run is over so that the receiver sees the end of the channel.
     pub fn enable_live(&mut self, sink: Option<LiveSink>) {
         for managed_host in self.hosts.values_mut() {
@@ -240,7 +240,7 @@ impl LivingInventory {
 
     // TODO : is it worth it to make this parallel through tokio tasks ?
     pub fn add_var(&mut self, key: String, value: String) {
-        let span = span!(Level::DEBUG, "living_inventory_add_var");
+        let span = span!(Level::DEBUG, "connected_inventory_add_var");
         let _enter = span.enter();
 
         debug!(key, value, "Adding variable");
@@ -253,8 +253,8 @@ impl LivingInventory {
         info!(key, "Added variable to all hosts");
     }
 
-    pub async fn collect_properties(&mut self) -> Result<(), RegentError> {
-        let span = span!(Level::INFO, "living_inventory_collect_properties");
+    pub async fn gather_facts(&mut self) -> Result<(), RegentError> {
+        let span = span!(Level::INFO, "connected_inventory_gather_facts");
         let _enter = span.enter();
 
         info!(
@@ -268,11 +268,11 @@ impl LivingInventory {
             let host_id = host_id.clone();
             let mut managed_host = managed_host.clone();
             set.spawn(async move {
-                let host_span = span!(Level::DEBUG, "collect_properties_host", host_id);
+                let host_span = span!(Level::DEBUG, "gather_facts_host", host_id);
                 let _host_enter = host_span.enter();
 
                 debug!("Collecting properties");
-                (host_id, managed_host.collect_properties().await)
+                (host_id, managed_host.gather_facts().await)
             });
         }
 
@@ -285,12 +285,12 @@ impl LivingInventory {
             .collect();
 
         if failures.is_empty() {
-            info!("Successfully collected properties from all hosts");
+            info!("Successfully collected facts from all hosts");
             Ok(())
         } else {
-            error!("Failed to collect properties for {:?}", failures);
+            error!("Failed to collect facts for {:?}", failures);
             return Err(RegentError::AnyOtherError(format!(
-                "Failure to collect properties for {:?}",
+                "Failure to collect facts for {:?}",
                 failures
             )));
         }
@@ -351,7 +351,7 @@ impl LivingInventory {
 
     pub async fn assess_compliance(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
     ) -> Result<HashMap<String, ManagedHostStatus>, RegentError> {
         let job_span = span!(Level::INFO, "job", inventory = self.name, goal = "assess");
         let _enter = job_span.enter();
@@ -364,7 +364,7 @@ impl LivingInventory {
         let mut set = JoinSet::new();
 
         for (host_id, mut managed_host) in hosts {
-            let expected_state_clone = expected_state.clone();
+            let desired_state_clone = desired_state.clone();
 
             let current_job_span = job_span.clone();
             let host_span = span!(parent: &current_job_span, Level::INFO, "host", host_id);
@@ -373,7 +373,7 @@ impl LivingInventory {
                 async move {
                     debug!(host_id, "Assessing compliance");
                     match managed_host
-                        .assess_compliance(&expected_state_clone, true)
+                        .assess_compliance(&desired_state_clone, true)
                         .await
                     {
                         Ok(managed_host_status) => {
@@ -419,11 +419,11 @@ impl LivingInventory {
         }
     }
 
-    pub async fn reach_compliance(
+    pub async fn apply_desired_state(
         &mut self,
-        expected_state: &ExpectedState,
+        desired_state: &DesiredState,
     ) -> Result<HashMap<String, ManagedHostStatus>, RegentError> {
-        let job_span = span!(Level::INFO, "job", inventory = self.name, goal = "enforce");
+        let job_span = span!(Level::INFO, "job", inventory = self.name, goal = "apply");
         let _enter = job_span.enter();
 
         info!("Enforcing compliance for {} hosts", self.hosts.len());
@@ -434,7 +434,7 @@ impl LivingInventory {
         let mut set = JoinSet::new();
 
         for (host_id, mut managed_host) in hosts {
-            let expected_state_clone = expected_state.clone();
+            let desired_state_clone = desired_state.clone();
 
             let current_job_span = job_span.clone();
             let host_span = span!(parent: &current_job_span, Level::INFO, "host", host_id);
@@ -442,32 +442,32 @@ impl LivingInventory {
             set.spawn(
                 async move {
                     info!(target: "run",
-                        "Starting to enforce compliance (described by {} attribute(s))",
-                        expected_state_clone.attributes.len()
+                        "Starting to apply the desired state (described by {} attribute(s))",
+                        desired_state_clone.attributes.len()
                     );
-                    match managed_host.reach_compliance(&expected_state_clone).await {
+                    match managed_host.apply_desired_state(&desired_state_clone).await {
                         Ok(managed_host_status) => {
                             match managed_host_status.state {
-                                HostStatus::AlreadyCompliant => {
+                                HostStatus::Compliant => {
                                     info!(target: "run","Already compliant");
                                 }
-                                HostStatus::NotCompliant => {
+                                HostStatus::NonCompliant => {
                                     warn!("Not compliant");
                                 }
-                                HostStatus::ReachComplianceSuccess => {
-                                    info!(target: "run","Compliance reached")
+                                HostStatus::Remediated => {
+                                    info!(target: "run","Desired state applied")
                                 }
-                                HostStatus::ReachComplianceFailed => {
-                                    warn!("Failed to reach compliance");
+                                HostStatus::Failed => {
+                                    warn!("Failed to apply the desired state");
                                 }
-                                HostStatus::Aborted => {
-                                    warn!("Aborted");
+                                HostStatus::Cancelled => {
+                                    warn!("Cancelled");
                                 }
                             }
                             Ok((managed_host, managed_host_status))
                         }
                         Err(details) => {
-                            warn!("Failed to reach compliance");
+                            warn!("Failed to apply the desired state");
                             Err((managed_host, details))
                         }
                     }
@@ -500,7 +500,7 @@ impl LivingInventory {
             Ok(results_map)
         } else {
             Err(RegentError::ProblemWithHostConnection(format!(
-                "Following hosts encountered problems while trying to reach compliance: {}",
+                "Following hosts encountered problems while trying to apply the desired state: {}",
                 failures.join(", ")
             )))
         }

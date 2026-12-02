@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for UserApiCall {
-    type Out = crate::proto::UserApiCall;
+impl crate::proto::convert::IntoProtoValue for UserOperation {
+    type Out = crate::proto::UserOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::UserApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::UserOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for UserApiCall {
-    type In = ::protobuf::View<'a, crate::proto::UserApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for UserOperation {
+    type In = ::protobuf::View<'a, crate::proto::UserOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "UserApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "UserOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "UserApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "UserOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for UserApiCall {
+impl crate::proto::convert::ProtoSample for UserOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for UserApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_user_api_call() {
-    for sample in <UserApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_user_operation() {
+    for sample in <UserOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for UserModuleInternalApiCall {
-    type Out = crate::proto::UserModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for UserInternalOperation {
+    type Out = crate::proto::UserInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::UserModuleInternalApiCall::new();
+        let mut m = crate::proto::UserInternalOperation::new();
         match self {
             Self::Add {
                 username,
@@ -79,7 +79,7 @@ impl crate::proto::convert::IntoProtoValue for UserModuleInternalApiCall {
                 system,
                 create_home,
             } => {
-                let mut c = crate::proto::UserModuleInternalApiCall_Add::new();
+                let mut c = crate::proto::UserInternalOperation_Add::new();
                 c.set_username(::std::clone::Clone::clone(username));
                 if let ::std::option::Option::Some(x0) = uid {
                     c.set_uid(*(x0));
@@ -123,7 +123,7 @@ impl crate::proto::convert::IntoProtoValue for UserModuleInternalApiCall {
                 comment,
                 password,
             } => {
-                let mut c = crate::proto::UserModuleInternalApiCall_Modify::new();
+                let mut c = crate::proto::UserInternalOperation_Modify::new();
                 c.set_username(::std::clone::Clone::clone(username));
                 if let ::std::option::Option::Some(x0) = uid {
                     c.set_uid(*(x0));
@@ -159,7 +159,7 @@ impl crate::proto::convert::IntoProtoValue for UserModuleInternalApiCall {
                 username,
                 remove_home,
             } => {
-                let mut c = crate::proto::UserModuleInternalApiCall_Delete::new();
+                let mut c = crate::proto::UserInternalOperation_Delete::new();
                 c.set_username(::std::clone::Clone::clone(username));
                 c.set_remove_home(*(remove_home));
                 m.set_delete(c);
@@ -169,9 +169,9 @@ impl crate::proto::convert::IntoProtoValue for UserModuleInternalApiCall {
     }
 }
 
-impl UserModuleInternalApiCall {
+impl UserInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::UserModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::UserInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.add_opt() {
             return ::std::result::Result::Ok(Self::Add {
@@ -283,20 +283,20 @@ impl UserModuleInternalApiCall {
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "UserModuleInternalApiCall",
+            "UserInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for UserModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::UserModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for UserInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::UserInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for UserModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for UserInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Add {
@@ -332,9 +332,8 @@ impl crate::proto::convert::ProtoSample for UserModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_user_module_internal_api_call() {
-    for sample in <UserModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
-    {
+fn proto_roundtrip_user_internal_operation() {
+    for sample in <UserInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

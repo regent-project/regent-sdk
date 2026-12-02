@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for CronApiCall {
-    type Out = crate::proto::CronApiCall;
+impl crate::proto::convert::IntoProtoValue for CronOperation {
+    type Out = crate::proto::CronOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::CronApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::CronOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for CronApiCall {
-    type In = ::protobuf::View<'a, crate::proto::CronApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for CronOperation {
+    type In = ::protobuf::View<'a, crate::proto::CronOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "CronApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "CronOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "CronApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "CronOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for CronApiCall {
+impl crate::proto::convert::ProtoSample for CronOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for CronApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_cron_api_call() {
-    for sample in <CronApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_cron_operation() {
+    for sample in <CronOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for CronModuleInternalApiCall {
-    type Out = crate::proto::CronModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for CronInternalOperation {
+    type Out = crate::proto::CronInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::CronModuleInternalApiCall::new();
+        let mut m = crate::proto::CronInternalOperation::new();
         match self {
             Self::Upsert {
                 name,
@@ -73,7 +73,7 @@ impl crate::proto::convert::IntoProtoValue for CronModuleInternalApiCall {
                 user,
                 cron_file,
             } => {
-                let mut c = crate::proto::CronModuleInternalApiCall_Upsert::new();
+                let mut c = crate::proto::CronInternalOperation_Upsert::new();
                 c.set_name(::std::clone::Clone::clone(name));
                 c.set_cron_line(::std::clone::Clone::clone(cron_line));
                 if let ::std::option::Option::Some(x0) = user {
@@ -89,7 +89,7 @@ impl crate::proto::convert::IntoProtoValue for CronModuleInternalApiCall {
                 user,
                 cron_file,
             } => {
-                let mut c = crate::proto::CronModuleInternalApiCall_Remove::new();
+                let mut c = crate::proto::CronInternalOperation_Remove::new();
                 c.set_name(::std::clone::Clone::clone(name));
                 if let ::std::option::Option::Some(x0) = user {
                     c.set_user(::std::clone::Clone::clone(x0));
@@ -104,9 +104,9 @@ impl crate::proto::convert::IntoProtoValue for CronModuleInternalApiCall {
     }
 }
 
-impl CronModuleInternalApiCall {
+impl CronInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::CronModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::CronInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.upsert_opt() {
             return ::std::result::Result::Ok(Self::Upsert {
@@ -144,20 +144,20 @@ impl CronModuleInternalApiCall {
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "CronModuleInternalApiCall",
+            "CronInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for CronModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::CronModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for CronInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::CronInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for CronModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for CronInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Upsert {
@@ -177,9 +177,8 @@ impl crate::proto::convert::ProtoSample for CronModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_cron_module_internal_api_call() {
-    for sample in <CronModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
-    {
+fn proto_roundtrip_cron_internal_operation() {
+    for sample in <CronInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

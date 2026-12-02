@@ -1,6 +1,6 @@
 //! DNF/YUM repository management attribute
 //!
-//! This module provides the `DnfRepoExpectedState` enum for managing DNF/YUM
+//! This module provides the `DnfRepoDesiredState` enum for managing DNF/YUM
 //! repository `.repo` files in `/etc/yum.repos.d/`. The enum-based design ensures
 //! that incoherent state combinations are impossible to represent at compile time.
 //!
@@ -8,7 +8,7 @@
 //!
 //! # Design
 //!
-//! The `DnfRepoExpectedState` enum uses two variants to enforce type safety:
+//! The `DnfRepoDesiredState` enum uses two variants to enforce type safety:
 //!
 //! - **`Present`**: Contains all repository configuration fields including `source` (required),
 //!   `description`, `enabled`, `gpgcheck`, `gpgkey`, `file`, `priority`, `sslverify`, and `exclude` (all optional).
@@ -24,17 +24,17 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::package::dnf_repo::DnfRepoExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::package::dnf_repo::DnfRepoDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Using factory methods (recommended for most cases)
-//! let repo = DnfRepoExpectedState::present_with_baseurl(
+//! let repo = DnfRepoDesiredState::present_with_baseurl(
 //!     "docker-ce",
 //!     vec!["https://download.docker.com/linux/centos/7/x86_64/stable".to_string()],
 //! );
 //!
 //! // Or using struct literal syntax for full configuration
-//! let repo = DnfRepoExpectedState::Present {
+//! let repo = DnfRepoDesiredState::Present {
 //!     name: "docker-ce".to_string(),
 //!     source: regent_sdk::state::attribute::package::dnf_repo::DnfRepoSource::Baseurl(vec![
 //!         "https://download.docker.com/linux/centos/7/x86_64/stable".to_string(),
@@ -50,16 +50,16 @@
 //! };
 //!
 //! // Remove a repository (only name and optional file are available)
-//! let repo_absent = DnfRepoExpectedState::absent("docker-ce");
+//! let repo_absent = DnfRepoDesiredState::absent("docker-ce");
 //!
 //! // Or using struct literal
-//! let repo_absent = DnfRepoExpectedState::Absent {
+//! let repo_absent = DnfRepoDesiredState::Absent {
 //!     name: "docker-ce".to_string(),
 //!     file: None,
 //! };
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::dnf_repo(repo, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::dnf_repo(repo, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -69,7 +69,7 @@
 //! Attributes:
 //!   # Repository must be present with configuration
 //!   - Name: Docker CE repository must be present
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !DnfRepo
 //!       !Present
 //!         Name: docker-ce
@@ -83,14 +83,14 @@
 //!
 //!   # Repository must be absent (removed)
 //!   - Name: Docker CE repository must be absent
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !DnfRepo
 //!       !Absent
 //!         Name: docker-ce
 //!
 //!   # Absent with custom file path
 //!   - Name: Remove old repository file
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !DnfRepo
 //!       !Absent
 //!         Name: docker-ce
@@ -98,15 +98,15 @@
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -125,7 +125,7 @@ pub enum DnfRepoSource {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum DnfRepoExpectedState {
+pub enum DnfRepoDesiredState {
     #[serde(rename_all = "PascalCase")]
     Present {
         /// Repository name (used as INI section header)
@@ -158,27 +158,27 @@ pub enum DnfRepoExpectedState {
     },
 }
 
-impl Timeout for DnfRepoExpectedState {
+impl Timeout for DnfRepoDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(30)
     }
 }
 
-impl DnfRepoExpectedState {
+impl DnfRepoDesiredState {
     pub fn name(&self) -> &str {
         match self {
-            DnfRepoExpectedState::Present { name, .. } => name,
-            DnfRepoExpectedState::Absent { name, .. } => name,
+            DnfRepoDesiredState::Present { name, .. } => name,
+            DnfRepoDesiredState::Absent { name, .. } => name,
         }
     }
 
     /// Get the repository filename (either custom or default to name)
     pub fn repo_filename(&self) -> String {
         match self {
-            DnfRepoExpectedState::Present { file, name, .. } => {
+            DnfRepoDesiredState::Present { file, name, .. } => {
                 file.as_deref().unwrap_or(name).to_string()
             }
-            DnfRepoExpectedState::Absent { file, name } => {
+            DnfRepoDesiredState::Absent { file, name } => {
                 file.as_deref().unwrap_or(name).to_string()
             }
         }
@@ -187,27 +187,27 @@ impl DnfRepoExpectedState {
     /// Get the source URLs for verification purposes (only available for Present variant)
     pub fn source_urls(&self) -> Option<Vec<String>> {
         match self {
-            DnfRepoExpectedState::Present { source, .. } => Some(match source {
+            DnfRepoDesiredState::Present { source, .. } => Some(match source {
                 DnfRepoSource::Baseurl(urls) => urls.clone(),
                 DnfRepoSource::Mirrorlist(url) => vec![url.clone()],
                 DnfRepoSource::Metalink(url) => vec![url.clone()],
             }),
-            DnfRepoExpectedState::Absent { .. } => None,
+            DnfRepoDesiredState::Absent { .. } => None,
         }
     }
 
     /// Check if this is a Present state
     pub fn is_present(&self) -> bool {
-        matches!(self, DnfRepoExpectedState::Present { .. })
+        matches!(self, DnfRepoDesiredState::Present { .. })
     }
 
     /// Check if this is an Absent state
     pub fn is_absent(&self) -> bool {
-        matches!(self, DnfRepoExpectedState::Absent { .. })
+        matches!(self, DnfRepoDesiredState::Absent { .. })
     }
 
-    pub fn present(name: &str, source: DnfRepoSource) -> DnfRepoExpectedState {
-        DnfRepoExpectedState::Present {
+    pub fn present(name: &str, source: DnfRepoSource) -> DnfRepoDesiredState {
+        DnfRepoDesiredState::Present {
             name: name.to_string(),
             source,
             description: None,
@@ -222,22 +222,22 @@ impl DnfRepoExpectedState {
     }
 
     /// Repository must be present, with these base URLs (`baseurl=`)
-    pub fn present_with_baseurl(name: &str, baseurls: Vec<String>) -> DnfRepoExpectedState {
-        DnfRepoExpectedState::present(name, DnfRepoSource::Baseurl(baseurls))
+    pub fn present_with_baseurl(name: &str, baseurls: Vec<String>) -> DnfRepoDesiredState {
+        DnfRepoDesiredState::present(name, DnfRepoSource::Baseurl(baseurls))
     }
 
     /// Repository must be present, with this mirror list URL (`mirrorlist=`)
-    pub fn present_with_mirrorlist(name: &str, mirrorlist: &str) -> DnfRepoExpectedState {
-        DnfRepoExpectedState::present(name, DnfRepoSource::Mirrorlist(mirrorlist.to_string()))
+    pub fn present_with_mirrorlist(name: &str, mirrorlist: &str) -> DnfRepoDesiredState {
+        DnfRepoDesiredState::present(name, DnfRepoSource::Mirrorlist(mirrorlist.to_string()))
     }
 
     /// Repository must be present, with this metalink URL (`metalink=`)
-    pub fn present_with_metalink(name: &str, metalink: &str) -> DnfRepoExpectedState {
-        DnfRepoExpectedState::present(name, DnfRepoSource::Metalink(metalink.to_string()))
+    pub fn present_with_metalink(name: &str, metalink: &str) -> DnfRepoDesiredState {
+        DnfRepoDesiredState::present(name, DnfRepoSource::Metalink(metalink.to_string()))
     }
 
-    pub fn absent(name: &str) -> DnfRepoExpectedState {
-        DnfRepoExpectedState::Absent {
+    pub fn absent(name: &str) -> DnfRepoDesiredState {
+        DnfRepoDesiredState::Absent {
             name: name.to_string(),
             file: None,
         }
@@ -245,17 +245,17 @@ impl DnfRepoExpectedState {
 
     pub fn check(&self) -> Result<(), RegentError> {
         match self {
-            DnfRepoExpectedState::Present { name, .. } => {
+            DnfRepoDesiredState::Present { name, .. } => {
                 if name.is_empty() {
-                    return Err(RegentError::IncoherentExpectedState(
+                    return Err(RegentError::IncoherentDesiredState(
                         "Repo name cannot be empty.".to_string(),
                     ));
                 }
                 Ok(())
             }
-            DnfRepoExpectedState::Absent { name, .. } => {
+            DnfRepoDesiredState::Absent { name, .. } => {
                 if name.is_empty() {
-                    return Err(RegentError::IncoherentExpectedState(
+                    return Err(RegentError::IncoherentDesiredState(
                         "Repo name cannot be empty.".to_string(),
                     ));
                 }
@@ -264,11 +264,8 @@ impl DnfRepoExpectedState {
         }
     }
 
-    pub fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    pub fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(LinuxSpecifics {
                 linux_flavor: LinuxFlavor::Fedora,
                 ..
@@ -281,41 +278,38 @@ impl DnfRepoExpectedState {
     }
 }
 
-impl Check for DnfRepoExpectedState {
+impl Check for DnfRepoDesiredState {
     fn check(&self) -> Result<(), RegentError> {
-        DnfRepoExpectedState::check(self)
+        DnfRepoDesiredState::check(self)
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        DnfRepoExpectedState::check_host_compatibility(self, host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        DnfRepoDesiredState::check_host_compatibility(self, host_facts)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for DnfRepoExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for DnfRepoDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
         let file_name = self.repo_filename();
         let file_path = format!("/etc/yum.repos.d/{}.repo", file_name);
 
-        let current_content = match read_file(host_handler, &file_path).await {
+        let current_content = match read_file(transport, &file_path).await {
             Ok(c) => c,
             Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
         };
 
         match self {
-            DnfRepoExpectedState::Absent { name, .. } => {
+            DnfRepoDesiredState::Absent { name, .. } => {
                 let section_exists = current_content
                     .as_deref()
                     .and_then(|c| extract_section(c, name))
@@ -326,16 +320,16 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DnfRepoExpectedState {
                 }
 
                 Ok(AttributeComplianceAssessment::NonCompliant(
-                    RemediationsList::from(vec![Remediation::DnfRepo(DnfRepoApiCall::from(
-                        DnfRepoModuleInternalApiCall::RemoveSection {
+                    RemediationsList::from(vec![Remediation::DnfRepo(DnfRepoOperation::from(
+                        DnfRepoInternalOperation::RemoveSection {
                             file_name,
                             repo_name: name.clone(),
                         },
-                        privilege.clone(),
+                        r#become.clone(),
                     ))])?,
                 ))
             }
-            DnfRepoExpectedState::Present {
+            DnfRepoDesiredState::Present {
                 name,
                 source,
                 description,
@@ -369,13 +363,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DnfRepoExpectedState {
                     {
                         return Ok(AttributeComplianceAssessment::NonCompliant(
                             RemediationsList::from(vec![Remediation::DnfRepo(
-                                DnfRepoApiCall::from(
-                                    DnfRepoModuleInternalApiCall::UpsertSection {
+                                DnfRepoOperation::from(
+                                    DnfRepoInternalOperation::UpsertSection {
                                         file_name,
                                         repo_name: name.clone(),
                                         section_content: expected_section,
                                     },
-                                    privilege.clone(),
+                                    r#become.clone(),
                                 ),
                             )])?,
                         ));
@@ -383,13 +377,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DnfRepoExpectedState {
                 }
 
                 Ok(AttributeComplianceAssessment::NonCompliant(
-                    RemediationsList::from(vec![Remediation::DnfRepo(DnfRepoApiCall::from(
-                        DnfRepoModuleInternalApiCall::UpsertSection {
+                    RemediationsList::from(vec![Remediation::DnfRepo(DnfRepoOperation::from(
+                        DnfRepoInternalOperation::UpsertSection {
                             file_name,
                             repo_name: name.clone(),
                             section_content: expected_section,
                         },
-                        privilege.clone(),
+                        r#become.clone(),
                     ))])?,
                 ))
             }
@@ -399,7 +393,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DnfRepoExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum DnfRepoModuleInternalApiCall {
+pub enum DnfRepoInternalOperation {
     UpsertSection {
         file_name: String,
         repo_name: String,
@@ -411,10 +405,10 @@ pub enum DnfRepoModuleInternalApiCall {
     },
 }
 
-impl std::fmt::Display for DnfRepoModuleInternalApiCall {
+impl std::fmt::Display for DnfRepoInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DnfRepoModuleInternalApiCall::UpsertSection {
+            DnfRepoInternalOperation::UpsertSection {
                 repo_name,
                 file_name,
                 ..
@@ -425,7 +419,7 @@ impl std::fmt::Display for DnfRepoModuleInternalApiCall {
                     repo_name, file_name
                 )
             }
-            DnfRepoModuleInternalApiCall::RemoveSection {
+            DnfRepoInternalOperation::RemoveSection {
                 repo_name,
                 file_name,
             } => {
@@ -440,15 +434,15 @@ impl std::fmt::Display for DnfRepoModuleInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DnfRepoApiCall {
-    pub api_call: DnfRepoModuleInternalApiCall,
-    privilege: Privilege,
+pub struct DnfRepoOperation {
+    pub operation: DnfRepoInternalOperation,
+    r#become: Become,
 }
 
-impl DnfRepoApiCall {
+impl DnfRepoOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            DnfRepoModuleInternalApiCall::UpsertSection {
+        match &self.operation {
+            DnfRepoInternalOperation::UpsertSection {
                 repo_name,
                 file_name,
                 ..
@@ -458,7 +452,7 @@ impl DnfRepoApiCall {
                     repo_name, file_name
                 )
             }
-            DnfRepoModuleInternalApiCall::RemoveSection {
+            DnfRepoInternalOperation::RemoveSection {
                 repo_name,
                 file_name,
             } => {
@@ -470,24 +464,21 @@ impl DnfRepoApiCall {
         }
     }
 
-    fn from(api_call: DnfRepoModuleInternalApiCall, privilege: Privilege) -> DnfRepoApiCall {
-        DnfRepoApiCall {
-            api_call,
-            privilege,
+    fn from(operation: DnfRepoInternalOperation, r#become: Become) -> DnfRepoOperation {
+        DnfRepoOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for DnfRepoApiCall {
+impl Check for DnfRepoOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(LinuxSpecifics {
                 linux_flavor: LinuxFlavor::Fedora,
                 ..
@@ -500,38 +491,38 @@ impl Check for DnfRepoApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for DnfRepoApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for DnfRepoOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let cmd = match &self.api_call {
-            DnfRepoModuleInternalApiCall::UpsertSection {
+        let cmd = match &self.operation {
+            DnfRepoInternalOperation::UpsertSection {
                 file_name,
                 repo_name,
                 section_content,
             } => build_upsert_cmd(file_name, repo_name, section_content),
-            DnfRepoModuleInternalApiCall::RemoveSection {
+            DnfRepoInternalOperation::RemoveSection {
                 file_name,
                 repo_name,
             } => build_remove_cmd(file_name, repo_name),
         };
 
-        let cmd_result = host_handler
-            .run_command(cmd.as_str(), &self.privilege)
+        let cmd_result = transport
+            .run_command(cmd.as_str(), &self.r#become)
             .await
             .unwrap();
 
         if cmd_result.return_code == 0 {
-            Ok(InternalApiCallOutcome::Success(None))
+            Ok(InternalOperationOutcome::Success(None))
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "RC: {}, STDOUT: {}, STDERR: {}",
                 cmd_result.return_code, cmd_result.stdout, cmd_result.stderr
             )))
@@ -666,12 +657,12 @@ fn build_remove_cmd(file_name: &str, repo_name: &str) -> String {
     )
 }
 
-async fn read_file<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn read_file<Handler: Transport>(
+    transport: &mut Handler,
     path: &str,
 ) -> Result<Option<String>, String> {
-    match host_handler
-        .run_command(&format!("cat {}", path), &Privilege::None)
+    match transport
+        .run_command(&format!("cat {}", path), &Become::None)
         .await
     {
         Ok(result) => {
@@ -705,16 +696,16 @@ mod tests {
 - !Absent
     Name: epel
         ";
-        let attrs: Vec<DnfRepoExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let attrs: Vec<DnfRepoDesiredState> = yaml_serde::from_str(raw).unwrap();
         assert_eq!(attrs.len(), 2);
         match &attrs[0] {
-            DnfRepoExpectedState::Present { name, .. } => {
+            DnfRepoDesiredState::Present { name, .. } => {
                 assert_eq!(name, "docker-ce-stable");
             }
             _ => panic!("Expected Present variant"),
         }
         match &attrs[1] {
-            DnfRepoExpectedState::Absent { name, .. } => {
+            DnfRepoDesiredState::Absent { name, .. } => {
                 assert_eq!(name, "epel");
             }
             _ => panic!("Expected Absent variant"),
@@ -728,10 +719,10 @@ mod tests {
     Name: epel
     File: custom-repo
         ";
-        let attrs: Vec<DnfRepoExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let attrs: Vec<DnfRepoDesiredState> = yaml_serde::from_str(raw).unwrap();
         assert_eq!(attrs.len(), 1);
         match &attrs[0] {
-            DnfRepoExpectedState::Absent { name, file } => {
+            DnfRepoDesiredState::Absent { name, file } => {
                 assert_eq!(name, "epel");
                 assert_eq!(file, &Some("custom-repo".to_string()));
             }
@@ -741,7 +732,7 @@ mod tests {
 
     #[test]
     fn check_rejects_empty_name_present() {
-        let result = DnfRepoExpectedState::Present {
+        let result = DnfRepoDesiredState::Present {
             name: "".to_string(),
             source: DnfRepoSource::Baseurl(vec!["http://example.com".to_string()]),
             description: None,
@@ -759,7 +750,7 @@ mod tests {
 
     #[test]
     fn check_rejects_empty_name_absent() {
-        let result = DnfRepoExpectedState::Absent {
+        let result = DnfRepoDesiredState::Absent {
             name: "".to_string(),
             file: None,
         }
@@ -769,7 +760,7 @@ mod tests {
 
     #[test]
     fn check_accepts_absent() {
-        let result = DnfRepoExpectedState::Absent {
+        let result = DnfRepoDesiredState::Absent {
             name: "myrepo".to_string(),
             file: None,
         }
@@ -838,7 +829,7 @@ mod tests {
 
     #[test]
     fn repo_filename_defaults_to_name_present() {
-        let block = DnfRepoExpectedState::present(
+        let block = DnfRepoDesiredState::present(
             "myrepo",
             DnfRepoSource::Baseurl(vec!["http://x.com".to_string()]),
         );
@@ -847,7 +838,7 @@ mod tests {
 
     #[test]
     fn repo_filename_uses_file_field_when_set_present() {
-        let block = DnfRepoExpectedState::Present {
+        let block = DnfRepoDesiredState::Present {
             name: "myrepo".to_string(),
             source: DnfRepoSource::Baseurl(vec!["http://x.com".to_string()]),
             description: None,
@@ -864,7 +855,7 @@ mod tests {
 
     #[test]
     fn repo_filename_uses_file_field_when_set_absent() {
-        let block = DnfRepoExpectedState::Absent {
+        let block = DnfRepoDesiredState::Absent {
             name: "myrepo".to_string(),
             file: Some("custom-file".to_string()),
         };
@@ -873,34 +864,34 @@ mod tests {
 
     #[test]
     fn source_urls_returns_none_for_absent() {
-        let block = DnfRepoExpectedState::absent("myrepo");
+        let block = DnfRepoDesiredState::absent("myrepo");
         let urls = block.source_urls();
         assert_eq!(urls, None);
     }
 
     #[test]
     fn is_present_and_is_absent() {
-        let present = DnfRepoExpectedState::present(
+        let present = DnfRepoDesiredState::present(
             "test",
             DnfRepoSource::Baseurl(vec!["http://x.com".to_string()]),
         );
         assert!(present.is_present());
         assert!(!present.is_absent());
 
-        let absent = DnfRepoExpectedState::absent("test");
+        let absent = DnfRepoDesiredState::absent("test");
         assert!(!absent.is_present());
         assert!(absent.is_absent());
     }
 
     #[test]
     fn absent_variant_only_has_name_and_file() {
-        let absent = DnfRepoExpectedState::Absent {
+        let absent = DnfRepoDesiredState::Absent {
             name: "test".to_string(),
             file: None,
         };
 
         match absent {
-            DnfRepoExpectedState::Absent { name, file } => {
+            DnfRepoDesiredState::Absent { name, file } => {
                 assert_eq!(name, "test");
                 assert_eq!(file, None);
             }
@@ -912,19 +903,19 @@ mod tests {
     fn source_shortcuts_match_explicit_source() {
         let urls = vec!["https://example.com/repo".to_string()];
         assert_eq!(
-            DnfRepoExpectedState::present_with_baseurl("example", urls.clone()),
-            DnfRepoExpectedState::present("example", DnfRepoSource::Baseurl(urls))
+            DnfRepoDesiredState::present_with_baseurl("example", urls.clone()),
+            DnfRepoDesiredState::present("example", DnfRepoSource::Baseurl(urls))
         );
         assert_eq!(
-            DnfRepoExpectedState::present_with_mirrorlist("example", "https://example.com/mirrors"),
-            DnfRepoExpectedState::present(
+            DnfRepoDesiredState::present_with_mirrorlist("example", "https://example.com/mirrors"),
+            DnfRepoDesiredState::present(
                 "example",
                 DnfRepoSource::Mirrorlist("https://example.com/mirrors".to_string())
             )
         );
         assert_eq!(
-            DnfRepoExpectedState::present_with_metalink("example", "https://example.com/metalink"),
-            DnfRepoExpectedState::present(
+            DnfRepoDesiredState::present_with_metalink("example", "https://example.com/metalink"),
+            DnfRepoDesiredState::present(
                 "example",
                 DnfRepoSource::Metalink("https://example.com/metalink".to_string())
             )

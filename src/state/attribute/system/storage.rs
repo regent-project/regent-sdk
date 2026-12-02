@@ -1,6 +1,6 @@
 //! Storage monitoring attribute
 //!
-//! This module provides the `StorageExpectedState` type for monitoring filesystem
+//! This module provides the `StorageDesiredState` type for monitoring filesystem
 //! or mount point storage capacity against configurable thresholds. When the
 //! threshold is breached (e.g. disk usage exceeds a percentage), optional cleanup
 //! commands are triggered to free up space.
@@ -13,26 +13,26 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::system::storage::{
-//!     StorageExpectedState, Threshold,
+//!     StorageDesiredState, Threshold,
 //! };
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Watch root filesystem: trigger cleanup when usage exceeds 95%
-//! let mut storage = StorageExpectedState::watch_filesystem("/", Threshold::PercentUsed(95));
+//! let mut storage = StorageDesiredState::watch_filesystem("/", Threshold::PercentUsed(95));
 //! storage.with_cleanup(vec![
 //!     "docker system prune -af".to_string(),
 //!     "journalctl --vacuum-time=3d".to_string(),
 //! ]);
 //!
 //! // Watch a mount point: trigger cleanup when less than 10GB remain
-//! let mut storage_mnt = StorageExpectedState::watch_mountpoint(
+//! let mut storage_mnt = StorageDesiredState::watch_mountpoint(
 //!     "/var/lib/docker",
 //!     Threshold::AbsoluteAvailable(10_485_760), // 10 GB in 1K blocks
 //! );
 //! storage_mnt.with_cleanup(vec!["docker system prune -af".to_string()]);
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::storage(storage, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::storage(storage, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -41,7 +41,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Root filesystem has at least 5% free
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Storage
 //!       Target: !FileSystem /
 //!       Threshold: !PercentUsed 95
@@ -51,15 +51,15 @@
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -101,30 +101,30 @@ impl StorageTarget {
     }
 }
 
-/// Expected state for storage monitoring on a filesystem or mount point.
+/// Desired state for storage monitoring on a filesystem or mount point.
 ///
 /// When the storage usage breaches the configured [`Threshold`], the optional
 /// cleanup commands are executed one by one to free up space.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct StorageExpectedState {
+pub struct StorageDesiredState {
     target: StorageTarget,
     threshold: Threshold,
     /// List of shell commands, executed sequentially, to clean up storage
     cleanup: Option<Vec<String>>,
 }
 
-impl Timeout for StorageExpectedState {
+impl Timeout for StorageDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(10)
     }
 }
 
-impl StorageExpectedState {
+impl StorageDesiredState {
     /// Watch a filesystem path (e.g. `/`, `/var`) against a threshold.
-    pub fn watch_filesystem(fs: &str, threshold: Threshold) -> StorageExpectedState {
-        StorageExpectedState {
+    pub fn watch_filesystem(fs: &str, threshold: Threshold) -> StorageDesiredState {
+        StorageDesiredState {
             target: StorageTarget::FileSystem(fs.to_string()),
             threshold,
             cleanup: None,
@@ -132,8 +132,8 @@ impl StorageExpectedState {
     }
 
     /// Watch a mount point path (e.g. `/mnt/data`) against a threshold.
-    pub fn watch_mountpoint(mountpoint: &str, threshold: Threshold) -> StorageExpectedState {
-        StorageExpectedState {
+    pub fn watch_mountpoint(mountpoint: &str, threshold: Threshold) -> StorageDesiredState {
+        StorageDesiredState {
             target: StorageTarget::MountPoint(mountpoint.to_string()),
             threshold,
             cleanup: None,
@@ -146,16 +146,13 @@ impl StorageExpectedState {
     }
 }
 
-impl Check for StorageExpectedState {
+impl Check for StorageDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             _ => Err(RegentError::IncompatibleHost(format!(
                 "Storage management is only supported on Linux (df)",
@@ -164,21 +161,21 @@ impl Check for StorageExpectedState {
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for StorageExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for StorageDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
         // Verify that `df` is available on the host
-        let df_available = host_handler
-            .is_this_command_available("df", privilege)
+        let df_available = transport
+            .is_this_command_available("df", r#become)
             .await
             .unwrap_or(false);
 
@@ -192,7 +189,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for StorageExpectedState {
 
         // Run df to get usage percentage, used (1K blocks), and available (1K blocks)
         let cmd = format!("df --output=pcent,used,avail {}", path);
-        let result = host_handler.run_command(&cmd, privilege).await?;
+        let result = transport.run_command(&cmd, r#become).await?;
 
         if result.return_code != 0 {
             return Err(RegentError::FailedTaskDryRun(format!(
@@ -257,11 +254,11 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for StorageExpectedState {
         if breached {
             if let Some(cleanup_cmds) = &self.cleanup {
                 if !cleanup_cmds.is_empty() {
-                    let remediation = Remediation::Storage(StorageApiCall::from(
-                        StorageModuleInternalApiCall::from(cleanup_cmds.clone()),
+                    let remediation = Remediation::Storage(StorageOperation::from(
+                        StorageInternalOperation::from(cleanup_cmds.clone()),
                         self.target.clone(),
                         self.threshold.clone(),
-                        privilege.clone(),
+                        r#become.clone(),
                     ));
                     return Ok(AttributeComplianceAssessment::NonCompliant(
                         RemediationsList::from(vec![remediation])?,
@@ -285,32 +282,29 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for StorageExpectedState {
 /// Holds the list of cleanup commands to execute when the storage threshold is breached.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub struct StorageModuleInternalApiCall {
+pub struct StorageInternalOperation {
     cleanup: Vec<String>,
 }
 
-impl std::fmt::Display for StorageModuleInternalApiCall {
+impl std::fmt::Display for StorageInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Clean up with {:?}", self.cleanup)
     }
 }
 
-impl StorageModuleInternalApiCall {
-    fn from(cleanup: Vec<String>) -> StorageModuleInternalApiCall {
-        StorageModuleInternalApiCall { cleanup }
+impl StorageInternalOperation {
+    fn from(cleanup: Vec<String>) -> StorageInternalOperation {
+        StorageInternalOperation { cleanup }
     }
 }
 
-impl Check for StorageModuleInternalApiCall {
+impl Check for StorageInternalOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             _ => Err(RegentError::IncompatibleHost(format!(
                 "Storage management is only supported on Linux (df)",
@@ -321,43 +315,40 @@ impl Check for StorageModuleInternalApiCall {
 
 /// API call for the storage module: executes cleanup commands one by one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct StorageApiCall {
+pub struct StorageOperation {
     target: StorageTarget,
     threshold: Threshold,
-    pub api_call: StorageModuleInternalApiCall,
-    privilege: Privilege,
+    pub operation: StorageInternalOperation,
+    r#become: Become,
 }
 
-impl StorageApiCall {
+impl StorageOperation {
     pub fn display(&self) -> String {
-        format!("Run storage cleanup commands: {:?}", self.api_call.cleanup)
+        format!("Run storage cleanup commands: {:?}", self.operation.cleanup)
     }
 
     fn from(
-        api_call: StorageModuleInternalApiCall,
+        operation: StorageInternalOperation,
         target: StorageTarget,
         threshold: Threshold,
-        privilege: Privilege,
-    ) -> StorageApiCall {
-        StorageApiCall {
+        r#become: Become,
+    ) -> StorageOperation {
+        StorageOperation {
             target,
             threshold,
-            api_call,
-            privilege,
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for StorageApiCall {
+impl Check for StorageOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             _ => Err(RegentError::IncompatibleHost(format!(
                 "Storage management is only supported on Linux (df)",
@@ -366,32 +357,32 @@ impl Check for StorageApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for StorageApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for StorageOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
         // Run each cleanup command one by one
-        for cmd in &self.api_call.cleanup {
-            let result = host_handler.run_command(cmd, &self.privilege).await;
+        for cmd in &self.operation.cleanup {
+            let result = transport.run_command(cmd, &self.r#become).await;
 
             match result {
                 Ok(r) => {
                     if r.return_code != 0 {
-                        return Ok(InternalApiCallOutcome::Failure(format!(
+                        return Ok(InternalOperationOutcome::Failure(format!(
                             "Cleanup command '{}' failed - RC: {}, STDOUT: {}, STDERR: {}",
                             cmd, r.return_code, r.stdout, r.stderr
                         )));
                     }
                 }
                 Err(e) => {
-                    return Ok(InternalApiCallOutcome::Failure(format!(
+                    return Ok(InternalOperationOutcome::Failure(format!(
                         "Cleanup command '{}' execution failed: {:?}",
                         cmd, e
                     )));
@@ -402,7 +393,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for StorageApiCall {
         // Check that the clean up commands did their job and compliance is actually reached
         // Run df to get usage percentage, used (1K blocks), and available (1K blocks)
         let cmd = format!("df --output=pcent,used,avail {}", self.target.path());
-        let result = host_handler.run_command(&cmd, &self.privilege).await?;
+        let result = transport.run_command(&cmd, &self.r#become).await?;
 
         if result.return_code != 0 {
             return Err(RegentError::FailedTaskDryRun(format!(
@@ -469,7 +460,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for StorageApiCall {
         info!(pcent, used, avail, fixed);
 
         if fixed {
-            Ok(InternalApiCallOutcome::Success(None))
+            Ok(InternalOperationOutcome::Success(None))
         } else {
             let details: String = match &self.threshold {
                 Threshold::PercentUsed(limit) => format!(
@@ -490,7 +481,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for StorageApiCall {
                     avail, limit
                 ),
             };
-            Ok(InternalApiCallOutcome::Failure(details))
+            Ok(InternalOperationOutcome::Failure(details))
         }
     }
 }
@@ -508,7 +499,7 @@ Cleanup:
   - docker system prune -af
   - journalctl --vacuum-time=3d
 ";
-        let storage: StorageExpectedState = yaml_serde::from_str(raw).unwrap();
+        let storage: StorageDesiredState = yaml_serde::from_str(raw).unwrap();
         assert_eq!(storage.target, StorageTarget::FileSystem("/".to_string()));
         assert_eq!(storage.threshold, Threshold::PercentUsed(95));
         assert_eq!(
@@ -526,7 +517,7 @@ Cleanup:
 Target: !MountPoint /var/lib/docker
 Threshold: !AbsoluteAvailable 10485760
 ";
-        let storage: StorageExpectedState = yaml_serde::from_str(raw).unwrap();
+        let storage: StorageDesiredState = yaml_serde::from_str(raw).unwrap();
         assert_eq!(
             storage.target,
             StorageTarget::MountPoint("/var/lib/docker".to_string())
@@ -541,7 +532,7 @@ Threshold: !AbsoluteAvailable 10485760
 Target: !FileSystem /data
 Threshold: !AbsoluteUsed 51200000
 ";
-        let storage: StorageExpectedState = yaml_serde::from_str(raw).unwrap();
+        let storage: StorageDesiredState = yaml_serde::from_str(raw).unwrap();
         assert_eq!(
             storage.target,
             StorageTarget::FileSystem("/data".to_string())
@@ -551,7 +542,7 @@ Threshold: !AbsoluteUsed 51200000
 
     #[test]
     fn builder_watch_filesystem() {
-        let storage = StorageExpectedState::watch_filesystem("/", Threshold::PercentUsed(90));
+        let storage = StorageDesiredState::watch_filesystem("/", Threshold::PercentUsed(90));
         assert_eq!(storage.target, StorageTarget::FileSystem("/".to_string()));
         assert_eq!(storage.threshold, Threshold::PercentUsed(90));
         assert!(storage.cleanup.is_none());
@@ -560,7 +551,7 @@ Threshold: !AbsoluteUsed 51200000
     #[test]
     fn builder_watch_mountpoint_with_cleanup() {
         let mut storage =
-            StorageExpectedState::watch_mountpoint("/mnt/data", Threshold::AbsoluteAvailable(1024));
+            StorageDesiredState::watch_mountpoint("/mnt/data", Threshold::AbsoluteAvailable(1024));
         storage.with_cleanup(vec!["rm -rf /mnt/data/tmp/*".to_string()]);
         assert_eq!(
             storage.target,

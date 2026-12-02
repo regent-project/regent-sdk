@@ -1,10 +1,10 @@
 pub mod command;
-pub mod handlers;
+pub mod facts;
 pub mod inventory;
 pub mod live;
 pub mod lock;
 pub mod managed_host;
 pub mod privilege;
-pub mod properties;
+pub mod transports;
 #[cfg(feature = "windows")]
 pub mod windows;

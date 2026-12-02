@@ -1,6 +1,6 @@
 //! YUM/DNF package management attribute
 //!
-//! This module provides the `YumDnfExpectedState` type for managing RHEL/CentOS/Fedora
+//! This module provides the `YumDnfDesiredState` type for managing RHEL/CentOS/Fedora
 //! packages using the YUM or DNF package manager.
 //!
 //! **Compatible OS:** Linux (Fedora, CentOS, RHEL-based distributions)
@@ -10,20 +10,20 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::package::yumdnf::YumDnfExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::package::yumdnf::YumDnfDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Install httpd package
-//! let httpd = YumDnfExpectedState::package_present("httpd");
+//! let httpd = YumDnfDesiredState::package_present("httpd");
 //!
 //! // Remove a package
-//! let nginx = YumDnfExpectedState::package_absent("nginx");
+//! let nginx = YumDnfDesiredState::package_absent("nginx");
 //!
 //! // Trigger a full system upgrade
-//! let upgrade = YumDnfExpectedState::full_system_upgrade();
+//! let upgrade = YumDnfDesiredState::full_system_upgrade();
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::yumdnf(httpd, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::yumdnf(httpd, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -32,7 +32,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Httpd package must be present
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !YumDnf
 //!       Package: httpd
 //!       State: Present
@@ -43,40 +43,40 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: All packages must be up to date
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !YumDnf
 //!       SystemUpToDate
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
-use crate::state::attribute::package::PackageExpectedState;
+use crate::state::attribute::Transport;
+use crate::state::attribute::package::PackageState;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum YumDnfModuleInternalApiCall {
+pub enum YumDnfInternalOperation {
     Install(String),
     Remove(String),
     Upgrade,
 }
 
-impl std::fmt::Display for YumDnfModuleInternalApiCall {
+impl std::fmt::Display for YumDnfInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            YumDnfModuleInternalApiCall::Install(package) => write!(f, "install {}", package),
-            YumDnfModuleInternalApiCall::Remove(package) => write!(f, "remove {}", package),
-            YumDnfModuleInternalApiCall::Upgrade => write!(f, "upgrade"),
+            YumDnfInternalOperation::Install(package) => write!(f, "install {}", package),
+            YumDnfInternalOperation::Remove(package) => write!(f, "remove {}", package),
+            YumDnfInternalOperation::Upgrade => write!(f, "upgrade"),
         }
     }
 }
@@ -85,17 +85,17 @@ impl std::fmt::Display for YumDnfModuleInternalApiCall {
 #[serde(rename_all_fields = "PascalCase")]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum YumDnfExpectedState {
+pub enum YumDnfDesiredState {
     /// Perform a full system upgrade (dnf/yum update)
     SystemUpToDate,
     #[serde(untagged)]
     PackageState {
         package: String,
-        state: PackageExpectedState,
+        state: PackageState,
     },
 }
 
-impl Timeout for YumDnfExpectedState {
+impl Timeout for YumDnfDesiredState {
     fn default_timeout(&self) -> Duration {
         match self {
             Self::SystemUpToDate => Duration::from_secs(300),
@@ -107,43 +107,40 @@ impl Timeout for YumDnfExpectedState {
     }
 }
 
-impl YumDnfExpectedState {
-    pub fn full_system_upgrade() -> YumDnfExpectedState {
-        YumDnfExpectedState::SystemUpToDate
+impl YumDnfDesiredState {
+    pub fn full_system_upgrade() -> YumDnfDesiredState {
+        YumDnfDesiredState::SystemUpToDate
     }
 
-    pub fn package_state(package: &str, state: PackageExpectedState) -> YumDnfExpectedState {
-        YumDnfExpectedState::PackageState {
+    pub fn package_state(package: &str, state: PackageState) -> YumDnfDesiredState {
+        YumDnfDesiredState::PackageState {
             package: package.to_string(),
             state,
         }
     }
 
-    pub fn package_present(package: &str) -> YumDnfExpectedState {
-        YumDnfExpectedState::PackageState {
+    pub fn package_present(package: &str) -> YumDnfDesiredState {
+        YumDnfDesiredState::PackageState {
             package: package.to_string(),
-            state: PackageExpectedState::Present,
+            state: PackageState::Present,
         }
     }
 
-    pub fn package_absent(package: &str) -> YumDnfExpectedState {
-        YumDnfExpectedState::PackageState {
+    pub fn package_absent(package: &str) -> YumDnfDesiredState {
+        YumDnfDesiredState::PackageState {
             package: package.to_string(),
-            state: PackageExpectedState::Absent,
+            state: PackageState::Absent,
         }
     }
 }
 
-impl Check for YumDnfExpectedState {
+impl Check for YumDnfDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(LinuxSpecifics {
                 linux_flavor: LinuxFlavor::Fedora,
                 ..
@@ -157,26 +154,26 @@ impl Check for YumDnfExpectedState {
 }
 
 #[allow(unused_assignments)]
-impl<Handler: HostHandler> AssessCompliance<Handler> for YumDnfExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for YumDnfDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let package_manager: RedHatFlavoredPackageManager = if host_handler
-            .is_this_command_available("dnf", &Privilege::None)
+        let package_manager: RedHatFlavoredPackageManager = if transport
+            .is_this_command_available("dnf", &Become::None)
             .await
             .unwrap()
         {
             RedHatFlavoredPackageManager::Dnf
-        } else if host_handler
-            .is_this_command_available("yum", &Privilege::None)
+        } else if transport
+            .is_this_command_available("yum", &Become::None)
             .await
             .unwrap()
         {
@@ -192,41 +189,41 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for YumDnfExpectedState {
         match &self {
             Self::SystemUpToDate => {
                 // No cheap probe for pending upgrades - always remediate
-                remediations.push(Remediation::YumDnf(YumDnfApiCall::from(
-                    YumDnfModuleInternalApiCall::Upgrade,
+                remediations.push(Remediation::YumDnf(YumDnfOperation::from(
+                    YumDnfInternalOperation::Upgrade,
                     package_manager,
-                    privilege.clone(),
+                    r#become.clone(),
                 )));
             }
             Self::PackageState {
                 package,
-                state: expected_state,
+                state: desired_state,
             } => {
                 let package_is_currently_installed = is_package_installed(
-                    host_handler,
+                    transport,
                     &package_manager,
                     package.clone(),
-                    privilege.clone(),
+                    r#become.clone(),
                 )
                 .await;
 
-                match (package_is_currently_installed, expected_state) {
-                    (true, PackageExpectedState::Present) => {}
-                    (true, PackageExpectedState::Absent) => {
-                        remediations.push(Remediation::YumDnf(YumDnfApiCall::from(
-                            YumDnfModuleInternalApiCall::Remove(package.clone()),
+                match (package_is_currently_installed, desired_state) {
+                    (true, PackageState::Present) => {}
+                    (true, PackageState::Absent) => {
+                        remediations.push(Remediation::YumDnf(YumDnfOperation::from(
+                            YumDnfInternalOperation::Remove(package.clone()),
                             package_manager.clone(),
-                            privilege.clone(),
+                            r#become.clone(),
                         )));
                     }
-                    (false, PackageExpectedState::Present) => {
-                        remediations.push(Remediation::YumDnf(YumDnfApiCall::from(
-                            YumDnfModuleInternalApiCall::Install(package.clone()),
+                    (false, PackageState::Present) => {
+                        remediations.push(Remediation::YumDnf(YumDnfOperation::from(
+                            YumDnfInternalOperation::Install(package.clone()),
                             package_manager.clone(),
-                            privilege.clone(),
+                            r#become.clone(),
                         )));
                     }
-                    (false, PackageExpectedState::Absent) => {}
+                    (false, PackageState::Absent) => {}
                 }
             }
         }
@@ -257,107 +254,104 @@ impl RedHatFlavoredPackageManager {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct YumDnfApiCall {
-    pub api_call: YumDnfModuleInternalApiCall,
+pub struct YumDnfOperation {
+    pub operation: YumDnfInternalOperation,
     package_manager: RedHatFlavoredPackageManager,
-    privilege: Privilege,
+    r#become: Become,
 }
 
-impl YumDnfApiCall {
+impl YumDnfOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            YumDnfModuleInternalApiCall::Install(package_name) => {
+        match &self.operation {
+            YumDnfInternalOperation::Install(package_name) => {
                 format!("Install - {}", package_name)
             }
-            YumDnfModuleInternalApiCall::Remove(package_name) => {
+            YumDnfInternalOperation::Remove(package_name) => {
                 format!("Remove - {}", package_name)
             }
-            YumDnfModuleInternalApiCall::Upgrade => String::from("Upgrade"),
+            YumDnfInternalOperation::Upgrade => String::from("Upgrade"),
         }
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for YumDnfApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for YumDnfOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        _host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        _host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        let (cmd, privilege, package_name) = match &self.api_call {
-            YumDnfModuleInternalApiCall::Install(package_name) => (
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        let (cmd, r#become, package_name) = match &self.operation {
+            YumDnfInternalOperation::Install(package_name) => (
                 format!(
                     "{} install -y {}",
                     self.package_manager.command_name(),
                     package_name
                 ),
-                &self.privilege,
+                &self.r#become,
                 Some(package_name.clone()),
             ),
-            YumDnfModuleInternalApiCall::Remove(package_name) => (
+            YumDnfInternalOperation::Remove(package_name) => (
                 format!(
                     "{} remove -y {}",
                     self.package_manager.command_name(),
                     package_name
                 ),
-                &self.privilege,
+                &self.r#become,
                 Some(package_name.clone()),
             ),
-            YumDnfModuleInternalApiCall::Upgrade => (
+            YumDnfInternalOperation::Upgrade => (
                 format!(
                     "{} update -y --refresh",
                     self.package_manager.command_name()
                 ),
-                &self.privilege,
+                &self.r#become,
                 None,
             ),
         };
 
-        let cmd_result = host_handler
-            .run_command(cmd.as_str(), privilege)
-            .await
-            .unwrap();
+        let cmd_result = transport.run_command(cmd.as_str(), r#become).await.unwrap();
 
         if cmd_result.return_code == 0 {
             if let Some(pkg_name) = &package_name {
-                let verification_result = match &self.api_call {
-                    YumDnfModuleInternalApiCall::Install(_) => {
+                let verification_result = match &self.operation {
+                    YumDnfInternalOperation::Install(_) => {
                         is_package_installed(
-                            host_handler,
+                            transport,
                             &self.package_manager,
                             pkg_name.clone(),
-                            self.privilege.clone(),
+                            self.r#become.clone(),
                         )
                         .await
                     }
-                    YumDnfModuleInternalApiCall::Remove(_) => {
+                    YumDnfInternalOperation::Remove(_) => {
                         !is_package_installed(
-                            host_handler,
+                            transport,
                             &self.package_manager,
                             pkg_name.clone(),
-                            self.privilege.clone(),
+                            self.r#become.clone(),
                         )
                         .await
                     }
-                    YumDnfModuleInternalApiCall::Upgrade => {
+                    YumDnfInternalOperation::Upgrade => {
                         // System-wide operation - no per-package post-verification
                         true
                     }
                 };
 
                 if verification_result {
-                    Ok(InternalApiCallOutcome::Success(None))
+                    Ok(InternalOperationOutcome::Success(None))
                 } else {
-                    Ok(InternalApiCallOutcome::Failure(format!(
+                    Ok(InternalOperationOutcome::Failure(format!(
                         "Command succeeded but post-verification failed: package {} state does not match expected",
                         pkg_name
                     )))
                 }
             } else {
-                Ok(InternalApiCallOutcome::Success(None))
+                Ok(InternalOperationOutcome::Success(None))
             }
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "RC : {}, STDOUT : {}, STDERR : {}",
                 cmd_result.return_code, cmd_result.stdout, cmd_result.stderr
             )))
@@ -365,27 +359,27 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for YumDnfApiCall {
     }
 }
 
-impl YumDnfApiCall {
+impl YumDnfOperation {
     fn from(
-        api_call: YumDnfModuleInternalApiCall,
+        operation: YumDnfInternalOperation,
         package_manager: RedHatFlavoredPackageManager,
-        privilege: Privilege,
-    ) -> YumDnfApiCall {
-        YumDnfApiCall {
-            api_call,
+        r#become: Become,
+    ) -> YumDnfOperation {
+        YumDnfOperation {
+            operation,
             package_manager,
-            privilege,
+            r#become,
         }
     }
 }
 
-async fn is_package_installed<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn is_package_installed<Handler: Transport>(
+    transport: &mut Handler,
     package_manager: &RedHatFlavoredPackageManager,
     package_name: String,
-    privilege: Privilege,
+    r#become: Become,
 ) -> bool {
-    let test = host_handler
+    let test = transport
         .run_command(
             format!(
                 "{} list installed {}",
@@ -393,7 +387,7 @@ async fn is_package_installed<Handler: HostHandler>(
                 package_name
             )
             .as_str(),
-            &privilege,
+            &r#become,
         )
         .await
         .unwrap();
@@ -418,24 +412,24 @@ mod tests {
 - SystemUpToDate
     ";
 
-        let attributes: Vec<YumDnfExpectedState> = yaml_serde::from_str(raw_attributes).unwrap();
+        let attributes: Vec<YumDnfDesiredState> = yaml_serde::from_str(raw_attributes).unwrap();
         assert_eq!(
             attributes[0],
-            YumDnfExpectedState::PackageState {
+            YumDnfDesiredState::PackageState {
                 package: "httpd".to_string(),
-                state: PackageExpectedState::Present
+                state: PackageState::Present
             }
         );
 
         assert_eq!(
             attributes[1],
-            YumDnfExpectedState::PackageState {
+            YumDnfDesiredState::PackageState {
                 package: "httpd".to_string(),
-                state: PackageExpectedState::Absent
+                state: PackageState::Absent
             }
         );
 
-        assert_eq!(attributes[2], YumDnfExpectedState::SystemUpToDate);
+        assert_eq!(attributes[2], YumDnfDesiredState::SystemUpToDate);
     }
 
     #[test]
@@ -443,20 +437,20 @@ mod tests {
         let raw_attribute = "---
 Package: httpd
     ";
-        assert!(yaml_serde::from_str::<YumDnfExpectedState>(raw_attribute).is_err());
+        assert!(yaml_serde::from_str::<YumDnfDesiredState>(raw_attribute).is_err());
 
         let raw_attribute = "---
 Package:
 State: Absent
     ";
-        assert!(yaml_serde::from_str::<YumDnfExpectedState>(raw_attribute).is_err());
+        assert!(yaml_serde::from_str::<YumDnfDesiredState>(raw_attribute).is_err());
 
         let raw_attribute = "---
 Package: httpd
 State: Absent
 unknown_key: unknown_value
     ";
-        assert!(yaml_serde::from_str::<YumDnfExpectedState>(raw_attribute).is_err());
+        assert!(yaml_serde::from_str::<YumDnfDesiredState>(raw_attribute).is_err());
     }
 }
 

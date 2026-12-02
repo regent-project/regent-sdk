@@ -1,18 +1,18 @@
 //! SSHOQ low-level handler API — Rust API
 //!
 //! This example demonstrates using the SSHOQ handler directly, without going
-//! through `ManagedHostBuilder` / `ConnectionMethod`. This is useful when you
+//! through `ManagedHostBuilder` / `Connection`. This is useful when you
 //! need full control over the connection — for example, using a custom
 //! `sshoq::ClientTlsConfig` that is not expressible via [`SshoqTlsConfig`],
 //! or when building a handler programmatically.
 //!
-//! The normal path is `ManagedHostBuilder` + `ConnectionMethod::Sshoq(SshoqAuth)`.
+//! The normal path is `ManagedHostBuilder` + `Connection::Sshoq(SshoqAuth)`.
 //! This example shows the lower-level alternative.
 
-use regent_sdk::hosts::handlers::sshoq::SshoqConnectionParams;
-use regent_sdk::hosts::handlers::{Handler, HostHandler};
 use regent_sdk::hosts::privilege::Credentials;
-use regent_sdk::{Privilege, RegentError};
+use regent_sdk::hosts::transports::sshoq::SshoqConnectionParams;
+use regent_sdk::hosts::transports::{Handler, Transport};
+use regent_sdk::{Become, RegentError};
 
 #[tokio::main]
 async fn main() -> Result<(), RegentError> {
@@ -42,8 +42,8 @@ async fn main() -> Result<(), RegentError> {
 
     // ── Full constructor ──
 
-    use regent_sdk::hosts::handlers::sshoq::SshoqAuthMethod;
     use regent_sdk::hosts::privilege::LoginKey;
+    use regent_sdk::hosts::transports::sshoq::SshoqAuthMethod;
 
     let _params_full = SshoqConnectionParams::from(
         SshoqAuthMethod::Key(LoginKey::from(
@@ -56,18 +56,18 @@ async fn main() -> Result<(), RegentError> {
 
     // ── Wrap in a Handler and connect ──
 
-    let mut handler = Handler::sshoq(regent_sdk::SshoqHostHandler::NotConnected(params));
+    let mut handler = Handler::sshoq(regent_sdk::SshoqTransport::NotConnected(params));
 
     // Connect to the SSHOQ server (endpoint: "hostname" or "hostname:port", default 443)
     handler.connect("example.com").await?;
 
     // Run a command
-    let result = handler.run_command("echo hello", &Privilege::None).await?;
+    let result = handler.run_command("echo hello", &Become::None).await?;
     println!("Output: {}", result.stdout);
 
     // Check if a command is available
     let has_docker = handler
-        .is_this_command_available("docker", &Privilege::None)
+        .is_this_command_available("docker", &Become::None)
         .await?;
     println!("docker available: {}", has_docker);
 

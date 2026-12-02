@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for OllamaApiCall {
-    type Out = crate::proto::OllamaApiCall;
+impl crate::proto::convert::IntoProtoValue for OllamaOperation {
+    type Out = crate::proto::OllamaOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::OllamaApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::OllamaOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for OllamaApiCall {
-    type In = ::protobuf::View<'a, crate::proto::OllamaApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for OllamaOperation {
+    type In = ::protobuf::View<'a, crate::proto::OllamaOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "OllamaApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "OllamaOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "OllamaApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "OllamaOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for OllamaApiCall {
+impl crate::proto::convert::ProtoSample for OllamaOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,25 +56,25 @@ impl crate::proto::convert::ProtoSample for OllamaApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_ollama_api_call() {
-    for sample in <OllamaApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_ollama_operation() {
+    for sample in <OllamaOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for OllamaModuleInternalApiCall {
-    type Out = crate::proto::OllamaModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for OllamaInternalOperation {
+    type Out = crate::proto::OllamaInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::OllamaModuleInternalApiCall::new();
+        let mut m = crate::proto::OllamaInternalOperation::new();
         match self {
             Self::Install => m.set_install(crate::proto::Unit::new()),
             Self::Uninstall { binary_path } => {
-                let mut c = crate::proto::OllamaModuleInternalApiCall_Uninstall::new();
+                let mut c = crate::proto::OllamaInternalOperation_Uninstall::new();
                 c.set_binary_path(::std::clone::Clone::clone(binary_path));
                 m.set_uninstall(c);
             }
             Self::PullModel { name, host } => {
-                let mut c = crate::proto::OllamaModuleInternalApiCall_PullModel::new();
+                let mut c = crate::proto::OllamaInternalOperation_PullModel::new();
                 c.set_name(::std::clone::Clone::clone(name));
                 if let ::std::option::Option::Some(x0) = host {
                     c.set_host(::std::clone::Clone::clone(x0));
@@ -82,7 +82,7 @@ impl crate::proto::convert::IntoProtoValue for OllamaModuleInternalApiCall {
                 m.set_pull_model(c);
             }
             Self::RemoveModel { name, host } => {
-                let mut c = crate::proto::OllamaModuleInternalApiCall_RemoveModel::new();
+                let mut c = crate::proto::OllamaInternalOperation_RemoveModel::new();
                 c.set_name(::std::clone::Clone::clone(name));
                 if let ::std::option::Option::Some(x0) = host {
                     c.set_host(::std::clone::Clone::clone(x0));
@@ -90,14 +90,14 @@ impl crate::proto::convert::IntoProtoValue for OllamaModuleInternalApiCall {
                 m.set_remove_model(c);
             }
             Self::WriteApiConfig { content } => {
-                let mut c = crate::proto::OllamaModuleInternalApiCall_WriteApiConfig::new();
+                let mut c = crate::proto::OllamaInternalOperation_WriteApiConfig::new();
                 c.set_content(::std::clone::Clone::clone(content));
                 m.set_write_api_config(c);
             }
             Self::RestartService => m.set_restart_service(crate::proto::Unit::new()),
             Self::Upgrade => m.set_upgrade(crate::proto::Unit::new()),
             Self::SetVersion { version } => {
-                let mut c = crate::proto::OllamaModuleInternalApiCall_SetVersion::new();
+                let mut c = crate::proto::OllamaInternalOperation_SetVersion::new();
                 c.set_version(::std::clone::Clone::clone(version));
                 m.set_set_version(c);
             }
@@ -106,9 +106,9 @@ impl crate::proto::convert::IntoProtoValue for OllamaModuleInternalApiCall {
     }
 }
 
-impl OllamaModuleInternalApiCall {
+impl OllamaInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::OllamaModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::OllamaInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if p.has_install() {
             return ::std::result::Result::Ok(Self::Install);
@@ -157,20 +157,20 @@ impl OllamaModuleInternalApiCall {
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "OllamaModuleInternalApiCall",
+            "OllamaInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for OllamaModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::OllamaModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for OllamaInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::OllamaInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for OllamaModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for OllamaInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Install);
@@ -199,10 +199,8 @@ impl crate::proto::convert::ProtoSample for OllamaModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_ollama_module_internal_api_call() {
-    for sample in
-        <OllamaModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
-    {
+fn proto_roundtrip_ollama_internal_operation() {
+    for sample in <OllamaInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for DockerApiCall {
-    type Out = crate::proto::DockerApiCall;
+impl crate::proto::convert::IntoProtoValue for DockerOperation {
+    type Out = crate::proto::DockerOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::DockerApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::DockerOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for DockerApiCall {
-    type In = ::protobuf::View<'a, crate::proto::DockerApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for DockerOperation {
+    type In = ::protobuf::View<'a, crate::proto::DockerOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "DockerApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "DockerOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "DockerApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "DockerOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for DockerApiCall {
+impl crate::proto::convert::ProtoSample for DockerOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,22 +56,22 @@ impl crate::proto::convert::ProtoSample for DockerApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_docker_api_call() {
-    for sample in <DockerApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_docker_operation() {
+    for sample in <DockerOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for DockerInternalApiCall {
-    type Out = crate::proto::DockerInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for DockerInternalOperation {
+    type Out = crate::proto::DockerInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::DockerInternalApiCall::new();
+        let mut m = crate::proto::DockerInternalOperation::new();
         match self {
             Self::Pull(a0) => {
                 m.set_pull(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
             }
             Self::Create { name, config } => {
-                let mut c = crate::proto::DockerInternalApiCall_Create::new();
+                let mut c = crate::proto::DockerInternalOperation_Create::new();
                 c.set_name(crate::proto::convert::IntoProtoValue::into_proto_value(
                     name,
                 ));
@@ -85,7 +85,7 @@ impl crate::proto::convert::IntoProtoValue for DockerInternalApiCall {
                 config,
                 reasons,
             } => {
-                let mut c = crate::proto::DockerInternalApiCall_Recreate::new();
+                let mut c = crate::proto::DockerInternalOperation_Recreate::new();
                 c.set_name(crate::proto::convert::IntoProtoValue::into_proto_value(
                     name,
                 ));
@@ -113,7 +113,7 @@ impl crate::proto::convert::IntoProtoValue for DockerInternalApiCall {
                 name,
                 restart_policy,
             } => {
-                let mut c = crate::proto::DockerInternalApiCall_UpdateRestartPolicy::new();
+                let mut c = crate::proto::DockerInternalOperation_UpdateRestartPolicy::new();
                 c.set_name(crate::proto::convert::IntoProtoValue::into_proto_value(
                     name,
                 ));
@@ -127,9 +127,9 @@ impl crate::proto::convert::IntoProtoValue for DockerInternalApiCall {
     }
 }
 
-impl DockerInternalApiCall {
+impl DockerInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::DockerInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::DockerInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.pull_opt() {
             return ::std::result::Result::Ok(Self::Pull(
@@ -143,7 +143,7 @@ impl DockerInternalApiCall {
                     crate::proto::convert::FromProtoValue::from_proto_value(
                         crate::proto::convert::required(
                             c.config_opt(),
-                            "DockerInternalApiCall_Create.config",
+                            "DockerInternalOperation_Create.config",
                         )?,
                     )?,
                 ),
@@ -156,7 +156,7 @@ impl DockerInternalApiCall {
                     crate::proto::convert::FromProtoValue::from_proto_value(
                         crate::proto::convert::required(
                             c.config_opt(),
-                            "DockerInternalApiCall_Recreate.config",
+                            "DockerInternalOperation_Recreate.config",
                         )?,
                     )?,
                 ),
@@ -195,26 +195,26 @@ impl DockerInternalApiCall {
                 restart_policy: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.restart_policy_opt(),
-                        "DockerInternalApiCall_UpdateRestartPolicy.restart_policy",
+                        "DockerInternalOperation_UpdateRestartPolicy.restart_policy",
                     )?,
                 )?,
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "DockerInternalApiCall",
+            "DockerInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for DockerInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::DockerInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for DockerInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::DockerInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for DockerInternalApiCall {
+impl crate::proto::convert::ProtoSample for DockerInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Pull(crate::proto::convert::first_sample()));
@@ -241,8 +241,8 @@ impl crate::proto::convert::ProtoSample for DockerInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_docker_internal_api_call() {
-    for sample in <DockerInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_docker_internal_operation() {
+    for sample in <DockerInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

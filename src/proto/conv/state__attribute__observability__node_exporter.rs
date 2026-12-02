@@ -10,48 +10,48 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for NodeExporterApiCall {
-    type Out = crate::proto::NodeExporterApiCall;
+impl crate::proto::convert::IntoProtoValue for NodeExporterOperation {
+    type Out = crate::proto::NodeExporterOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::NodeExporterApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::NodeExporterOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for NodeExporterApiCall {
-    type In = ::protobuf::View<'a, crate::proto::NodeExporterApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for NodeExporterOperation {
+    type In = ::protobuf::View<'a, crate::proto::NodeExporterOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "NodeExporterApiCall.api_call")?,
-            )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(
-                    p.privilege_opt(),
-                    "NodeExporterApiCall.privilege",
+                    p.operation_opt(),
+                    "NodeExporterOperation.operation",
                 )?,
+            )?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "NodeExporterOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for NodeExporterApiCall {
+impl crate::proto::convert::ProtoSample for NodeExporterOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -59,16 +59,16 @@ impl crate::proto::convert::ProtoSample for NodeExporterApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_node_exporter_api_call() {
-    for sample in <NodeExporterApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_node_exporter_operation() {
+    for sample in <NodeExporterOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for NodeExporterInternalApiCall {
-    type Out = crate::proto::NodeExporterInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for NodeExporterInternalOperation {
+    type Out = crate::proto::NodeExporterInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::NodeExporterInternalApiCall::new();
+        let mut m = crate::proto::NodeExporterInternalOperation::new();
         match self {
             Self::CreateUser => m.set_create_user(crate::proto::Unit::new()),
             Self::Install {
@@ -76,7 +76,7 @@ impl crate::proto::convert::IntoProtoValue for NodeExporterInternalApiCall {
                 arch,
                 change,
             } => {
-                let mut c = crate::proto::NodeExporterInternalApiCall_Install::new();
+                let mut c = crate::proto::NodeExporterInternalOperation_Install::new();
                 c.set_version(crate::proto::convert::IntoProtoValue::into_proto_value(
                     version,
                 ));
@@ -92,7 +92,7 @@ impl crate::proto::convert::IntoProtoValue for NodeExporterInternalApiCall {
                 m.set_create_textfile_directory(::std::clone::Clone::clone(a0))
             }
             Self::WriteUnit { content } => {
-                let mut c = crate::proto::NodeExporterInternalApiCall_WriteUnit::new();
+                let mut c = crate::proto::NodeExporterInternalOperation_WriteUnit::new();
                 c.set_content(::std::clone::Clone::clone(content));
                 m.set_write_unit(c);
             }
@@ -102,9 +102,9 @@ impl crate::proto::convert::IntoProtoValue for NodeExporterInternalApiCall {
     }
 }
 
-impl NodeExporterInternalApiCall {
+impl NodeExporterInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::NodeExporterInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::NodeExporterInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if p.has_create_user() {
             return ::std::result::Result::Ok(Self::CreateUser);
@@ -114,19 +114,19 @@ impl NodeExporterInternalApiCall {
                 version: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.version_opt(),
-                        "NodeExporterInternalApiCall_Install.version",
+                        "NodeExporterInternalOperation_Install.version",
                     )?,
                 )?,
                 arch: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.arch_opt(),
-                        "NodeExporterInternalApiCall_Install.arch",
+                        "NodeExporterInternalOperation_Install.arch",
                     )?,
                 )?,
                 change: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.change_opt(),
-                        "NodeExporterInternalApiCall_Install.change",
+                        "NodeExporterInternalOperation_Install.change",
                     )?,
                 )?,
             });
@@ -145,20 +145,20 @@ impl NodeExporterInternalApiCall {
             return ::std::result::Result::Ok(Self::Uninstall);
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "NodeExporterInternalApiCall",
+            "NodeExporterInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for NodeExporterInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::NodeExporterInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for NodeExporterInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::NodeExporterInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for NodeExporterInternalApiCall {
+impl crate::proto::convert::ProtoSample for NodeExporterInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::CreateUser);
@@ -180,9 +180,9 @@ impl crate::proto::convert::ProtoSample for NodeExporterInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_node_exporter_internal_api_call() {
+fn proto_roundtrip_node_exporter_internal_operation() {
     for sample in
-        <NodeExporterInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+        <NodeExporterInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

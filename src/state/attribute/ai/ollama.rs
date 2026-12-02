@@ -1,6 +1,6 @@
 //! Ollama AI management attribute
 //!
-//! This module provides the `OllamaExpectedState` type for managing the Ollama
+//! This module provides the `OllamaDesiredState` type for managing the Ollama
 //! AI inference engine, including installation, service management, model pulling,
 //! and API configuration.
 //!
@@ -12,17 +12,17 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::ai::ollama::{
-//!     OllamaApiConfig, OllamaExpectedState, OllamaModel,
+//!     OllamaApiConfig, OllamaDesiredState, OllamaModel,
 //! };
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Install Ollama, expose the API on all interfaces, and pull a model
-//! let ollama = OllamaExpectedState::present_with_default_config()
+//! let ollama = OllamaDesiredState::present_with_default_config()
 //!     .with_api_config(OllamaApiConfig::new().with_listening_endpoint("0.0.0.0:11434"))
 //!     .with_models(vec![OllamaModel::present("llama3")]);
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::ollama(ollama, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::ollama(ollama, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -31,7 +31,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Ollama with the llama3 model must be installed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Timeout: 10m
 //!     Detail: !Ollama
 //!       State: Present
@@ -49,7 +49,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Ollama must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Timeout: 10m
 //!     Detail: !Ollama
 //!       State: Absent
@@ -89,7 +89,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Ollama must run the latest release
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Ollama
 //!       State: Present
 //!       Version: Latest
@@ -100,7 +100,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Ollama must be pinned to 0.5.4
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Ollama
 //!       State: Present
 //!       Version: '0.5.4'
@@ -116,16 +116,16 @@
 //! custom `ModelsPath` are kept.
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::attribute::container::container_spec::quoted_command;
 use crate::state::attribute::shared::{
     UnitEnablement, download, is_success, make_temp_dir, query, remove_temp_dir, run_step,
@@ -151,7 +151,7 @@ pub enum OllamaVersion {
 
 // Custom serde: a plain string in YAML — `Latest` or a version like `0.5.4`.
 // A derived enum representation (externally tagged) cannot nest inside the
-// internally tagged `OllamaExpectedState`.
+// internally tagged `OllamaDesiredState`.
 #[cfg(feature = "schema")]
 impl schemars::JsonSchema for OllamaVersion {
     fn schema_name() -> std::borrow::Cow<'static, str> {
@@ -298,7 +298,7 @@ impl OllamaApiConfig {
     rename_all_fields = "PascalCase"
 )]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum OllamaExpectedState {
+pub enum OllamaDesiredState {
     Present {
         /// Written to the systemd override file
         api_config: OllamaApiConfig,
@@ -308,35 +308,35 @@ pub enum OllamaExpectedState {
     Absent,
 }
 
-impl Timeout for OllamaExpectedState {
+impl Timeout for OllamaDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(600)
     }
 }
 
-impl OllamaExpectedState {
-    pub fn absent() -> OllamaExpectedState {
-        OllamaExpectedState::Absent
+impl OllamaDesiredState {
+    pub fn absent() -> OllamaDesiredState {
+        OllamaDesiredState::Absent
     }
 
-    pub fn present_with_default_config() -> OllamaExpectedState {
-        OllamaExpectedState::Present {
+    pub fn present_with_default_config() -> OllamaDesiredState {
+        OllamaDesiredState::Present {
             api_config: OllamaApiConfig::new(),
             models: Vec::new(),
             version: None,
         }
     }
 
-    pub fn present_with_config(api_config: OllamaApiConfig) -> OllamaExpectedState {
-        OllamaExpectedState::Present {
+    pub fn present_with_config(api_config: OllamaApiConfig) -> OllamaDesiredState {
+        OllamaDesiredState::Present {
             api_config,
             models: Vec::new(),
             version: None,
         }
     }
 
-    pub fn present_with_models(models: Vec<OllamaModel>) -> OllamaExpectedState {
-        OllamaExpectedState::Present {
+    pub fn present_with_models(models: Vec<OllamaModel>) -> OllamaDesiredState {
+        OllamaDesiredState::Present {
             api_config: OllamaApiConfig::new(),
             models,
             version: None,
@@ -346,8 +346,8 @@ impl OllamaExpectedState {
     pub fn present_with_config_and_models(
         api_config: OllamaApiConfig,
         models: Vec<OllamaModel>,
-    ) -> OllamaExpectedState {
-        OllamaExpectedState::Present {
+    ) -> OllamaDesiredState {
+        OllamaDesiredState::Present {
             api_config,
             models,
             version: None,
@@ -356,7 +356,7 @@ impl OllamaExpectedState {
 
     /// Pin Ollama to a specific version or track the latest release
     pub fn with_version(mut self, version: OllamaVersion) -> Self {
-        if let OllamaExpectedState::Present { version: v, .. } = &mut self {
+        if let OllamaDesiredState::Present { version: v, .. } = &mut self {
             *v = Some(version);
         }
         self
@@ -381,10 +381,10 @@ impl OllamaExpectedState {
 
     /// Ollama is missing: install it, configure it and pull the `Present`
     /// models in the same run (`Absent` models can't exist yet)
-    fn installation_api_calls(&self) -> Vec<OllamaModuleInternalApiCall> {
-        let mut api_calls = Vec::new();
+    fn installation_operations(&self) -> Vec<OllamaInternalOperation> {
+        let mut operations = Vec::new();
 
-        if let OllamaExpectedState::Present {
+        if let OllamaDesiredState::Present {
             api_config,
             models,
             version,
@@ -393,43 +393,43 @@ impl OllamaExpectedState {
             // Install with the requested version, or latest when unspecified
             match version {
                 Some(OllamaVersion::SpecificVersion(v)) => {
-                    api_calls.push(OllamaModuleInternalApiCall::SetVersion { version: v.clone() });
+                    operations.push(OllamaInternalOperation::SetVersion { version: v.clone() });
                 }
                 _ => {
-                    api_calls.push(OllamaModuleInternalApiCall::Install);
+                    operations.push(OllamaInternalOperation::Install);
                 }
             }
 
-            api_calls.push(OllamaModuleInternalApiCall::WriteApiConfig {
+            operations.push(OllamaInternalOperation::WriteApiConfig {
                 content: build_api_config_content(api_config),
             });
 
-            api_calls.extend(
+            operations.extend(
                 models
                     .iter()
                     .filter(|model| model.state == OllamaModelState::Present)
-                    .map(|model| OllamaModuleInternalApiCall::PullModel {
+                    .map(|model| OllamaInternalOperation::PullModel {
                         name: normalize_model_name(&model.name),
                         host: self.api_host(),
                     }),
             );
         }
-        api_calls
+        operations
     }
 
     /// Ollama is installed: the API calls bringing its configuration and
-    /// models to the expected state, or why models can't be managed
-    async fn configuration_api_calls<Handler: HostHandler>(
+    /// models to the desired state, or why models can't be managed
+    async fn configuration_operations<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-    ) -> Result<Result<Vec<OllamaModuleInternalApiCall>, String>, RegentError> {
-        let mut api_calls = Vec::new();
+        transport: &mut Handler,
+    ) -> Result<Result<Vec<OllamaInternalOperation>, String>, RegentError> {
+        let mut operations = Vec::new();
         // Models are listed before the remediations run: through the address
         // the daemon listens on now, which differs from the configured one
         // while the new configuration is not applied.
         let mut current_host = self.api_host();
 
-        if let OllamaExpectedState::Present {
+        if let OllamaDesiredState::Present {
             api_config,
             models,
             version,
@@ -439,7 +439,7 @@ impl OllamaExpectedState {
             // When the current or latest version can't be determined, the check
             // is skipped (the model listing below still validates the install).
             if let Some(expected_version) = version {
-                let current = current_ollama_version(host_handler).await?;
+                let current = current_ollama_version(transport).await?;
                 let version_call = match (expected_version, current) {
                     (OllamaVersion::SpecificVersion(expected), Some(current))
                         if normalize_version(&current) == normalize_version(expected) =>
@@ -447,18 +447,18 @@ impl OllamaExpectedState {
                         None
                     }
                     (OllamaVersion::SpecificVersion(expected), _) => {
-                        Some(OllamaModuleInternalApiCall::SetVersion {
+                        Some(OllamaInternalOperation::SetVersion {
                             version: expected.clone(),
                         })
                     }
                     (OllamaVersion::Latest, Some(current)) => {
-                        match latest_ollama_version(host_handler).await? {
+                        match latest_ollama_version(transport).await? {
                             Some(latest)
                                 if normalize_version(&current) == normalize_version(&latest) =>
                             {
                                 None
                             }
-                            Some(_) => Some(OllamaModuleInternalApiCall::Upgrade),
+                            Some(_) => Some(OllamaInternalOperation::Upgrade),
                             // Can't determine the latest version: skip
                             None => None,
                         }
@@ -466,16 +466,16 @@ impl OllamaExpectedState {
                     // Can't determine the current version: skip
                     (OllamaVersion::Latest, None) => None,
                 };
-                if let Some(api_call) = version_call {
-                    api_calls.push(api_call);
+                if let Some(operation) = version_call {
+                    operations.push(operation);
                 }
             }
 
             let expected_content = build_api_config_content(api_config);
             let current = query(
-                host_handler,
+                transport,
                 &quoted_command(&["cat", OVERRIDE_FILE]),
-                &Privilege::None,
+                &Become::None,
             )
             .await?;
             let current_content = if current.return_code == 0 {
@@ -486,7 +486,7 @@ impl OllamaExpectedState {
 
             if current_content != expected_content {
                 current_host = host_in_override(&current_content);
-                api_calls.push(OllamaModuleInternalApiCall::WriteApiConfig {
+                operations.push(OllamaInternalOperation::WriteApiConfig {
                     content: expected_content,
                 });
             } else if let Some((address, port)) =
@@ -496,26 +496,22 @@ impl OllamaExpectedState {
                 // predate it: it must listen on the expected address.
                 // A stopped service is left alone: the Service
                 // attribute starts it with the override in place.
-                if unit_state(host_handler, OLLAMA_UNIT, &Privilege::None)
+                if unit_state(transport, OLLAMA_UNIT, &Become::None)
                     .await?
                     .active
                 {
-                    let sockets = query(
-                        host_handler,
-                        &quoted_command(&["ss", "-tln"]),
-                        &Privilege::None,
-                    )
-                    .await?;
+                    let sockets =
+                        query(transport, &quoted_command(&["ss", "-tln"]), &Become::None).await?;
                     if sockets.return_code == 0 && !listens_on(&sockets.stdout, &address, port) {
                         // Started without the override: on Ollama's default address
                         current_host = None;
-                        api_calls.push(OllamaModuleInternalApiCall::RestartService);
+                        operations.push(OllamaInternalOperation::RestartService);
                     }
                 }
             }
 
             let list_command = ollama_command(current_host.as_deref(), &["list"]);
-            let listing = query(host_handler, &list_command, &Privilege::None).await?;
+            let listing = query(transport, &list_command, &Become::None).await?;
             if listing.return_code != 0 {
                 return Ok(Err(format!(
                     "Unable to list the Ollama models, {} failed (RC {}): {}{}. The ollama service must be running and reachable to manage models.",
@@ -529,13 +525,13 @@ impl OllamaExpectedState {
                 let is_installed = installed_models.contains(&name);
                 match model.state {
                     OllamaModelState::Present if !is_installed => {
-                        api_calls.push(OllamaModuleInternalApiCall::PullModel {
+                        operations.push(OllamaInternalOperation::PullModel {
                             name,
                             host: self.api_host(),
                         });
                     }
                     OllamaModelState::Absent if is_installed => {
-                        api_calls.push(OllamaModuleInternalApiCall::RemoveModel {
+                        operations.push(OllamaInternalOperation::RemoveModel {
                             name,
                             host: self.api_host(),
                         });
@@ -545,25 +541,22 @@ impl OllamaExpectedState {
             }
         }
 
-        Ok(Ok(api_calls))
+        Ok(Ok(operations))
     }
 }
 
-impl Check for OllamaExpectedState {
+impl Check for OllamaDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts)
     }
 }
 
-fn check_linux_host(host_properties: &HostProperties) -> Result<(), RegentError> {
-    match host_properties.os_kind() {
+fn check_linux_host(host_facts: &HostFacts) -> Result<(), RegentError> {
+    match host_facts.os_kind() {
         OsKind::Linux(_) => Ok(()),
         incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
             "Host is {:?} but Ollama Attribute is only supported for Linux",
@@ -572,53 +565,55 @@ fn check_linux_host(host_properties: &HostProperties) -> Result<(), RegentError>
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for OllamaExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for OllamaDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let binary_path = locate_ollama(host_handler).await?;
-        let api_calls = match (&self, binary_path) {
-            (OllamaExpectedState::Absent, None) => Vec::new(),
-            (OllamaExpectedState::Absent, Some(binary_path)) => {
-                vec![OllamaModuleInternalApiCall::Uninstall { binary_path }]
+        let binary_path = locate_ollama(transport).await?;
+        let operations = match (&self, binary_path) {
+            (OllamaDesiredState::Absent, None) => Vec::new(),
+            (OllamaDesiredState::Absent, Some(binary_path)) => {
+                vec![OllamaInternalOperation::Uninstall { binary_path }]
             }
             (
-                OllamaExpectedState::Present {
+                OllamaDesiredState::Present {
                     api_config: _api_config,
                     models: _models,
                     version: _version,
                 },
                 None,
-            ) => self.installation_api_calls(),
+            ) => self.installation_operations(),
             (
-                OllamaExpectedState::Present {
+                OllamaDesiredState::Present {
                     api_config: _api_config,
                     models: _models,
                     version: _version,
                 },
                 Some(_),
-            ) => match self.configuration_api_calls(host_handler).await? {
-                Ok(api_calls) => api_calls,
+            ) => match self.configuration_operations(transport).await? {
+                Ok(operations) => operations,
                 Err(reason) => {
                     return Ok(AttributeComplianceAssessment::NonCompliantFatal(reason));
                 }
             },
         };
 
-        if api_calls.is_empty() {
+        if operations.is_empty() {
             return Ok(AttributeComplianceAssessment::Compliant);
         }
-        let remediations = api_calls
+        let remediations = operations
             .into_iter()
-            .map(|api_call| Remediation::Ollama(OllamaApiCall::from(api_call, privilege.clone())))
+            .map(|operation| {
+                Remediation::Ollama(OllamaOperation::from(operation, r#become.clone()))
+            })
             .collect();
         Ok(AttributeComplianceAssessment::NonCompliant(
             RemediationsList::from(remediations)?,
@@ -738,18 +733,18 @@ fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// Path of the `ollama` binary, `None` when Ollama is not installed
-async fn locate_ollama<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn locate_ollama<Handler: Transport>(
+    transport: &mut Handler,
 ) -> Result<Option<String>, RegentError> {
-    let result = query(host_handler, &locate_command(), &Privilege::None).await?;
+    let result = query(transport, &locate_command(), &Become::None).await?;
     Ok(parse_command_v(result.return_code, &result.stdout))
 }
 
 /// Current ollama version from `ollama --version`, `None` when it can't be read
-async fn current_ollama_version<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn current_ollama_version<Handler: Transport>(
+    transport: &mut Handler,
 ) -> Result<Option<String>, RegentError> {
-    let result = query(host_handler, &ollama_version_command(), &Privilege::None).await?;
+    let result = query(transport, &ollama_version_command(), &Become::None).await?;
     if result.return_code != 0 {
         return Ok(None);
     }
@@ -758,10 +753,10 @@ async fn current_ollama_version<Handler: HostHandler>(
 
 /// Latest ollama version tag from the GitHub releases API, `None` when
 /// it can't be determined (no network, rate limited, ...)
-async fn latest_ollama_version<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn latest_ollama_version<Handler: Transport>(
+    transport: &mut Handler,
 ) -> Result<Option<String>, RegentError> {
-    let result = query(host_handler, &latest_version_command(), &Privilege::None).await?;
+    let result = query(transport, &latest_version_command(), &Become::None).await?;
     if result.return_code != 0 {
         return Ok(None);
     }
@@ -915,12 +910,12 @@ fn as_remediation_error(error: RegentError) -> RegentError {
     }
 }
 
-async fn install<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn install<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
     version: Option<&str>,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let tmp = match make_temp_dir(host_handler, privilege)
+) -> Result<InternalOperationOutcome, RegentError> {
+    let tmp = match make_temp_dir(transport, r#become)
         .await
         .map_err(as_remediation_error)?
     {
@@ -928,7 +923,7 @@ async fn install<Handler: HostHandler>(
         Err(failure) => return Ok(failure),
     };
     let script = format!("{}/install.sh", tmp);
-    let mut outcome = download(host_handler, INSTALL_SCRIPT_URL, &script, privilege).await;
+    let mut outcome = download(transport, INSTALL_SCRIPT_URL, &script, r#become).await;
     if is_success(&outcome) {
         let command = match version {
             Some(v) => format!(
@@ -938,21 +933,21 @@ async fn install<Handler: HostHandler>(
             ),
             None => quoted_command(&["sh", &script]),
         };
-        outcome = run_step(host_handler, &command, privilege).await;
+        outcome = run_step(transport, &command, r#become).await;
     }
-    remove_temp_dir(host_handler, &tmp, privilege).await;
+    remove_temp_dir(transport, &tmp, r#become).await;
     if !is_success(&outcome) {
         return Ok(outcome);
     }
 
-    match locate_ollama(host_handler)
+    match locate_ollama(transport)
         .await
         .map_err(as_remediation_error)?
     {
         Some(_) => {
             // When a specific version was requested, verify it was installed
             if let Some(expected) = version {
-                let result = query(host_handler, &ollama_version_command(), &Privilege::None)
+                let result = query(transport, &ollama_version_command(), &Become::None)
                     .await
                     .map_err(as_remediation_error)?;
                 match parse_ollama_version(&result.stdout) {
@@ -961,11 +956,11 @@ async fn install<Handler: HostHandler>(
                     {
                         Ok(outcome)
                     }
-                    Some(installed) => Ok(InternalApiCallOutcome::Failure(format!(
+                    Some(installed) => Ok(InternalOperationOutcome::Failure(format!(
                         "ollama version {} is installed but version {} was requested",
                         installed, expected
                     ))),
-                    None => Ok(InternalApiCallOutcome::Failure(
+                    None => Ok(InternalOperationOutcome::Failure(
                         "Unable to determine the installed ollama version".to_string(),
                     )),
                 }
@@ -973,45 +968,40 @@ async fn install<Handler: HostHandler>(
                 Ok(outcome)
             }
         }
-        None => Ok(InternalApiCallOutcome::Failure(format!(
+        None => Ok(InternalOperationOutcome::Failure(format!(
             "The Ollama install script succeeded but {} does not find ollama",
             locate_command()
         ))),
     }
 }
 
-async fn write_api_config<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn write_api_config<Handler: Transport>(
+    transport: &mut Handler,
     content: &str,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let outcome = run_steps(host_handler, &write_override_commands(content), privilege).await;
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    let outcome = run_steps(transport, &write_override_commands(content), r#become).await;
     if !is_success(&outcome) {
         return Ok(outcome);
     }
     // A stopped service is started later (Service attribute) with the
     // override in place.
-    let unit = unit_state(host_handler, OLLAMA_UNIT, privilege)
+    let unit = unit_state(transport, OLLAMA_UNIT, r#become)
         .await
         .map_err(as_remediation_error)?;
     if unit.active {
-        return Ok(run_step(
-            host_handler,
-            &systemctl(&["restart", OLLAMA_UNIT]),
-            privilege,
-        )
-        .await);
+        return Ok(run_step(transport, &systemctl(&["restart", OLLAMA_UNIT]), r#become).await);
     }
     Ok(outcome)
 }
 
 /// Following https://docs.ollama.com/linux#uninstall
-async fn uninstall<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn uninstall<Handler: Transport>(
+    transport: &mut Handler,
     binary_path: &str,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let unit = unit_state(host_handler, OLLAMA_UNIT, privilege)
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    let unit = unit_state(transport, OLLAMA_UNIT, r#become)
         .await
         .map_err(as_remediation_error)?;
     let mut steps = Vec::new();
@@ -1022,7 +1012,7 @@ async fn uninstall<Handler: HostHandler>(
         steps.push(systemctl(&["disable", OLLAMA_UNIT]));
     }
     steps.extend(removal_commands(binary_path));
-    let outcome = run_steps(host_handler, &steps, privilege).await;
+    let outcome = run_steps(transport, &steps, r#become).await;
     if !is_success(&outcome) {
         return Ok(outcome);
     }
@@ -1034,8 +1024,8 @@ async fn uninstall<Handler: HostHandler>(
     ];
     for (lookup, removal) in account_removals {
         let lookup = quoted_command(lookup);
-        let exists = host_handler
-            .run_command(&lookup, privilege)
+        let exists = transport
+            .run_command(&lookup, r#become)
             .await
             .map_err(|e| {
                 RegentError::FailureToRunCommand(format!("Unable to run {:?}: {:?}", lookup, e))
@@ -1043,18 +1033,18 @@ async fn uninstall<Handler: HostHandler>(
             .return_code
             == 0;
         if exists {
-            let outcome = run_step(host_handler, &quoted_command(removal), privilege).await;
+            let outcome = run_step(transport, &quoted_command(removal), r#become).await;
             if !is_success(&outcome) {
                 return Ok(outcome);
             }
         }
     }
 
-    match locate_ollama(host_handler)
+    match locate_ollama(transport)
         .await
         .map_err(as_remediation_error)?
     {
-        Some(path) => Ok(InternalApiCallOutcome::Failure(format!(
+        Some(path) => Ok(InternalOperationOutcome::Failure(format!(
             "ollama is still found at {} after the uninstallation",
             path
         ))),
@@ -1062,11 +1052,11 @@ async fn uninstall<Handler: HostHandler>(
     }
 }
 
-// ── ApiCall variants ──────────────────────────────────────────────────────────
+// ── Operation variants ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum OllamaModuleInternalApiCall {
+pub enum OllamaInternalOperation {
     /// Install Ollama using the official install script
     Install,
     /// Uninstall Ollama and clean up all files
@@ -1100,27 +1090,27 @@ pub enum OllamaModuleInternalApiCall {
     },
 }
 
-impl std::fmt::Display for OllamaModuleInternalApiCall {
+impl std::fmt::Display for OllamaInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            OllamaModuleInternalApiCall::Install => write!(f, "install ollama"),
-            OllamaModuleInternalApiCall::Uninstall { .. } => write!(f, "uninstall ollama"),
-            OllamaModuleInternalApiCall::PullModel { name, .. } => {
+            OllamaInternalOperation::Install => write!(f, "install ollama"),
+            OllamaInternalOperation::Uninstall { .. } => write!(f, "uninstall ollama"),
+            OllamaInternalOperation::PullModel { name, .. } => {
                 write!(f, "pull model {}", name)
             }
-            OllamaModuleInternalApiCall::RemoveModel { name, .. } => {
+            OllamaInternalOperation::RemoveModel { name, .. } => {
                 write!(f, "remove model {}", name)
             }
-            OllamaModuleInternalApiCall::WriteApiConfig { .. } => {
+            OllamaInternalOperation::WriteApiConfig { .. } => {
                 write!(f, "write ollama api config")
             }
-            OllamaModuleInternalApiCall::RestartService => {
+            OllamaInternalOperation::RestartService => {
                 write!(f, "restart the ollama service")
             }
-            OllamaModuleInternalApiCall::Upgrade => {
+            OllamaInternalOperation::Upgrade => {
                 write!(f, "upgrade ollama to the latest version")
             }
-            OllamaModuleInternalApiCall::SetVersion { version } => {
+            OllamaInternalOperation::SetVersion { version } => {
                 write!(f, "set ollama version to {}", version)
             }
         }
@@ -1128,102 +1118,94 @@ impl std::fmt::Display for OllamaModuleInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OllamaApiCall {
-    pub api_call: OllamaModuleInternalApiCall,
-    privilege: Privilege,
+pub struct OllamaOperation {
+    pub operation: OllamaInternalOperation,
+    r#become: Become,
 }
 
-impl OllamaApiCall {
+impl OllamaOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            OllamaModuleInternalApiCall::Install => "Install ollama".to_string(),
-            OllamaModuleInternalApiCall::Uninstall { binary_path } => {
+        match &self.operation {
+            OllamaInternalOperation::Install => "Install ollama".to_string(),
+            OllamaInternalOperation::Uninstall { binary_path } => {
                 format!("Uninstall ollama ({})", binary_path)
             }
-            OllamaModuleInternalApiCall::PullModel { name, .. } => {
+            OllamaInternalOperation::PullModel { name, .. } => {
                 format!("Pull model {}", name)
             }
-            OllamaModuleInternalApiCall::RemoveModel { name, .. } => {
+            OllamaInternalOperation::RemoveModel { name, .. } => {
                 format!("Remove model {}", name)
             }
-            OllamaModuleInternalApiCall::WriteApiConfig { .. } => {
+            OllamaInternalOperation::WriteApiConfig { .. } => {
                 "Configure ollama REST API".to_string()
             }
-            OllamaModuleInternalApiCall::RestartService => {
+            OllamaInternalOperation::RestartService => {
                 "Restart the ollama service (to apply the API configuration)".to_string()
             }
-            OllamaModuleInternalApiCall::Upgrade => {
-                "Upgrade ollama to the latest version".to_string()
-            }
-            OllamaModuleInternalApiCall::SetVersion { version } => {
+            OllamaInternalOperation::Upgrade => "Upgrade ollama to the latest version".to_string(),
+            OllamaInternalOperation::SetVersion { version } => {
                 format!("Set ollama version to {}", version)
             }
         }
     }
 
-    fn from(api_call: OllamaModuleInternalApiCall, privilege: Privilege) -> OllamaApiCall {
-        OllamaApiCall {
-            api_call,
-            privilege,
+    fn from(operation: OllamaInternalOperation, r#become: Become) -> OllamaOperation {
+        OllamaOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for OllamaApiCall {
+impl Check for OllamaOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for OllamaApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for OllamaOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let privilege = &self.privilege;
-        match &self.api_call {
-            OllamaModuleInternalApiCall::Install => install(host_handler, privilege, None).await,
-            OllamaModuleInternalApiCall::Upgrade => install(host_handler, privilege, None).await,
-            OllamaModuleInternalApiCall::SetVersion { version } => {
-                install(host_handler, privilege, Some(version)).await
+        let r#become = &self.r#become;
+        match &self.operation {
+            OllamaInternalOperation::Install => install(transport, r#become, None).await,
+            OllamaInternalOperation::Upgrade => install(transport, r#become, None).await,
+            OllamaInternalOperation::SetVersion { version } => {
+                install(transport, r#become, Some(version)).await
             }
-            OllamaModuleInternalApiCall::Uninstall { binary_path } => {
-                uninstall(host_handler, binary_path, privilege).await
+            OllamaInternalOperation::Uninstall { binary_path } => {
+                uninstall(transport, binary_path, r#become).await
             }
-            OllamaModuleInternalApiCall::WriteApiConfig { content } => {
-                write_api_config(host_handler, content, privilege).await
+            OllamaInternalOperation::WriteApiConfig { content } => {
+                write_api_config(transport, content, r#become).await
             }
-            OllamaModuleInternalApiCall::PullModel { name, host } => Ok(run_step(
-                host_handler,
+            OllamaInternalOperation::PullModel { name, host } => Ok(run_step(
+                transport,
                 &ollama_command(host.as_deref(), &["pull", name]),
-                privilege,
+                r#become,
             )
             .await),
-            OllamaModuleInternalApiCall::RemoveModel { name, host } => Ok(run_step(
-                host_handler,
+            OllamaInternalOperation::RemoveModel { name, host } => Ok(run_step(
+                transport,
                 &ollama_command(host.as_deref(), &["rm", name]),
-                privilege,
+                r#become,
             )
             .await),
-            OllamaModuleInternalApiCall::RestartService => Ok(run_step(
-                host_handler,
-                &systemctl(&["restart", OLLAMA_UNIT]),
-                privilege,
-            )
-            .await),
+            OllamaInternalOperation::RestartService => {
+                Ok(run_step(transport, &systemctl(&["restart", OLLAMA_UNIT]), r#become).await)
+            }
         }
     }
 }
@@ -1252,7 +1234,7 @@ mod tests {
 
     #[test]
     fn scratch_probe_yaml_format() {
-        let present = OllamaExpectedState::present_with_config_and_models(
+        let present = OllamaDesiredState::present_with_config_and_models(
             OllamaApiConfig::new().with_listening_endpoint("0.0.0.0:11434"),
             vec![OllamaModel::present("llama3")],
         );
@@ -1262,7 +1244,7 @@ mod tests {
         );
         println!(
             "=== serialized absent ===\n{}",
-            yaml_serde::to_string(&OllamaExpectedState::absent()).unwrap()
+            yaml_serde::to_string(&OllamaDesiredState::absent()).unwrap()
         );
 
         let candidates = [
@@ -1277,7 +1259,7 @@ mod tests {
             ),
         ];
         for (label, raw) in candidates {
-            match yaml_serde::from_str::<OllamaExpectedState>(raw) {
+            match yaml_serde::from_str::<OllamaDesiredState>(raw) {
                 Ok(value) => println!("{label}: OK -> {value:?}"),
                 Err(error) => println!("{label}: ERR -> {error}"),
             }
@@ -1286,15 +1268,15 @@ mod tests {
         let envelope_candidates = [
             (
                 "nested_externally_tagged",
-                "---\nName: test\nPrivilege: !WithSudo\nDetail: !Ollama\n  Present:\n    ApiConfig:\n      Host: '0.0.0.0:11434'\n    Models:\n      - Name: llama3\n        State: Present\n",
+                "---\nName: test\nBecome: !Sudo\nDetail: !Ollama\n  Present:\n    ApiConfig:\n      Host: '0.0.0.0:11434'\n    Models:\n      - Name: llama3\n        State: Present\n",
             ),
             (
                 "nested_absent_scalar",
-                "---\nName: test\nPrivilege: !WithSudo\nDetail: !Ollama Absent\n",
+                "---\nName: test\nBecome: !Sudo\nDetail: !Ollama Absent\n",
             ),
             (
                 "nested_absent_block",
-                "---\nName: test\nPrivilege: !WithSudo\nDetail: !Ollama\n  Absent\n",
+                "---\nName: test\nBecome: !Sudo\nDetail: !Ollama\n  Absent\n",
             ),
         ];
         for (label, raw) in envelope_candidates {
@@ -1307,7 +1289,7 @@ mod tests {
         let full = "\
 Attributes:
   - Name: Ollama must be installed with qwen2.5:1.5b
-    Privilege: !WithSudo
+    Become: !Sudo
     Timeout: 30m
     Detail: !Ollama
       Present:
@@ -1317,12 +1299,12 @@ Attributes:
           - Name: qwen2.5:1.5b
             State: Present
 ";
-        match crate::state::ExpectedState::from_raw_yaml(full) {
+        match crate::state::DesiredState::from_raw_yaml(full) {
             Ok(value) => println!(
-                "full_expected_state: OK -> {} attributes",
+                "full_desired_state: OK -> {} attributes",
                 value.attributes.len()
             ),
-            Err(error) => println!("full_expected_state: ERR -> {error}"),
+            Err(error) => println!("full_desired_state: ERR -> {error}"),
         }
     }
 
@@ -1344,10 +1326,10 @@ Models:
   - Name: mistral:7b
     State: Absent
 ";
-        let block: OllamaExpectedState = yaml_serde::from_str(raw).unwrap();
+        let block: OllamaDesiredState = yaml_serde::from_str(raw).unwrap();
         assert!(block.check().is_ok());
 
-        let OllamaExpectedState::Present {
+        let OllamaDesiredState::Present {
             api_config,
             models,
             version,
@@ -1373,8 +1355,8 @@ Models:
         let raw = "---
 State: Absent
 ";
-        let block: OllamaExpectedState = yaml_serde::from_str(raw).unwrap();
-        assert_eq!(block, OllamaExpectedState::absent());
+        let block: OllamaDesiredState = yaml_serde::from_str(raw).unwrap();
+        assert_eq!(block, OllamaDesiredState::absent());
         assert!(block.check().is_ok());
 
         // Extra fields on a unit variant are silently ignored by serde's
@@ -1385,8 +1367,8 @@ Models:
   - Name: llama3
     State: Present
 ";
-        let block: OllamaExpectedState = yaml_serde::from_str(raw).unwrap();
-        assert_eq!(block, OllamaExpectedState::absent());
+        let block: OllamaDesiredState = yaml_serde::from_str(raw).unwrap();
+        assert_eq!(block, OllamaDesiredState::absent());
     }
 
     #[test]
@@ -1396,7 +1378,7 @@ Models:
         // another enum's tag is not supported by the YAML deserializer).
         let raw_attribute = "---
 Name: Ollama with the llama3 model must be installed
-Privilege: !WithSudo
+Become: !Sudo
 Timeout: 10m
 Detail: !Ollama
   State: Present
@@ -1415,12 +1397,12 @@ Detail: !Ollama
     }
 
     #[test]
-    fn parsing_ollama_expected_state_from_raw_yaml() {
+    fn parsing_ollama_desired_state_from_raw_yaml() {
         // The exact entry point the `reg` CLI uses.
         let raw = "
 Attributes:
   - Name: Ollama must be installed with qwen2.5:1.5b
-    Privilege: !WithSudo
+    Become: !Sudo
     Timeout: 30m
     Detail: !Ollama
       State: Present
@@ -1430,8 +1412,8 @@ Attributes:
         - Name: qwen2.5:1.5b
           State: Present
 ";
-        let expected_state = crate::state::ExpectedState::from_raw_yaml(raw).unwrap();
-        assert_eq!(expected_state.attributes.len(), 1);
+        let desired_state = crate::state::DesiredState::from_raw_yaml(raw).unwrap();
+        assert_eq!(desired_state.attributes.len(), 1);
     }
 
     #[test]
@@ -1492,7 +1474,7 @@ qwen2.5:1.5b    65ec06548149    986 MB    3 weeks ago
 
     #[test]
     fn missing_ollama_is_installed_configured_and_gets_its_models_in_one_run() {
-        let expected_state = OllamaExpectedState::present_with_config_and_models(
+        let desired_state = OllamaDesiredState::present_with_config_and_models(
             OllamaApiConfig::new().with_listening_endpoint("0.0.0.0:11500"),
             vec![
                 OllamaModel::present("llama3"),
@@ -1500,23 +1482,23 @@ qwen2.5:1.5b    65ec06548149    986 MB    3 weeks ago
             ],
         );
         assert_eq!(
-            expected_state.installation_api_calls(),
+            desired_state.installation_operations(),
             vec![
-                OllamaModuleInternalApiCall::Install,
-                OllamaModuleInternalApiCall::WriteApiConfig {
+                OllamaInternalOperation::Install,
+                OllamaInternalOperation::WriteApiConfig {
                     content: "[Service]\nEnvironment=\"OLLAMA_HOST=0.0.0.0:11500\"\n".to_string()
                 },
-                OllamaModuleInternalApiCall::PullModel {
+                OllamaInternalOperation::PullModel {
                     name: "llama3:latest".to_string(),
                     host: Some("0.0.0.0:11500".to_string()),
                 },
             ]
         );
         assert_eq!(
-            OllamaExpectedState::present_with_default_config().installation_api_calls(),
+            OllamaDesiredState::present_with_default_config().installation_operations(),
             vec![
-                OllamaModuleInternalApiCall::Install,
-                OllamaModuleInternalApiCall::WriteApiConfig {
+                OllamaInternalOperation::Install,
+                OllamaInternalOperation::WriteApiConfig {
                     content: "[Service]\n".to_string()
                 },
             ]
@@ -1622,26 +1604,24 @@ LISTEN 0      128    [::]:22            [::]:*
     #[test]
     fn restart_service_is_displayed() {
         assert_eq!(
-            OllamaModuleInternalApiCall::RestartService.to_string(),
+            OllamaInternalOperation::RestartService.to_string(),
             "restart the ollama service"
         );
-        let api_call = OllamaApiCall::from(
-            OllamaModuleInternalApiCall::RestartService,
-            Privilege::WithSudo,
-        );
+        let operation =
+            OllamaOperation::from(OllamaInternalOperation::RestartService, Become::Sudo);
         assert_eq!(
-            api_call.display(),
+            operation.display(),
             "Restart the ollama service (to apply the API configuration)"
         );
-        let api_call = OllamaApiCall::from(
-            OllamaModuleInternalApiCall::Uninstall {
+        let operation = OllamaOperation::from(
+            OllamaInternalOperation::Uninstall {
                 binary_path: "/usr/local/bin/ollama".to_string(),
             },
-            Privilege::WithSudo,
+            Become::Sudo,
         );
-        assert_eq!(api_call.api_call.to_string(), "uninstall ollama");
+        assert_eq!(operation.operation.to_string(), "uninstall ollama");
         assert_eq!(
-            api_call.display(),
+            operation.display(),
             "Uninstall ollama (/usr/local/bin/ollama)"
         );
     }
@@ -1734,10 +1714,10 @@ Environment=\"OLLAMA_GPU_LAYERS=-1\"
 
     #[test]
     fn version_builder_methods_set_the_version_field() {
-        let state = OllamaExpectedState::present_with_default_config().with_latest_version();
+        let state = OllamaDesiredState::present_with_default_config().with_latest_version();
         assert_eq!(
             state,
-            OllamaExpectedState::Present {
+            OllamaDesiredState::Present {
                 api_config: OllamaApiConfig::new(),
                 models: Vec::new(),
                 version: Some(OllamaVersion::Latest),
@@ -1745,10 +1725,10 @@ Environment=\"OLLAMA_GPU_LAYERS=-1\"
         );
 
         let state =
-            OllamaExpectedState::present_with_default_config().with_specific_version("0.5.4");
+            OllamaDesiredState::present_with_default_config().with_specific_version("0.5.4");
         assert_eq!(
             state,
-            OllamaExpectedState::Present {
+            OllamaDesiredState::Present {
                 api_config: OllamaApiConfig::new(),
                 models: Vec::new(),
                 version: Some(OllamaVersion::SpecificVersion("0.5.4".to_string())),
@@ -1756,27 +1736,27 @@ Environment=\"OLLAMA_GPU_LAYERS=-1\"
         );
 
         // with_version on Absent is a no-op
-        let state = OllamaExpectedState::absent().with_latest_version();
-        assert_eq!(state, OllamaExpectedState::Absent);
+        let state = OllamaDesiredState::absent().with_latest_version();
+        assert_eq!(state, OllamaDesiredState::Absent);
     }
 
     #[test]
     fn installation_with_specific_version_uses_set_version() {
-        let expected_state = OllamaExpectedState::present_with_config_and_models(
+        let desired_state = OllamaDesiredState::present_with_config_and_models(
             OllamaApiConfig::new(),
             vec![OllamaModel::present("llama3")],
         )
         .with_specific_version("0.5.4");
         assert_eq!(
-            expected_state.installation_api_calls(),
+            desired_state.installation_operations(),
             vec![
-                OllamaModuleInternalApiCall::SetVersion {
+                OllamaInternalOperation::SetVersion {
                     version: "0.5.4".to_string(),
                 },
-                OllamaModuleInternalApiCall::WriteApiConfig {
+                OllamaInternalOperation::WriteApiConfig {
                     content: "[Service]\n".to_string(),
                 },
-                OllamaModuleInternalApiCall::PullModel {
+                OllamaInternalOperation::PullModel {
                     name: "llama3:latest".to_string(),
                     host: None,
                 },
@@ -1786,13 +1766,12 @@ Environment=\"OLLAMA_GPU_LAYERS=-1\"
 
     #[test]
     fn installation_with_latest_version_uses_install() {
-        let expected_state =
-            OllamaExpectedState::present_with_default_config().with_latest_version();
+        let desired_state = OllamaDesiredState::present_with_default_config().with_latest_version();
         assert_eq!(
-            expected_state.installation_api_calls(),
+            desired_state.installation_operations(),
             vec![
-                OllamaModuleInternalApiCall::Install,
-                OllamaModuleInternalApiCall::WriteApiConfig {
+                OllamaInternalOperation::Install,
+                OllamaInternalOperation::WriteApiConfig {
                     content: "[Service]\n".to_string(),
                 },
             ]
@@ -1801,12 +1780,12 @@ Environment=\"OLLAMA_GPU_LAYERS=-1\"
 
     #[test]
     fn installation_without_version_uses_install() {
-        let expected_state = OllamaExpectedState::present_with_default_config();
+        let desired_state = OllamaDesiredState::present_with_default_config();
         assert_eq!(
-            expected_state.installation_api_calls(),
+            desired_state.installation_operations(),
             vec![
-                OllamaModuleInternalApiCall::Install,
-                OllamaModuleInternalApiCall::WriteApiConfig {
+                OllamaInternalOperation::Install,
+                OllamaInternalOperation::WriteApiConfig {
                     content: "[Service]\n".to_string(),
                 },
             ]
@@ -1814,30 +1793,29 @@ Environment=\"OLLAMA_GPU_LAYERS=-1\"
     }
 
     #[test]
-    fn version_api_calls_are_displayed() {
+    fn version_operations_are_displayed() {
         assert_eq!(
-            OllamaModuleInternalApiCall::Upgrade.to_string(),
+            OllamaInternalOperation::Upgrade.to_string(),
             "upgrade ollama to the latest version"
         );
         assert_eq!(
-            OllamaModuleInternalApiCall::SetVersion {
+            OllamaInternalOperation::SetVersion {
                 version: "0.5.4".to_string(),
             }
             .to_string(),
             "set ollama version to 0.5.4"
         );
 
-        let api_call =
-            OllamaApiCall::from(OllamaModuleInternalApiCall::Upgrade, Privilege::WithSudo);
-        assert_eq!(api_call.display(), "Upgrade ollama to the latest version");
+        let operation = OllamaOperation::from(OllamaInternalOperation::Upgrade, Become::Sudo);
+        assert_eq!(operation.display(), "Upgrade ollama to the latest version");
 
-        let api_call = OllamaApiCall::from(
-            OllamaModuleInternalApiCall::SetVersion {
+        let operation = OllamaOperation::from(
+            OllamaInternalOperation::SetVersion {
                 version: "0.5.4".to_string(),
             },
-            Privilege::WithSudo,
+            Become::Sudo,
         );
-        assert_eq!(api_call.display(), "Set ollama version to 0.5.4");
+        assert_eq!(operation.display(), "Set ollama version to 0.5.4");
     }
 
     #[test]
@@ -1849,10 +1827,10 @@ Version: '0.5.4'
 ApiConfig: {}
 Models: []
 ";
-        let block: OllamaExpectedState = yaml_serde::from_str(raw).unwrap();
+        let block: OllamaDesiredState = yaml_serde::from_str(raw).unwrap();
         assert_eq!(
             block,
-            OllamaExpectedState::Present {
+            OllamaDesiredState::Present {
                 api_config: OllamaApiConfig::new(),
                 models: Vec::new(),
                 version: Some(OllamaVersion::SpecificVersion("0.5.4".to_string())),
@@ -1866,10 +1844,10 @@ Version: Latest
 ApiConfig: {}
 Models: []
 ";
-        let block: OllamaExpectedState = yaml_serde::from_str(raw).unwrap();
+        let block: OllamaDesiredState = yaml_serde::from_str(raw).unwrap();
         assert_eq!(
             block,
-            OllamaExpectedState::Present {
+            OllamaDesiredState::Present {
                 api_config: OllamaApiConfig::new(),
                 models: Vec::new(),
                 version: Some(OllamaVersion::Latest),
@@ -1882,10 +1860,10 @@ State: Present
 ApiConfig: {}
 Models: []
 ";
-        let block: OllamaExpectedState = yaml_serde::from_str(raw).unwrap();
+        let block: OllamaDesiredState = yaml_serde::from_str(raw).unwrap();
         assert_eq!(
             block,
-            OllamaExpectedState::Present {
+            OllamaDesiredState::Present {
                 api_config: OllamaApiConfig::new(),
                 models: Vec::new(),
                 version: None,
@@ -1898,7 +1876,7 @@ Models: []
         let raw = "
 Attributes:
   - Name: Ollama pinned to 0.5.4
-    Privilege: !WithSudo
+    Become: !Sudo
     Timeout: 30m
     Detail: !Ollama
       State: Present
@@ -1909,8 +1887,8 @@ Attributes:
         - Name: llama3
           State: Present
 ";
-        let expected_state = crate::state::ExpectedState::from_raw_yaml(raw).unwrap();
-        assert_eq!(expected_state.attributes.len(), 1);
+        let desired_state = crate::state::DesiredState::from_raw_yaml(raw).unwrap();
+        assert_eq!(desired_state.attributes.len(), 1);
     }
 }
 

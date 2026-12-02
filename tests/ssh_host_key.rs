@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use regent_sdk::hosts::handlers::HostHandler;
-use regent_sdk::hosts::handlers::ssh2::{Ssh2AuthMethod, Ssh2HostHandler, Ssh2HostKey};
 use regent_sdk::hosts::privilege::Credentials;
+use regent_sdk::hosts::transports::Transport;
+use regent_sdk::hosts::transports::ssh2::{Ssh2AuthMethod, Ssh2HostKey, Ssh2Transport};
 use russh::keys::{HashAlg, PrivateKey};
 use russh::server::{Auth, Server as _};
 
@@ -49,7 +49,7 @@ async fn server() -> (u16, PrivateKey) {
 }
 
 async fn connect(port: u16, host_key: Option<Ssh2HostKey>) -> bool {
-    let mut handler = Ssh2HostHandler::NotConnected(
+    let mut handler = Ssh2Transport::NotConnected(
         Ssh2AuthMethod::UsernamePassword(Credentials::from("user", "password")),
         host_key,
     );
@@ -103,7 +103,7 @@ async fn known_hosts_file() {
 
 #[test]
 fn yaml_form() {
-    let auth: regent_sdk::hosts::handlers::ssh2::Ssh2Auth = yaml_serde::from_str(
+    let auth: regent_sdk::hosts::transports::ssh2::Ssh2Auth = yaml_serde::from_str(
         "AuthMethod: !Key\n  Username: ops\n  Key:\n    SecRef: id_ed25519\n    Provider: files\nHostKey: !Fingerprints\n  - SHA256:abc\n",
     )
     .unwrap();
@@ -112,7 +112,7 @@ fn yaml_form() {
         Some(Ssh2HostKey::Fingerprints(vec!["SHA256:abc".to_string()]))
     );
     // absent field: serialized form unchanged for older readers
-    let plain = regent_sdk::hosts::handlers::ssh2::Ssh2Auth::key(
+    let plain = regent_sdk::hosts::transports::ssh2::Ssh2Auth::key(
         "ops",
         regent_sdk::secrets::SecretReference::from("k", None),
     );

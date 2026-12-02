@@ -1,13 +1,13 @@
 //! Podman container attribute
 //!
-//! This module provides the `PodmanExpectedState` type for managing Podman containers
+//! This module provides the `PodmanDesiredState` type for managing Podman containers
 //! through the `podman` CLI (Podman 4+) available on the managed host.
 //!
 //! **Compatible OS:** Linux and macOS (any host where the `podman` CLI is available)
 //!
 //! **Rootful or rootless:** Podman keeps one container store per user. The attribute's
-//! `Privilege` selects which one is managed: `!None` manages the rootless containers of the
-//! connected user, `!WithSudo` the rootful containers of root.
+//! `Become` selects which one is managed: `!None` manages the rootless containers of the
+//! connected user, `!Sudo` the rootful containers of root.
 //!
 //! # Invalid states are unrepresentable
 //!
@@ -60,12 +60,12 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::container::podman::{
-//!     PodmanAttachedNetworking, PodmanContainerConfig, PodmanExpectedState, PodmanStandalone,
+//!     PodmanAttachedNetworking, PodmanContainerConfig, PodmanDesiredState, PodmanStandalone,
 //! };
-//! use regent_sdk::state::expected_state::Parameter;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::state::desired_state::Parameter;
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn web_server() -> Result<ExpectedState, RegentError> {
+//! fn web_server() -> Result<DesiredState, RegentError> {
 //!     let networking = PodmanAttachedNetworking::new()
 //!         .with_network("frontend".parse()?)
 //!         .with_published_port("8080:80".parse()?);
@@ -81,10 +81,10 @@
 //!         .with_env("TZ".parse()?, Parameter::Clear("Europe/Paris".to_string()))
 //!         .with_restart_always();
 //!
-//!     let web = PodmanExpectedState::running("web".parse()?, config);
+//!     let web = PodmanDesiredState::running("web".parse()?, config);
 //!
-//!     Ok(ExpectedState::new()
-//!         .with_attribute(Attribute::podman(web, Privilege::None, None))
+//!     Ok(DesiredState::new()
+//!         .with_attribute(Attribute::podman(web, Become::None, None))
 //!         .build())
 //! }
 //! ```
@@ -94,7 +94,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Web server container must be running
-//!     Privilege: !None             # rootless container of the connected user
+//!     Become: !None             # rootless container of the connected user
 //!     Detail: !Podman
 //!       Name: web
 //!       State: !Running            # !Running | !Stopped (same configuration) | Absent
@@ -148,7 +148,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: vLLM OpenAI-compatible server must be running
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Podman
 //!       Name: vllm
 //!       State: !Running
@@ -172,7 +172,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Application container must run in the app pod
-//!     Privilege: !None
+//!     Become: !None
 //!     Detail: !Podman
 //!       Name: app
 //!       State: !Running
@@ -185,24 +185,24 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Old container must be removed
-//!     Privilege: !None
+//!     Become: !None
 //!     Detail: !Podman
 //!       Name: legacy-app
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
-use crate::state::expected_state::Parameter;
+use crate::state::desired_state::Parameter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -225,7 +225,7 @@ const RECORDED_SETTINGS_LABEL: &str = "io.regent-sdk.recorded-settings";
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct PodmanExpectedState {
+pub struct PodmanDesiredState {
     name: ContainerName,
     state: PodmanContainerState,
 }
@@ -239,7 +239,7 @@ pub enum PodmanContainerState {
     Absent,
 }
 
-impl PodmanExpectedState {
+impl PodmanDesiredState {
     pub fn running(name: ContainerName, config: PodmanContainerConfig) -> Self {
         Self {
             name,
@@ -1379,41 +1379,38 @@ fn image_id_without_prefix(image_id: &str) -> &str {
     image_id.trim_start_matches("sha256:")
 }
 
-impl Timeout for PodmanExpectedState {
+impl Timeout for PodmanDesiredState {
     fn default_timeout(&self) -> Duration {
         // Pulling an image can take a while
         Duration::from_secs(300)
     }
 }
 
-impl Check for PodmanExpectedState {
+impl Check for PodmanDesiredState {
     fn check(&self) -> Result<(), RegentError> {
-        // Every value is validated when its type is built: an existing PodmanExpectedState is valid
+        // Every value is validated when its type is built: an existing PodmanDesiredState is valid
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_podman_host_compatibility(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_podman_host_compatibility(host_facts)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for PodmanExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for PodmanDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let command_available = host_handler
-            .is_this_command_available("podman", privilege)
+        let command_available = transport
+            .is_this_command_available("podman", r#become)
             .await
             .unwrap_or(false);
         if !command_available {
@@ -1422,20 +1419,20 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PodmanExpectedState {
             ));
         }
 
-        let container = inspect_container(host_handler, &self.name, privilege).await?;
+        let container = inspect_container(transport, &self.name, r#become).await?;
 
         let mut remediations: Vec<Remediation> = Vec::new();
-        let mut push = |api_call: PodmanInternalApiCall| {
-            remediations.push(Remediation::Podman(PodmanApiCall::from(
-                api_call,
-                privilege.clone(),
+        let mut push = |operation: PodmanInternalOperation| {
+            remediations.push(Remediation::Podman(PodmanOperation::from(
+                operation,
+                r#become.clone(),
             )));
         };
 
         let (config, should_run) = match &self.state {
             PodmanContainerState::Absent => {
                 if container.is_some() {
-                    push(PodmanInternalApiCall::Remove(self.name.clone()));
+                    push(PodmanInternalOperation::Remove(self.name.clone()));
                 }
                 (None, false)
             }
@@ -1447,7 +1444,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PodmanExpectedState {
             // Pods are not managed by this attribute: the pod must already exist
             let pod_id = match &config.placement {
                 Some(PodmanPlacement::Pod(pod)) => {
-                    match inspect_pod_id(host_handler, pod, privilege).await? {
+                    match inspect_pod_id(transport, pod, r#become).await? {
                         Some(pod_id) => Some(pod_id),
                         None => {
                             return Ok(AttributeComplianceAssessment::NonCompliantFatal(format!(
@@ -1460,11 +1457,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PodmanExpectedState {
                 _ => None,
             };
 
-            let image_id = inspect_image_id(host_handler, &config.image, privilege).await?;
+            let image_id = inspect_image_id(transport, &config.image, r#become).await?;
 
             if image_id.is_none() {
                 match config.pull {
-                    PullPolicy::Missing => push(PodmanInternalApiCall::Pull(config.image.clone())),
+                    PullPolicy::Missing => {
+                        push(PodmanInternalOperation::Pull(config.image.clone()))
+                    }
                     PullPolicy::Never => {
                         return Ok(AttributeComplianceAssessment::NonCompliantFatal(format!(
                             "image {} is not present on the host and Pull is Never",
@@ -1476,12 +1475,12 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PodmanExpectedState {
 
             match container {
                 None => {
-                    push(PodmanInternalApiCall::Create {
+                    push(PodmanInternalOperation::Create {
                         name: self.name.clone(),
                         config: config.clone(),
                     });
                     if should_run {
-                        push(PodmanInternalApiCall::Start(self.name.clone()));
+                        push(PodmanInternalOperation::Start(self.name.clone()));
                     }
                 }
                 Some(inspect) => {
@@ -1494,13 +1493,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PodmanExpectedState {
                     );
 
                     if !reasons.is_empty() {
-                        push(PodmanInternalApiCall::Recreate {
+                        push(PodmanInternalOperation::Recreate {
                             name: self.name.clone(),
                             config: config.clone(),
                             reasons,
                         });
                         if should_run {
-                            push(PodmanInternalApiCall::Start(self.name.clone()));
+                            push(PodmanInternalOperation::Start(self.name.clone()));
                         }
                     } else {
                         let is_running = pointer(&inspect, "/State/Running")
@@ -1511,13 +1510,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PodmanExpectedState {
                             .unwrap_or(false);
                         match (should_run, is_running, is_paused) {
                             (true, true, true) => {
-                                push(PodmanInternalApiCall::Unpause(self.name.clone()))
+                                push(PodmanInternalOperation::Unpause(self.name.clone()))
                             }
                             (true, false, _) => {
-                                push(PodmanInternalApiCall::Start(self.name.clone()))
+                                push(PodmanInternalOperation::Start(self.name.clone()))
                             }
                             (false, true, _) => {
-                                push(PodmanInternalApiCall::Stop(self.name.clone()))
+                                push(PodmanInternalOperation::Stop(self.name.clone()))
                             }
                             _ => {}
                         }
@@ -1538,7 +1537,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PodmanExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum PodmanInternalApiCall {
+pub enum PodmanInternalOperation {
     Pull(ContainerImage),
     Create {
         name: ContainerName,
@@ -1556,133 +1555,130 @@ pub enum PodmanInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PodmanApiCall {
-    pub api_call: PodmanInternalApiCall,
-    privilege: Privilege,
+pub struct PodmanOperation {
+    pub operation: PodmanInternalOperation,
+    r#become: Become,
 }
 
-impl PodmanApiCall {
+impl PodmanOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            PodmanInternalApiCall::Pull(image) => format!("Pull image {}", image),
-            PodmanInternalApiCall::Create { name, config } => {
+        match &self.operation {
+            PodmanInternalOperation::Pull(image) => format!("Pull image {}", image),
+            PodmanInternalOperation::Create { name, config } => {
                 format!("Create container {} from {}", name, config.image)
             }
-            PodmanInternalApiCall::Recreate { name, reasons, .. } => {
+            PodmanInternalOperation::Recreate { name, reasons, .. } => {
                 format!("Recreate container {} ({})", name, reasons.join("; "))
             }
-            PodmanInternalApiCall::Remove(name) => format!("Remove container {}", name),
-            PodmanInternalApiCall::Start(name) => format!("Start container {}", name),
-            PodmanInternalApiCall::Stop(name) => format!("Stop container {}", name),
-            PodmanInternalApiCall::Unpause(name) => format!("Unpause container {}", name),
+            PodmanInternalOperation::Remove(name) => format!("Remove container {}", name),
+            PodmanInternalOperation::Start(name) => format!("Start container {}", name),
+            PodmanInternalOperation::Stop(name) => format!("Stop container {}", name),
+            PodmanInternalOperation::Unpause(name) => format!("Unpause container {}", name),
         }
     }
 
-    fn from(api_call: PodmanInternalApiCall, privilege: Privilege) -> PodmanApiCall {
-        PodmanApiCall {
-            api_call,
-            privilege,
+    fn from(operation: PodmanInternalOperation, r#become: Become) -> PodmanOperation {
+        PodmanOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Timeout for PodmanApiCall {
+impl Timeout for PodmanOperation {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(300)
     }
 }
 
-impl Check for PodmanApiCall {
+impl Check for PodmanOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_podman_host_compatibility(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_podman_host_compatibility(host_facts)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for PodmanApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for PodmanOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        match &self.api_call {
-            PodmanInternalApiCall::Pull(image) => {
+        match &self.operation {
+            PodmanInternalOperation::Pull(image) => {
                 run_podman(
-                    host_handler,
+                    transport,
                     &["podman", "pull", image.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            PodmanInternalApiCall::Create { name, config } => {
+            PodmanInternalOperation::Create { name, config } => {
                 create_container(
-                    host_handler,
+                    transport,
                     name,
                     config,
                     optional_secret_provider,
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            PodmanInternalApiCall::Recreate { name, config, .. } => {
+            PodmanInternalOperation::Recreate { name, config, .. } => {
                 let outcome = run_podman(
-                    host_handler,
+                    transport,
                     &["podman", "rm", "--force", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await?;
-                if let InternalApiCallOutcome::Failure(_) = outcome {
+                if let InternalOperationOutcome::Failure(_) = outcome {
                     return Ok(outcome);
                 }
                 create_container(
-                    host_handler,
+                    transport,
                     name,
                     config,
                     optional_secret_provider,
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            PodmanInternalApiCall::Remove(name) => {
+            PodmanInternalOperation::Remove(name) => {
                 run_podman(
-                    host_handler,
+                    transport,
                     &["podman", "rm", "--force", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            PodmanInternalApiCall::Start(name) => {
+            PodmanInternalOperation::Start(name) => {
                 run_podman(
-                    host_handler,
+                    transport,
                     &["podman", "start", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            PodmanInternalApiCall::Stop(name) => {
+            PodmanInternalOperation::Stop(name) => {
                 run_podman(
-                    host_handler,
+                    transport,
                     &["podman", "stop", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            PodmanInternalApiCall::Unpause(name) => {
+            PodmanInternalOperation::Unpause(name) => {
                 run_podman(
-                    host_handler,
+                    transport,
                     &["podman", "unpause", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
@@ -1690,8 +1686,8 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for PodmanApiCall {
     }
 }
 
-fn check_podman_host_compatibility(host_properties: &HostProperties) -> Result<(), RegentError> {
-    match host_properties.os_kind() {
+fn check_podman_host_compatibility(host_facts: &HostFacts) -> Result<(), RegentError> {
+    match host_facts.os_kind() {
         OsKind::Linux(_) | OsKind::MacOs(_) => Ok(()),
         incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
             "Host is {:?} but Podman container management is only supported on Linux and macOS",
@@ -1700,53 +1696,50 @@ fn check_podman_host_compatibility(host_properties: &HostProperties) -> Result<(
     }
 }
 
-async fn create_container<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn create_container<Handler: Transport>(
+    transport: &mut Handler,
     name: &ContainerName,
     config: &PodmanContainerConfig,
     optional_secret_provider: &Option<SecretProvidersPool>,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     let env = config.resolve_env(optional_secret_provider).await?;
     let args = config.create_args(name, &env);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_podman(host_handler, &args, privilege).await
+    run_podman(transport, &args, r#become).await
 }
 
-async fn run_podman<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn run_podman<Handler: Transport>(
+    transport: &mut Handler,
     args: &[&str],
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    match host_handler
-        .run_command(&quoted_command(args), privilege)
-        .await
-    {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    match transport.run_command(&quoted_command(args), r#become).await {
         Ok(result) => {
             if result.return_code == 0 {
-                Ok(InternalApiCallOutcome::Success(None))
+                Ok(InternalOperationOutcome::Success(None))
             } else {
-                Ok(InternalApiCallOutcome::Failure(format!(
+                Ok(InternalOperationOutcome::Failure(format!(
                     "RC: {}, STDOUT: {}, STDERR: {}",
                     result.return_code, result.stdout, result.stderr
                 )))
             }
         }
-        Err(e) => Ok(InternalApiCallOutcome::Failure(format!(
+        Err(e) => Ok(InternalOperationOutcome::Failure(format!(
             "Command execution failed: {:?}",
             e
         ))),
     }
 }
 
-async fn run_podman_inspect<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn run_podman_inspect<Handler: Transport>(
+    transport: &mut Handler,
     args: &[&str],
     object_description: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
-    let result = host_handler
-        .run_command(&quoted_command(args), privilege)
+    let result = transport
+        .run_command(&quoted_command(args), r#become)
         .await
         .map_err(|e| {
             RegentError::FailedDryRunEvaluation(format!(
@@ -1769,16 +1762,16 @@ async fn run_podman_inspect<Handler: HostHandler>(
     Ok(Some(result.stdout))
 }
 
-async fn inspect_container<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn inspect_container<Handler: Transport>(
+    transport: &mut Handler,
     name: &ContainerName,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<Value>, RegentError> {
     let Some(output) = run_podman_inspect(
-        host_handler,
+        transport,
         &["podman", "container", "inspect", name.as_str()],
         &format!("container {}", name),
-        privilege,
+        r#become,
     )
     .await?
     else {
@@ -1801,13 +1794,13 @@ async fn inspect_container<Handler: HostHandler>(
     }
 }
 
-async fn inspect_image_id<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn inspect_image_id<Handler: Transport>(
+    transport: &mut Handler,
     image: &ContainerImage,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
     let output = run_podman_inspect(
-        host_handler,
+        transport,
         &[
             "podman",
             "image",
@@ -1817,7 +1810,7 @@ async fn inspect_image_id<Handler: HostHandler>(
             image.as_str(),
         ],
         &format!("image {}", image),
-        privilege,
+        r#become,
     )
     .await?;
     output
@@ -1825,13 +1818,13 @@ async fn inspect_image_id<Handler: HostHandler>(
         .transpose()
 }
 
-async fn inspect_pod_id<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn inspect_pod_id<Handler: Transport>(
+    transport: &mut Handler,
     pod: &PodName,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
     let output = run_podman_inspect(
-        host_handler,
+        transport,
         &[
             "podman",
             "pod",
@@ -1841,7 +1834,7 @@ async fn inspect_pod_id<Handler: HostHandler>(
             pod.as_str(),
         ],
         &format!("pod {}", pod),
-        privilege,
+        r#become,
     )
     .await?;
     output
@@ -1970,10 +1963,10 @@ State: !Running
     }
 
     fn full_config() -> PodmanContainerConfig {
-        let state: PodmanExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: PodmanDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         match state.state {
             PodmanContainerState::Running(config) => *config,
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
@@ -2066,24 +2059,24 @@ State: !Running
     Placement: !Standalone
       Networking: Isolated
 ";
-        let states: Vec<PodmanExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let states: Vec<PodmanDesiredState> = yaml_serde::from_str(raw).unwrap();
         assert_eq!(states[0].state, PodmanContainerState::Absent);
         match &states[1].state {
             PodmanContainerState::Stopped(config) => assert_eq!(
                 config.placement,
                 Some(PodmanPlacement::Pod("app-pod".parse().unwrap()))
             ),
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
     #[test]
     fn serialization_round_trip_preserves_state() {
         // Templating (Attribute::consider_context) relies on a JSON round trip
-        let state: PodmanExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: PodmanDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
-            serde_json::from_str::<PodmanExpectedState>(&json).unwrap(),
+            serde_json::from_str::<PodmanDesiredState>(&json).unwrap(),
             state
         );
     }
@@ -2109,7 +2102,7 @@ State: !Running
         ];
         for raw in rejected {
             assert!(
-                yaml_serde::from_str::<PodmanExpectedState>(raw).is_err(),
+                yaml_serde::from_str::<PodmanDesiredState>(raw).is_err(),
                 "should be rejected: {}",
                 raw
             );
@@ -2202,14 +2195,14 @@ State: !Running
     Ipc: !Private
       ShmSize: 16g
 ";
-        let state: PodmanExpectedState = yaml_serde::from_str(raw).unwrap();
+        let state: PodmanDesiredState = yaml_serde::from_str(raw).unwrap();
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
-            serde_json::from_str::<PodmanExpectedState>(&json).unwrap(),
+            serde_json::from_str::<PodmanDesiredState>(&json).unwrap(),
             state
         );
         let PodmanContainerState::Running(config) = state.state else {
-            panic!("unexpected state");
+            panic!("undesired state");
         };
         let args = config.create_args(&"vllm".parse().unwrap(), &[]);
         for expected in [
@@ -2252,7 +2245,7 @@ State: !Running
         // A pod member shares the IPC namespace of the pod
         let rejected =
             "Name: app\nState: !Running\n  Image: app\n  Placement: !Pod app-pod\n  Ipc: Host\n";
-        assert!(yaml_serde::from_str::<PodmanExpectedState>(rejected).is_err());
+        assert!(yaml_serde::from_str::<PodmanDesiredState>(rejected).is_err());
     }
 
     #[test]

@@ -1,6 +1,6 @@
-//! Expected state definition
+//! Desired state definition
 //!
-//! This module provides the [`ExpectedState`] type, which is the root container
+//! This module provides the [`DesiredState`] type, which is the root container
 //! for infrastructure definitions in Regent SDK.
 
 use crate::secrets::SecretProvidersPool;
@@ -11,45 +11,45 @@ use std::fmt::{Debug, Display};
 
 /// The root container for infrastructure definitions.
 ///
-/// `ExpectedState` represents the desired state of one or more systems. It contains
+/// `DesiredState` represents the desired state of one or more systems. It contains
 /// a list of [`Attribute`] instances, each defining a specific resource or configuration.
 ///
 /// # Serialization
 ///
-/// `ExpectedState` can be serialized and deserialized as JSON or YAML:
+/// `DesiredState` can be serialized and deserialized as JSON or YAML:
 ///
 /// ```no_run
-/// use regent_sdk::state::ExpectedState;
+/// use regent_sdk::state::DesiredState;
 /// use regents_sdk::Attribute;
 ///
-/// let expected_state = ExpectedState::new()
+/// let desired_state = DesiredState::new()
 ///     .with_attribute(Attribute::service(/* ... */))
 ///     .build();
 ///
 /// // Serialize to YAML
-/// let yaml = serde_yaml::to_string(&expected_state).unwrap();
+/// let yaml = serde_yaml::to_string(&desired_state).unwrap();
 ///
 /// // Deserialize from YAML
-/// let expected_state: ExpectedState = serde_yaml::from_str(&yaml).unwrap();
+/// let desired_state: DesiredState = serde_yaml::from_str(&yaml).unwrap();
 /// ```
 ///
 /// # Example
 ///
 /// ```no_run
-/// use regent_sdk::state::ExpectedState;
+/// use regent_sdk::state::DesiredState;
 /// use regent_sdk::Attribute;
-/// use regent_sdk::attribute::system::service::{ServiceExpectedState, ServiceExpectedState};
-/// use regent_sdk::Privilege;
+/// use regent_sdk::attribute::system::service::{ServiceDesiredState, ServiceDesiredState};
+/// use regent_sdk::Become;
 ///
 /// // Create individual attribute
-/// let nginx_service = ServiceExpectedState::builder("nginx")
-///     .with_state(ServiceExpectedState::Started)
+/// let nginx_service = ServiceDesiredState::builder("nginx")
+///     .with_state(ServiceDesiredState::Started)
 ///     .build()
 ///     .unwrap();
 ///
-/// // Create expected state
-/// let expected_state = ExpectedState::new()
-///     .with_attribute(Attribute::service(nginx_service, Privilege::WithSudo, None))
+/// // Create desired state
+/// let desired_state = DesiredState::new()
+///     .with_attribute(Attribute::service(nginx_service, Become::Sudo, None))
 ///     .with_attribute(Attribute::user(/* ... */))
 ///     .build();
 /// ```
@@ -57,32 +57,32 @@ use std::fmt::{Debug, Display};
 #[serde(rename_all = "PascalCase")]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ExpectedState {
-    /// List of attributes that define the expected state.
+pub struct DesiredState {
+    /// List of attributes that define the desired state.
     ///
     /// Each attribute represents a resource or configuration that should exist
     /// on the target system in a specific state.
     pub attributes: Vec<Attribute>,
 }
 
-impl ExpectedState {
-    /// Create a new, empty expected state.
+impl DesiredState {
+    /// Create a new, empty desired state.
     ///
-    pub fn new() -> ExpectedState {
-        ExpectedState {
+    pub fn new() -> DesiredState {
+        DesiredState {
             attributes: Vec::new(),
         }
     }
 
-    /// Chainable method to add an attribute to the expected state.
+    /// Chainable method to add an attribute to the desired state.
     ///
     /// # Example
     ///
     /// ```no_run
-    /// use regent_sdk::state::ExpectedState;
+    /// use regent_sdk::state::DesiredState;
     /// use regent_sdk::Attribute;
     ///
-    /// let expected_state = ExpectedState::new()
+    /// let desired_state = DesiredState::new()
     ///     .with_attribute(Attribute::service(/* ... */))
     ///     .with_attribute(Attribute::user(/* ... */))
     ///     .build();
@@ -93,12 +93,12 @@ impl ExpectedState {
         self
     }
 
-    /// Parse an expected state from raw YAML content.
+    /// Parse a desired state from raw YAML content.
     ///
     /// # Example
     ///
     /// ```no_run
-    /// use regent_sdk::state::ExpectedState;
+    /// use regent_sdk::state::DesiredState;
     ///
     /// let yaml = r#"
     /// Attributes:
@@ -107,17 +107,17 @@ impl ExpectedState {
     ///       State: Started
     /// "#;
     ///
-    /// let expected_state = ExpectedState::from_raw_yaml(yaml).unwrap();
+    /// let desired_state = DesiredState::from_raw_yaml(yaml).unwrap();
     /// ```
     pub fn from_raw_yaml(raw_yaml_content: &str) -> Result<Self, RegentError> {
-        match yaml_serde::from_str::<ExpectedState>(raw_yaml_content) {
-            Ok(expected_state) => {
-                for attribute in &expected_state.attributes {
+        match yaml_serde::from_str::<DesiredState>(raw_yaml_content) {
+            Ok(desired_state) => {
+                for attribute in &desired_state.attributes {
                     if let Err(details) = attribute.check() {
                         return Err(details);
                     }
                 }
-                Ok(expected_state)
+                Ok(desired_state)
             }
             Err(detailss) => Err(RegentError::FailureToParseContent(format!("{}", detailss))),
         }
@@ -125,8 +125,8 @@ impl ExpectedState {
 
     /// Final method of the builder pattern
     ///
-    pub fn build(&self) -> ExpectedState {
-        ExpectedState {
+    pub fn build(&self) -> DesiredState {
+        DesiredState {
             attributes: self.attributes.clone(),
         }
     }
@@ -200,7 +200,7 @@ impl Parameter<String> {
     /// # Example
     ///
     /// ```no_run
-    /// use regent_sdk::state::expected_state::Parameter;
+    /// use regent_sdk::state::desired_state::Parameter;
     /// use regent_sdk::secrets::{SecretProvidersPool, SecretProvider};
     ///
     /// let param = Parameter::Clear("hello".to_string());
@@ -245,7 +245,7 @@ impl<T: DeserializeOwned> Parameter<T> {
     /// # Example
     ///
     /// ```no_run
-    /// use regent_sdk::state::expected_state::Parameter;
+    /// use regent_sdk::state::desired_state::Parameter;
     /// use regents_sdk::secrets::{SecretProvidersPool, SecretProvider};
     /// use serde::Deserialize;
     ///
@@ -288,5 +288,5 @@ impl<T: DeserializeOwned> Parameter<T> {
 }
 
 #[cfg(feature = "proto")]
-#[path = "../proto/conv/state__expected_state.rs"]
+#[path = "../proto/conv/state__desired_state.rs"]
 mod proto_conv;

@@ -1,6 +1,6 @@
 //! Group management attribute
 //!
-//! This module provides the `GroupExpectedState` type for managing Unix system groups
+//! This module provides the `GroupDesiredState` type for managing Unix system groups
 //! using the groupadd, groupmod, and groupdel commands (or lgroupadd, lgroupdel for local groups).
 //!
 //! **Compatible OS:** Linux (all distributions)
@@ -10,17 +10,17 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::system::group::GroupExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::system::group::GroupDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Create a group with a specific GID
-//! let developers = GroupExpectedState::present("developers", Some(1500), Some(vec!["daniel".to_string(), "chris".to_string()]), None, None);
+//! let developers = GroupDesiredState::present("developers", Some(1500), Some(vec!["daniel".to_string(), "chris".to_string()]), None, None);
 //!
-//! let group_cleaning = GroupExpectedState::absent("oldgroup", None);
+//! let group_cleaning = GroupDesiredState::absent("oldgroup", None);
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::group(developers, Privilege::WithSudo, None))
-//!     .with_attribute(Attribute::group(group_cleaning, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::group(developers, Become::Sudo, None))
+//!     .with_attribute(Attribute::group(group_cleaning, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -29,7 +29,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Developers group must be present
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Group
 //!       Name: developers
 //!       State: !Present
@@ -38,15 +38,15 @@
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -55,7 +55,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum GroupExpectedStatus {
+pub enum GroupState {
     Absent,
     #[serde(rename_all = "PascalCase")]
     Present {
@@ -74,24 +74,24 @@ pub enum GroupExpectedStatus {
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct GroupExpectedState {
+pub struct GroupDesiredState {
     name: String,
-    state: GroupExpectedStatus,
+    state: GroupState,
     /// Whether to use local commands (lgroupadd/lgroupdel) instead of system commands
     local: Option<bool>,
 }
 
-impl Timeout for GroupExpectedState {
+impl Timeout for GroupDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(5)
     }
 }
 
-impl GroupExpectedState {
-    pub fn absent(name: &str, local: Option<bool>) -> GroupExpectedState {
-        GroupExpectedState {
+impl GroupDesiredState {
+    pub fn absent(name: &str, local: Option<bool>) -> GroupDesiredState {
+        GroupDesiredState {
             name: name.to_string(),
-            state: GroupExpectedStatus::Absent,
+            state: GroupState::Absent,
             local,
         }
     }
@@ -102,10 +102,10 @@ impl GroupExpectedState {
         members: Option<Vec<String>>,
         system: Option<bool>,
         local: Option<bool>,
-    ) -> GroupExpectedState {
-        GroupExpectedState {
+    ) -> GroupDesiredState {
+        GroupDesiredState {
             name: name.to_string(),
-            state: GroupExpectedStatus::Present {
+            state: GroupState::Present {
                 gid,
                 members,
                 system,
@@ -115,28 +115,25 @@ impl GroupExpectedState {
     }
 }
 
-impl Check for GroupExpectedState {
+impl Check for GroupDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             // local groups (Microsoft.PowerShell.LocalAccounts)
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => {
                 let unix_only = match &self.state {
-                    GroupExpectedStatus::Present { gid, system, .. } => {
+                    GroupState::Present { gid, system, .. } => {
                         gid.is_some() || system.unwrap_or(false)
                     }
-                    GroupExpectedStatus::Absent => false,
+                    GroupState::Absent => false,
                 } || self.local.unwrap_or(false);
                 if unix_only {
-                    Err(RegentError::IncoherentExpectedState(format!(
+                    Err(RegentError::IncoherentDesiredState(format!(
                         "group {}: Gid, System and Local have no meaning on Windows",
                         self.name
                     )))
@@ -153,33 +150,33 @@ impl Check for GroupExpectedState {
 }
 
 /// Whether the host is Windows (feature `windows`).
-fn is_windows(host_properties: &Option<HostProperties>) -> bool {
+fn is_windows(host_facts: &Option<HostFacts>) -> bool {
     #[cfg(feature = "windows")]
-    if let Some(props) = host_properties {
+    if let Some(props) = host_facts {
         return matches!(props.os_kind(), OsKind::Windows(_));
     }
-    let _ = host_properties;
+    let _ = host_facts;
     false
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for GroupExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for GroupDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
         let local = self.local.unwrap_or(false);
 
-        let info = if is_windows(host_properties) {
-            windows_group_info(host_handler, &self.name).await
+        let info = if is_windows(host_facts) {
+            windows_group_info(transport, &self.name).await
         } else {
-            get_group_info(host_handler, &self.name).await
+            get_group_info(transport, &self.name).await
         };
         let opt_group_info = match info {
             Ok(opt_group_info) => opt_group_info,
@@ -189,18 +186,18 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for GroupExpectedState {
         let mut remediations: Vec<Remediation> = Vec::new();
 
         match &self.state {
-            GroupExpectedStatus::Absent => {
+            GroupState::Absent => {
                 if let Some(_group_info) = opt_group_info {
-                    remediations.push(Remediation::Group(GroupApiCall::from(
-                        GroupModuleInternalApiCall::Delete {
+                    remediations.push(Remediation::Group(GroupOperation::from(
+                        GroupInternalOperation::Delete {
                             groupname: self.name.clone(),
                             local,
                         },
-                        privilege.clone(),
+                        r#become.clone(),
                     )));
                 };
             }
-            GroupExpectedStatus::Present {
+            GroupState::Present {
                 gid,
                 members,
                 system,
@@ -212,12 +209,12 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for GroupExpectedState {
                         {
                             return Ok(AttributeComplianceAssessment::NonCompliant(
                                 RemediationsList::from(vec![Remediation::Group(
-                                    GroupApiCall::from(
-                                        GroupModuleInternalApiCall::ModifyGid {
+                                    GroupOperation::from(
+                                        GroupInternalOperation::ModifyGid {
                                             groupname: self.name.clone(),
                                             gid: *expected_gid,
                                         },
-                                        privilege.clone(),
+                                        r#become.clone(),
                                     ),
                                 )])
                                 .unwrap(),
@@ -232,26 +229,26 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for GroupExpectedState {
                             current_sorted.sort();
 
                             if expected_sorted != current_sorted {
-                                remediations.push(Remediation::Group(GroupApiCall::from(
-                                    GroupModuleInternalApiCall::ModifyMembers {
+                                remediations.push(Remediation::Group(GroupOperation::from(
+                                    GroupInternalOperation::ModifyMembers {
                                         groupname: self.name.clone(),
                                         members: expected_members.clone(),
                                     },
-                                    privilege.clone(),
+                                    r#become.clone(),
                                 )));
                             }
                         }
                     }
                     None => {
-                        remediations.push(Remediation::Group(GroupApiCall::from(
-                            GroupModuleInternalApiCall::Add {
+                        remediations.push(Remediation::Group(GroupOperation::from(
+                            GroupInternalOperation::Add {
                                 groupname: self.name.clone(),
                                 gid: *gid,
                                 members: members.clone(),
                                 system: system.unwrap_or(false),
                                 local,
                             },
-                            privilege.clone(),
+                            r#become.clone(),
                         )));
                     }
                 }
@@ -270,7 +267,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for GroupExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum GroupModuleInternalApiCall {
+pub enum GroupInternalOperation {
     Add {
         groupname: String,
         gid: Option<u32>,
@@ -293,19 +290,19 @@ pub enum GroupModuleInternalApiCall {
     },
 }
 
-impl std::fmt::Display for GroupModuleInternalApiCall {
+impl std::fmt::Display for GroupInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            GroupModuleInternalApiCall::Add { groupname, .. } => {
+            GroupInternalOperation::Add { groupname, .. } => {
                 write!(f, "add group {}", groupname)
             }
-            GroupModuleInternalApiCall::ModifyGid { groupname, gid } => {
+            GroupInternalOperation::ModifyGid { groupname, gid } => {
                 write!(f, "modify group {} gid to {}", groupname, gid)
             }
-            GroupModuleInternalApiCall::ModifyMembers { groupname, members } => {
+            GroupInternalOperation::ModifyMembers { groupname, members } => {
                 write!(f, "modify group {} members to {:?}", groupname, members)
             }
-            GroupModuleInternalApiCall::Delete { groupname, .. } => {
+            GroupInternalOperation::Delete { groupname, .. } => {
                 write!(f, "delete group {}", groupname)
             }
         }
@@ -313,47 +310,44 @@ impl std::fmt::Display for GroupModuleInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GroupApiCall {
-    pub api_call: GroupModuleInternalApiCall,
-    privilege: Privilege,
+pub struct GroupOperation {
+    pub operation: GroupInternalOperation,
+    r#become: Become,
 }
 
-impl GroupApiCall {
+impl GroupOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            GroupModuleInternalApiCall::Add { groupname, .. } => {
+        match &self.operation {
+            GroupInternalOperation::Add { groupname, .. } => {
                 format!("Add group {}", groupname)
             }
-            GroupModuleInternalApiCall::ModifyGid { groupname, gid } => {
+            GroupInternalOperation::ModifyGid { groupname, gid } => {
                 format!("Modify group {} GID to {}", groupname, gid)
             }
-            GroupModuleInternalApiCall::ModifyMembers { groupname, members } => {
+            GroupInternalOperation::ModifyMembers { groupname, members } => {
                 format!("Modify group {} members to {:?}", groupname, members)
             }
-            GroupModuleInternalApiCall::Delete { groupname, .. } => {
+            GroupInternalOperation::Delete { groupname, .. } => {
                 format!("Delete group {}", groupname)
             }
         }
     }
 
-    fn from(api_call: GroupModuleInternalApiCall, privilege: Privilege) -> GroupApiCall {
-        GroupApiCall {
-            api_call,
-            privilege,
+    fn from(operation: GroupInternalOperation, r#become: Become) -> GroupOperation {
+        GroupOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for GroupApiCall {
+impl Check for GroupOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        match host_facts.os_kind() {
             OsKind::Linux(_) => Ok(()),
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => Ok(()),
@@ -365,24 +359,24 @@ impl Check for GroupApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for GroupApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for GroupOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
         #[cfg(feature = "windows")]
-        if is_windows(host_properties) {
-            return windows_call(host_handler, &self.api_call).await;
+        if is_windows(host_facts) {
+            return windows_call(transport, &self.operation).await;
         }
 
-        let (cmd, privilege) = match &self.api_call {
-            GroupModuleInternalApiCall::Add {
+        let (cmd, r#become) = match &self.operation {
+            GroupInternalOperation::Add {
                 groupname,
                 gid,
                 members,
@@ -407,24 +401,23 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for GroupApiCall {
                     }
                 }
 
-                (cmds.join(" && "), &self.privilege)
+                (cmds.join(" && "), &self.r#become)
             }
-            GroupModuleInternalApiCall::ModifyGid { groupname, gid } => (
-                format!("groupmod -g {} {}", gid, groupname),
-                &self.privilege,
-            ),
-            GroupModuleInternalApiCall::ModifyMembers { groupname, members } => {
-                let current_members = match get_group_info(host_handler, groupname).await {
+            GroupInternalOperation::ModifyGid { groupname, gid } => {
+                (format!("groupmod -g {} {}", gid, groupname), &self.r#become)
+            }
+            GroupInternalOperation::ModifyMembers { groupname, members } => {
+                let current_members = match get_group_info(transport, groupname).await {
                     Ok(opt_group_info) => {
                         match opt_group_info {
                             Some(group_info) => group_info.members,
                             None => {
-                                return Ok(InternalApiCallOutcome::Failure("Failed to get current group members: group does not exist anymore".to_string()));
+                                return Ok(InternalOperationOutcome::Failure("Failed to get current group members: group does not exist anymore".to_string()));
                             }
                         }
                     }
                     Err(e) => {
-                        return Ok(InternalApiCallOutcome::Failure(format!(
+                        return Ok(InternalOperationOutcome::Failure(format!(
                             "Failed to get current group members: {}",
                             e
                         )));
@@ -452,26 +445,23 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for GroupApiCall {
                 }
 
                 if cmds.is_empty() {
-                    return Ok(InternalApiCallOutcome::Success(None));
+                    return Ok(InternalOperationOutcome::Success(None));
                 }
 
-                (cmds.join(" && "), &self.privilege)
+                (cmds.join(" && "), &self.r#become)
             }
-            GroupModuleInternalApiCall::Delete { groupname, local } => {
+            GroupInternalOperation::Delete { groupname, local } => {
                 let base = if *local { "lgroupdel" } else { "groupdel" };
-                (format!("{} {}", base, groupname), &self.privilege)
+                (format!("{} {}", base, groupname), &self.r#become)
             }
         };
 
-        let cmd_result = host_handler
-            .run_command(cmd.as_str(), privilege)
-            .await
-            .unwrap();
+        let cmd_result = transport.run_command(cmd.as_str(), r#become).await.unwrap();
 
         if cmd_result.return_code == 0 {
-            Ok(InternalApiCallOutcome::Success(None))
+            Ok(InternalOperationOutcome::Success(None))
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "RC: {}, STDOUT: {}, STDERR: {}",
                 cmd_result.return_code, cmd_result.stdout, cmd_result.stderr
             )))
@@ -486,12 +476,12 @@ struct Group {
     members: Vec<String>,
 }
 
-async fn get_group_info<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn get_group_info<Handler: Transport>(
+    transport: &mut Handler,
     groupname: &str,
 ) -> Result<Option<Group>, String> {
-    match host_handler
-        .run_command(&format!("getent group {}", groupname), &Privilege::None)
+    match transport
+        .run_command(&format!("getent group {}", groupname), &Become::None)
         .await
     {
         Ok(result) => {
@@ -547,7 +537,7 @@ mod tests {
   State: !Absent
         ";
 
-        let attributes: Vec<GroupExpectedState> = yaml_serde::from_str(raw_attributes).unwrap();
+        let attributes: Vec<GroupDesiredState> = yaml_serde::from_str(raw_attributes).unwrap();
 
         println!("{:#?}", attributes);
     }
@@ -560,8 +550,8 @@ mod proto_conv;
 /// Local group of a Windows host: `None` when it does not exist; members by
 /// account name (the `COMPUTER\` or `DOMAIN\` prefix removed).
 #[cfg(feature = "windows")]
-async fn windows_group_info<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn windows_group_info<Handler: Transport>(
+    transport: &mut Handler,
     groupname: &str,
 ) -> Result<Option<Group>, String> {
     use crate::hosts::windows::{ps_quote, run_powershell};
@@ -569,7 +559,7 @@ async fn windows_group_info<Handler: HostHandler>(
         "$g = Get-LocalGroup -Name {name} -ErrorAction SilentlyContinue\nif (-not $g) {{ exit 3 }}\nGet-LocalGroupMember -Group {name} | ForEach-Object {{ $_.Name }}",
         name = ps_quote(groupname)
     );
-    let result = run_powershell(host_handler, &script)
+    let result = run_powershell(transport, &script)
         .await
         .map_err(|e| format!("Unable to read local group {groupname}: {e:?}"))?;
     match result.return_code {
@@ -587,8 +577,8 @@ async fn windows_group_info<Handler: HostHandler>(
 }
 
 #[cfg(not(feature = "windows"))]
-async fn windows_group_info<Handler: HostHandler>(
-    _host_handler: &mut Handler,
+async fn windows_group_info<Handler: Transport>(
+    _transport: &mut Handler,
     _groupname: &str,
 ) -> Result<Option<Group>, String> {
     Err("Windows hosts need regent-sdk's windows feature".to_string())
@@ -606,13 +596,13 @@ fn windows_member_names(output: &str) -> Vec<String> {
 }
 
 #[cfg(feature = "windows")]
-async fn windows_call<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    api_call: &GroupModuleInternalApiCall,
-) -> Result<InternalApiCallOutcome, RegentError> {
+async fn windows_call<Handler: Transport>(
+    transport: &mut Handler,
+    operation: &GroupInternalOperation,
+) -> Result<InternalOperationOutcome, RegentError> {
     use crate::hosts::windows::{ps_quote, run_powershell};
-    let script = match api_call {
-        GroupModuleInternalApiCall::Add {
+    let script = match operation {
+        GroupInternalOperation::Add {
             groupname, members, ..
         } => {
             let mut lines = vec![format!(
@@ -628,20 +618,20 @@ async fn windows_call<Handler: HostHandler>(
             }
             lines.join("\n")
         }
-        GroupModuleInternalApiCall::ModifyGid { groupname, .. } => {
-            return Ok(InternalApiCallOutcome::Failure(format!(
+        GroupInternalOperation::ModifyGid { groupname, .. } => {
+            return Ok(InternalOperationOutcome::Failure(format!(
                 "group {groupname}: Windows groups have no GID"
             )));
         }
-        GroupModuleInternalApiCall::ModifyMembers { groupname, members } => {
-            let current = match windows_group_info(host_handler, groupname).await {
+        GroupInternalOperation::ModifyMembers { groupname, members } => {
+            let current = match windows_group_info(transport, groupname).await {
                 Ok(Some(group)) => group.members,
                 Ok(None) => {
-                    return Ok(InternalApiCallOutcome::Failure(format!(
+                    return Ok(InternalOperationOutcome::Failure(format!(
                         "group {groupname} does not exist anymore"
                     )));
                 }
-                Err(e) => return Ok(InternalApiCallOutcome::Failure(e)),
+                Err(e) => return Ok(InternalOperationOutcome::Failure(e)),
             };
             let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
             let mut lines = Vec::new();
@@ -664,21 +654,21 @@ async fn windows_call<Handler: HostHandler>(
                 }
             }
             if lines.is_empty() {
-                return Ok(InternalApiCallOutcome::Success(None));
+                return Ok(InternalOperationOutcome::Success(None));
             }
             lines.join("\n")
         }
-        GroupModuleInternalApiCall::Delete { groupname, .. } => {
+        GroupInternalOperation::Delete { groupname, .. } => {
             format!("Remove-LocalGroup -Name {}", ps_quote(groupname))
         }
     };
-    match run_powershell(host_handler, &script).await {
-        Ok(result) if result.return_code == 0 => Ok(InternalApiCallOutcome::Success(None)),
-        Ok(result) => Ok(InternalApiCallOutcome::Failure(format!(
+    match run_powershell(transport, &script).await {
+        Ok(result) if result.return_code == 0 => Ok(InternalOperationOutcome::Success(None)),
+        Ok(result) => Ok(InternalOperationOutcome::Failure(format!(
             "RC: {}, STDOUT: {}, STDERR: {}",
             result.return_code, result.stdout, result.stderr
         ))),
-        Err(e) => Ok(InternalApiCallOutcome::Failure(format!("{e:?}"))),
+        Err(e) => Ok(InternalOperationOutcome::Failure(format!("{e:?}"))),
     }
 }
 

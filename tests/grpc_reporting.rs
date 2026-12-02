@@ -1,5 +1,5 @@
 //! End-to-end test of the `Reporting` gRPC service (feature `grpc`): an
-//! in-process server and client exchange a RegentTaskResult and a live view.
+//! in-process server and client exchange a RegentTaskReport and a live view.
 #![cfg(feature = "grpc")]
 
 use std::sync::{Arc, Mutex};
@@ -10,22 +10,22 @@ use regent_sdk::proto::grpc::reporting::reporting_client::ReportingClient;
 use regent_sdk::proto::grpc::reporting::reporting_server::{Reporting, ReportingServer};
 use regent_sdk::proto::grpc::tonic::{self, Request, Response, Status};
 use regent_sdk::state::compliance::ManagedHostStatus;
-use regent_sdk::task::{Job, RegentTaskResult};
+use regent_sdk::task::{Mode, RegentTaskReport};
 
 #[derive(Default, Clone)]
 struct Collector {
-    received: Arc<Mutex<Vec<proto::ReportOutcomeRequest>>>,
+    received: Arc<Mutex<Vec<proto::ReportRunRequest>>>,
     live: Arc<Mutex<Vec<proto::LiveUpdate>>>,
 }
 
 #[tonic::async_trait]
 impl Reporting for Collector {
-    async fn report_outcome(
+    async fn report_run(
         &self,
-        request: Request<proto::ReportOutcomeRequest>,
-    ) -> Result<Response<proto::ReportOutcomeResponse>, Status> {
+        request: Request<proto::ReportRunRequest>,
+    ) -> Result<Response<proto::ReportRunResponse>, Status> {
         self.received.lock().unwrap().push(request.into_inner());
-        Ok(Response::new(proto::ReportOutcomeResponse::new()))
+        Ok(Response::new(proto::ReportRunResponse::new()))
     }
 
     async fn report_live(
@@ -73,38 +73,38 @@ async fn serve() -> (Collector, std::net::SocketAddr) {
 }
 
 #[tokio::test]
-async fn report_outcome_reaches_the_collector() {
+async fn report_run_reaches_the_collector() {
     let (collector, address) = serve().await;
 
     let started_at = Utc::now();
-    let result = RegentTaskResult::from(
+    let result = RegentTaskReport::from(
         "key-1".to_string(),
         "web-01".to_string(),
-        Job::Assess,
+        Mode::Assess,
         started_at,
         started_at,
-        Ok(ManagedHostStatus::already_compliant()),
+        Ok(ManagedHostStatus::compliant()),
     );
     let mut reporter = proto::ReporterInfo::new();
     reporter.set_agent("test");
     reporter.labels_mut().insert("env", "prod");
     reporter.set_source_repo("https://git.example/infra.git");
-    reporter.set_expected_state_json(r#"{"Attributes":[]}"#);
-    let mut request = proto::ReportOutcomeRequest::new();
-    request.set_result(result.to_proto());
+    reporter.set_desired_state_json(r#"{"Attributes":[]}"#);
+    let mut request = proto::ReportRunRequest::new();
+    request.set_report(result.to_proto());
     request.set_reporter(reporter);
 
     let mut client = ReportingClient::connect(format!("http://{address}"))
         .await
         .unwrap();
-    client.report_outcome(request).await.unwrap();
+    client.report_run(request).await.unwrap();
 
     let received = collector.received.lock().unwrap();
     assert_eq!(received.len(), 1);
-    let back = RegentTaskResult::from_proto(&received[0].result().to_owned()).unwrap();
+    let back = RegentTaskReport::from_proto(&received[0].report().to_owned()).unwrap();
     assert_eq!(back.idempotency_key(), "key-1");
     assert_eq!(back.host_id(), "web-01");
-    assert!(back.host_status().unwrap().is_already_compliant());
+    assert!(back.host_status().unwrap().is_compliant());
     assert_eq!(received[0].reporter().agent(), "test");
     let reporter = received[0].reporter();
     assert_eq!(
@@ -112,7 +112,7 @@ async fn report_outcome_reaches_the_collector() {
         Some("prod".to_string())
     );
     assert_eq!(reporter.source_repo(), "https://git.example/infra.git");
-    assert_eq!(reporter.expected_state_json(), r#"{"Attributes":[]}"#);
+    assert_eq!(reporter.desired_state_json(), r#"{"Attributes":[]}"#);
 }
 
 #[tokio::test]
@@ -122,7 +122,7 @@ async fn report_live_streams_batches_and_run_log_travels_with_the_outcome() {
     let update = |seq| LiveUpdate {
         run_id: "key-1".into(),
         host_id: "web-01".into(),
-        job: Job::Reach,
+        mode: Mode::Apply,
         seq,
         at: Utc::now(),
         event: LiveEvent::Output {
@@ -162,18 +162,18 @@ async fn report_live_streams_batches_and_run_log_travels_with_the_outcome() {
     let mut log = RunLog::new(0);
     log.push(update(1));
     let started_at = Utc::now();
-    let result = RegentTaskResult::from(
+    let result = RegentTaskReport::from(
         "key-1".to_string(),
         "web-01".to_string(),
-        Job::Reach,
+        Mode::Apply,
         started_at,
         started_at,
-        Ok(ManagedHostStatus::already_compliant()),
+        Ok(ManagedHostStatus::compliant()),
     );
-    let mut request = proto::ReportOutcomeRequest::new();
-    request.set_result(result.to_proto());
+    let mut request = proto::ReportRunRequest::new();
+    request.set_report(result.to_proto());
     request.set_run_log(log.to_proto());
-    client.report_outcome(request).await.unwrap();
+    client.report_run(request).await.unwrap();
     let received = collector.received.lock().unwrap();
     let back = RunLog::from_proto(&received[0].run_log().to_owned()).unwrap();
     assert_eq!(back.updates().len(), 1);

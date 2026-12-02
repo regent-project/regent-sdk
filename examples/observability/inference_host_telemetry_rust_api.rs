@@ -1,17 +1,17 @@
-use regent_sdk::Privilege;
-use regent_sdk::attribute::network::iptables::IptablesExpectedState;
-use regent_sdk::attribute::observability::fluentbit::{FluentBitConfig, FluentBitExpectedState};
-use regent_sdk::attribute::observability::node_exporter::NodeExporterExpectedState;
+use regent_sdk::Become;
+use regent_sdk::attribute::network::iptables::IptablesDesiredState;
+use regent_sdk::attribute::observability::fluentbit::{FluentBitConfig, FluentBitDesiredState};
+use regent_sdk::attribute::observability::node_exporter::NodeExporterDesiredState;
 use regent_sdk::attribute::observability::otel_collector::{
-    OtelCollectorDistribution, OtelCollectorExpectedState,
+    OtelCollectorDesiredState, OtelCollectorDistribution,
 };
-use regent_sdk::attribute::system::service::ServiceExpectedState;
-use regent_sdk::hosts::handlers::ConnectionMethod;
-use regent_sdk::hosts::handlers::ssh2::Ssh2Auth;
+use regent_sdk::attribute::system::service::ServiceDesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::Connection;
+use regent_sdk::hosts::transports::ssh2::Ssh2Auth;
 use regent_sdk::secrets::SecretReference;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
-use regent_sdk::{Attribute, ExpectedState};
+use regent_sdk::{Attribute, DesiredState};
 use std::time::Duration;
 use tracing::{error, info, warn};
 
@@ -28,7 +28,7 @@ pipeline:
       match: 'journal.*'
       host: loki.example.com
       port: 3100
-      labels: job=fluentbit, host=srv-inference
+      labels: mode=fluentbit, host=srv-inference
 "#;
 
 const OTEL_COLLECTOR_CONFIG: &str = r#"receivers:
@@ -62,7 +62,7 @@ async fn main() {
     let mut managed_host = ManagedHostBuilder::new(
         "srv-inference",
         "<host-address>",
-        Some(ConnectionMethod::Ssh2(Ssh2Auth::key(
+        Some(Connection::Ssh2(Ssh2Auth::key(
             "inference",
             SecretReference::from_provider("<ssh-private-key-path>", &file),
         ))),
@@ -74,70 +74,70 @@ async fn main() {
     assert!(managed_host.connect().await.is_ok());
 
     // Metrics: Node Exporter, with a textfile directory where the inference jobs drop *.prom files
-    let node_exporter = NodeExporterExpectedState::present("1.12.1".parse().unwrap())
+    let node_exporter = NodeExporterDesiredState::present("1.12.1".parse().unwrap())
         .with_enabled_collectors(&["systemd", "processes"])
         .with_disabled_collectors(&["wifi"])
         .with_textfile_directory("/var/lib/node_exporter/textfile");
 
     // Logs: Fluent Bit forwards the journal to Loki
-    let fluentbit = FluentBitExpectedState::present()
+    let fluentbit = FluentBitDesiredState::present()
         .with_version("4.0.3".parse().unwrap())
         .with_config(FluentBitConfig::yaml(FLUENTBIT_CONFIG));
 
     // Traces: the OpenTelemetry Collector receives the OTLP spans of the inference server
-    let otel_collector = OtelCollectorExpectedState::present(
+    let otel_collector = OtelCollectorDesiredState::present(
         OtelCollectorDistribution::Contrib,
         "0.164.0".parse().unwrap(),
     )
     .with_config(OTEL_COLLECTOR_CONFIG);
 
-    let expected_state = ExpectedState::new()
+    let desired_state = DesiredState::new()
         .with_attribute(Attribute::node_exporter(
             node_exporter,
-            Privilege::WithSudo,
+            Become::Sudo,
             Some("Node Exporter exposes the host metrics".to_string()),
         ))
         .with_attribute(Attribute::service(
-            ServiceExpectedState::started_and_enabled("node_exporter"),
-            Privilege::WithSudo,
+            ServiceDesiredState::started_and_enabled("node_exporter"),
+            Become::Sudo,
             Some("Node Exporter runs".to_string()),
         ))
         .with_attribute(Attribute::iptables(
-            IptablesExpectedState::allow_tcp_port(9100, Some(1)),
-            Privilege::WithSudo,
+            IptablesDesiredState::allow_tcp_port(9100, Some(1)),
+            Become::Sudo,
             Some("Prometheus can scrape the Node Exporter".to_string()),
         ))
         .with_attribute(
             Attribute::fluentbit(
                 fluentbit,
-                Privilege::WithSudo,
+                Become::Sudo,
                 Some("Fluent Bit ships the journal to Loki".to_string()),
             )
             .with_timeout(Duration::from_secs(900)),
         )
         .with_attribute(Attribute::service(
-            ServiceExpectedState::started_and_enabled("fluent-bit"),
-            Privilege::WithSudo,
+            ServiceDesiredState::started_and_enabled("fluent-bit"),
+            Become::Sudo,
             Some("Fluent Bit runs".to_string()),
         ))
         .with_attribute(
             Attribute::otel_collector(
                 otel_collector,
-                Privilege::WithSudo,
+                Become::Sudo,
                 Some("The OpenTelemetry Collector forwards the inference traces".to_string()),
             )
             .with_timeout(Duration::from_secs(900)),
         )
         .with_attribute(Attribute::service(
-            ServiceExpectedState::started_and_enabled("otelcol-contrib"),
-            Privilege::WithSudo,
+            ServiceDesiredState::started_and_enabled("otelcol-contrib"),
+            Become::Sudo,
             Some("The OpenTelemetry Collector runs".to_string()),
         ))
         .build();
 
-    match managed_host.assess_compliance(&expected_state, true).await {
+    match managed_host.assess_compliance(&desired_state, true).await {
         Ok(compliance_status) => {
-            if compliance_status.is_already_compliant() {
+            if compliance_status.is_compliant() {
                 info!("Congratulations, host is already compliant !");
             } else {
                 warn!(
@@ -145,16 +145,16 @@ async fn main() {
                     compliance_status.all_remediations()
                 );
 
-                // If not, try once to reach compliance
-                match managed_host.reach_compliance(&expected_state).await {
+                // If not, try once to apply the desired state
+                match managed_host.apply_desired_state(&desired_state).await {
                     Ok(outcome) => {
-                        info!(
-                            "Try reach compliance outcome : {:#?}",
-                            outcome.actions_taken()
-                        );
+                        info!("Apply outcome : {:#?}", outcome.changes());
                     }
                     Err(error_detail) => {
-                        error!("Unable to try to reach compliance : {:#?}", error_detail);
+                        error!(
+                            "Unable to try to apply the desired state : {:#?}",
+                            error_detail
+                        );
                     }
                 }
             }

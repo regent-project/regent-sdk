@@ -1,4 +1,4 @@
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
 use tracing::{error, info, warn};
@@ -14,7 +14,7 @@ async fn main() {
     let host_description = r#"---
 Id: srv-inference
 Endpoint: <host-address>
-HostConnectionMethod: !Ssh2
+Connection: !Ssh2
   AuthMethod: !Key
     Username: inference
     Key:
@@ -30,16 +30,16 @@ HostConnectionMethod: !Ssh2
 
     assert!(managed_host.connect().await.is_ok());
 
-    let expected_state_description = r#"---
+    let desired_state_description = r#"---
 Attributes:
   - Name: NVIDIA driver is installed
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !NvidiaDriver
       State: !Present
         KernelModules: !Proprietary 580
     Timeout: 1h
   - Name: Ollama is installed with the Qwen2.5 1.5B model
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Ollama
       State: Present
       ApiConfig:
@@ -49,14 +49,14 @@ Attributes:
           State: Present
     Timeout: 30m
   - Name: Ollama service is running and enabled at boot
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Service
       Name: ollama
       State: Started
       Enabled: true
     Timeout: 5m
   - Name: Port is open
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Iptables
       State: Present
       Action:
@@ -72,7 +72,7 @@ Attributes:
         Target: Accept
     Timeout: 5m
   - Name: Docker storage has at least 5% free on /var/lib/docker
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Storage
       Target: !MountPoint /var/lib/docker
       Threshold: !PercentUsed 95
@@ -82,11 +82,11 @@ Attributes:
     Timeout: 5m
 "#;
 
-    let expected_state = ExpectedState::from_raw_yaml(expected_state_description).unwrap();
+    let desired_state = DesiredState::from_raw_yaml(desired_state_description).unwrap();
 
-    match managed_host.assess_compliance(&expected_state, true).await {
+    match managed_host.assess_compliance(&desired_state, true).await {
         Ok(compliance_status) => {
-            if compliance_status.is_already_compliant() {
+            if compliance_status.is_compliant() {
                 info!("Congratulations, host is already compliant !");
             } else {
                 warn!(
@@ -94,16 +94,16 @@ Attributes:
                     compliance_status.all_remediations()
                 );
 
-                // If not, try once to reach compliance
-                match managed_host.reach_compliance(&expected_state).await {
+                // If not, try once to apply the desired state
+                match managed_host.apply_desired_state(&desired_state).await {
                     Ok(outcome) => {
-                        info!(
-                            "Try reach compliance outcome : {:#?}",
-                            outcome.actions_taken()
-                        );
+                        info!("Apply outcome : {:#?}", outcome.changes());
                     }
                     Err(error_detail) => {
-                        error!("Unable to try to reach compliance : {:#?}", error_detail);
+                        error!(
+                            "Unable to try to apply the desired state : {:#?}",
+                            error_detail
+                        );
                     }
                 }
             }

@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for HostnameApiCall {
-    type Out = crate::proto::HostnameApiCall;
+impl crate::proto::convert::IntoProtoValue for HostnameOperation {
+    type Out = crate::proto::HostnameOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::HostnameApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::HostnameOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for HostnameApiCall {
-    type In = ::protobuf::View<'a, crate::proto::HostnameApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for HostnameOperation {
+    type In = ::protobuf::View<'a, crate::proto::HostnameOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "HostnameApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "HostnameOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "HostnameApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "HostnameOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for HostnameApiCall {
+impl crate::proto::convert::ProtoSample for HostnameOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,19 +56,19 @@ impl crate::proto::convert::ProtoSample for HostnameApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_hostname_api_call() {
-    for sample in <HostnameApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_hostname_operation() {
+    for sample in <HostnameOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for HostnameModuleInternalApiCall {
-    type Out = crate::proto::HostnameModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for HostnameInternalOperation {
+    type Out = crate::proto::HostnameInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::HostnameModuleInternalApiCall::new();
+        let mut m = crate::proto::HostnameInternalOperation::new();
         match self {
             Self::SetHostname { name, method } => {
-                let mut c = crate::proto::HostnameModuleInternalApiCall_SetHostname::new();
+                let mut c = crate::proto::HostnameInternalOperation_SetHostname::new();
                 c.set_name(::std::clone::Clone::clone(name));
                 c.set_method(crate::proto::convert::IntoProtoValue::into_proto_value(
                     method,
@@ -80,9 +80,9 @@ impl crate::proto::convert::IntoProtoValue for HostnameModuleInternalApiCall {
     }
 }
 
-impl HostnameModuleInternalApiCall {
+impl HostnameInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::HostnameModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::HostnameInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.set_hostname_opt() {
             return ::std::result::Result::Ok(Self::SetHostname {
@@ -90,26 +90,26 @@ impl HostnameModuleInternalApiCall {
                 method: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.method_opt(),
-                        "HostnameModuleInternalApiCall_SetHostname.method",
+                        "HostnameInternalOperation_SetHostname.method",
                     )?,
                 )?,
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "HostnameModuleInternalApiCall",
+            "HostnameInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for HostnameModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::HostnameModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for HostnameInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::HostnameInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for HostnameModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for HostnameInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::SetHostname {
@@ -122,9 +122,8 @@ impl crate::proto::convert::ProtoSample for HostnameModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_hostname_module_internal_api_call() {
-    for sample in
-        <HostnameModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+fn proto_roundtrip_hostname_internal_operation() {
+    for sample in <HostnameInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

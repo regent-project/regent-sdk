@@ -1,6 +1,6 @@
 //! NVIDIA Container Toolkit attribute
 //!
-//! This module provides the `NvidiaContainerToolkitExpectedState` type for installing the
+//! This module provides the `NvidiaContainerToolkitDesiredState` type for installing the
 //! [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 //! from NVIDIA's repository (`https://nvidia.github.io/libnvidia-container/stable/`) and setting up
 //! what GPU containers need on the host: the `nvidia` runtime of Docker, containerd and CRI-O,
@@ -13,7 +13,7 @@
 //! **Compatible OS:** Linux distributions based on `apt-get`, `dnf` or `zypper` (detected from
 //! `/etc/os-release` at assessment time, like the `NvidiaDriver` attribute).
 //!
-//! **Privilege:** installing packages and configuring the engines needs root, use `!WithSudo`.
+//! **Become:** installing packages and configuring the engines needs root, use `!Sudo`.
 //! Rootless Docker (`~/.config/docker/daemon.json`) is not managed.
 //!
 //! The NVIDIA driver itself is managed by the [`NvidiaDriver`](super::nvidia_driver) attribute:
@@ -72,20 +72,20 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::gpu::nvidia_container_toolkit::{
-//!     NvidiaContainerToolkitConfig, NvidiaContainerToolkitExpectedState,
+//!     NvidiaContainerToolkitConfig, NvidiaContainerToolkitDesiredState,
 //! };
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn gpu_containers() -> Result<ExpectedState, RegentError> {
+//! fn gpu_containers() -> Result<DesiredState, RegentError> {
 //!     let config = NvidiaContainerToolkitConfig::new()
 //!         .with_version("1.20.1-1".parse()?)?
 //!         .with_docker_runtime() // | with_containerd_runtime() | with_crio_runtime()
 //!         .with_automatic_cdi()?; // toolkit 1.18+ | with_static_cdi()
 //!
-//!     Ok(ExpectedState::new()
+//!     Ok(DesiredState::new()
 //!         .with_attribute(Attribute::nvidia_container_toolkit(
-//!             NvidiaContainerToolkitExpectedState::present(config),
-//!             Privilege::WithSudo,
+//!             NvidiaContainerToolkitDesiredState::present(config),
+//!             Become::Sudo,
 //!             None,
 //!         ))
 //!         .build())
@@ -97,7 +97,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: NVIDIA Container Toolkit must be installed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !NvidiaContainerToolkit
 //!       State: !Present
 //!         Version: 1.20.1-1                # optional, pins the toolkit packages
@@ -110,7 +110,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: GPUs must be available to Podman
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !NvidiaContainerToolkit
 //!       State: !Present
 //!         Cdi: Static
@@ -121,21 +121,21 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: NVIDIA Container Toolkit must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !NvidiaContainerToolkit
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::attribute::container::container_spec::quoted_command;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
@@ -183,7 +183,7 @@ const CDI_REFRESH_SERVICE_UNIT: &str = "nvidia-cdi-refresh.service";
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct NvidiaContainerToolkitExpectedState {
+pub struct NvidiaContainerToolkitDesiredState {
     state: NvidiaContainerToolkitState,
 }
 
@@ -196,7 +196,7 @@ pub enum NvidiaContainerToolkitState {
     Absent,
 }
 
-impl NvidiaContainerToolkitExpectedState {
+impl NvidiaContainerToolkitDesiredState {
     pub fn present(config: NvidiaContainerToolkitConfig) -> Self {
         Self {
             state: NvidiaContainerToolkitState::Present(Box::new(config)),
@@ -299,7 +299,7 @@ impl NvidiaContainerToolkitConfig {
         if let (Some(CdiMode::Automatic), Some(version)) = (&self.cdi, &self.version)
             && !version.has_automatic_cdi_refresh()
         {
-            return Err(RegentError::IncoherentExpectedState(format!(
+            return Err(RegentError::IncoherentDesiredState(format!(
                 "Cdi: Automatic needs the nvidia-cdi-refresh units of the toolkit 1.18.0 or later, but Version is {}: use Cdi: Static",
                 version
             )));
@@ -428,7 +428,7 @@ impl TryFrom<String> for ToolkitVersion {
 
     fn try_from(text: String) -> Result<Self, Self::Error> {
         let invalid = || {
-            RegentError::IncoherentExpectedState(format!(
+            RegentError::IncoherentDesiredState(format!(
                 "Invalid NVIDIA Container Toolkit version {:?}: expected <major>.<minor>.<patch>-<release> such as 1.20.1-1",
                 text
             ))
@@ -547,40 +547,35 @@ impl ToolkitVersion {
     }
 }
 
-async fn setup_repository<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn setup_repository<Handler: Transport>(
+    transport: &mut Handler,
     family: PackageFamily,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     if family != PackageFamily::Apt {
         return add_repo_file(
-            host_handler,
+            transport,
             family,
             RPM_REPO_URL,
             "nvidia-container-toolkit.repo",
-            privilege,
+            r#become,
         )
         .await;
     }
-    let tmp = match make_temp_dir(host_handler, privilege).await? {
+    let tmp = match make_temp_dir(transport, r#become).await? {
         Ok(tmp) => tmp,
         Err(failure) => return Ok(failure),
     };
     let key = format!("{}/gpgkey", tmp);
     let list = format!("{}/list", tmp);
-    let mut outcome = download(host_handler, GPG_KEY_URL, &key, privilege).await;
+    let mut outcome = download(transport, GPG_KEY_URL, &key, r#become).await;
     if is_success(&outcome) {
-        outcome = download(host_handler, APT_LIST_URL, &list, privilege).await;
+        outcome = download(transport, APT_LIST_URL, &list, r#become).await;
     }
     if is_success(&outcome) {
-        outcome = run_steps(
-            host_handler,
-            &apt_repository_commands(&key, &list),
-            privilege,
-        )
-        .await;
+        outcome = run_steps(transport, &apt_repository_commands(&key, &list), r#become).await;
     }
-    remove_temp_dir(host_handler, &tmp, privilege).await;
+    remove_temp_dir(transport, &tmp, r#become).await;
     Ok(outcome)
 }
 
@@ -612,74 +607,67 @@ fn driver_not_loaded_message() -> String {
     "The NVIDIA driver is not loaded: the CDI specification can't be generated (install and load it first, see the NvidiaDriver attribute)".to_string()
 }
 
-impl Timeout for NvidiaContainerToolkitExpectedState {
+impl Timeout for NvidiaContainerToolkitDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(600)
     }
 }
 
-impl Check for NvidiaContainerToolkitExpectedState {
+impl Check for NvidiaContainerToolkitDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         // Every value is validated when its type is built: an existing
-        // NvidiaContainerToolkitExpectedState is valid
+        // NvidiaContainerToolkitDesiredState is valid
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaContainerToolkitExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for NvidiaContainerToolkitDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let Some(family) = host_package_family(host_handler, privilege).await? else {
+        let Some(family) = host_package_family(transport, r#become).await? else {
             return Ok(AttributeComplianceAssessment::NonCompliantFatal(
                 "the distribution (/etc/os-release) is not based on apt-get, dnf or zypper: the NVIDIA Container Toolkit can't be installed".to_string(),
             ));
         };
 
         let mut remediations: Vec<Remediation> = Vec::new();
-        let mut push = |api_call: NvidiaContainerToolkitInternalApiCall| {
+        let mut push = |operation: NvidiaContainerToolkitInternalOperation| {
             remediations.push(Remediation::NvidiaContainerToolkit(
-                NvidiaContainerToolkitApiCall::from(api_call, privilege.clone()),
+                NvidiaContainerToolkitOperation::from(operation, r#become.clone()),
             ));
         };
 
-        let installed =
-            installed_packages(host_handler, family, &TOOLKIT_PACKAGES, privilege).await?;
+        let installed = installed_packages(transport, family, &TOOLKIT_PACKAGES, r#become).await?;
 
         match &self.state {
             NvidiaContainerToolkitState::Absent => {
                 if !installed.is_empty() {
-                    push(NvidiaContainerToolkitInternalApiCall::RemovePackages {
+                    push(NvidiaContainerToolkitInternalOperation::RemovePackages {
                         family,
                         packages: installed.into_keys().collect(),
                     });
                 }
             }
             NvidiaContainerToolkitState::Present(config) => {
-                if !is_repository_configured(
-                    host_handler,
-                    family,
-                    REPOSITORY_URL_FRAGMENT,
-                    privilege,
-                )
-                .await?
+                if !is_repository_configured(transport, family, REPOSITORY_URL_FRAGMENT, r#become)
+                    .await?
                 {
-                    push(NvidiaContainerToolkitInternalApiCall::AddRepository(family));
+                    push(NvidiaContainerToolkitInternalOperation::AddRepository(
+                        family,
+                    ));
                 }
 
                 let installed_version = installed.get(TOOLKIT_PACKAGES[0]);
@@ -692,7 +680,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaContainerToolkitE
                 };
                 let is_installing = !upgrades.is_empty() || !downgrades.is_empty();
                 if is_installing {
-                    push(NvidiaContainerToolkitInternalApiCall::Install {
+                    push(NvidiaContainerToolkitInternalOperation::Install {
                         family,
                         version: config.version.clone(),
                         upgrades,
@@ -701,28 +689,27 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaContainerToolkitE
                 }
 
                 for runtime in &config.runtimes {
-                    let result = query(host_handler, &runtime.config_command(), privilege).await?;
+                    let result = query(transport, &runtime.config_command(), r#become).await?;
                     if !runtime.has_nvidia_runtime(&result.stdout) {
-                        push(NvidiaContainerToolkitInternalApiCall::ConfigureRuntime(
+                        push(NvidiaContainerToolkitInternalOperation::ConfigureRuntime(
                             *runtime,
                         ));
                     }
                 }
 
                 if let Some(cdi) = config.cdi {
-                    let driver_version = loaded_driver(host_handler, privilege)
+                    let driver_version = loaded_driver(transport, r#become)
                         .await?
                         .map(|driver| driver.version);
                     let spec = query(
-                        host_handler,
+                        transport,
                         &quoted_command(&["cat", cdi.spec_path()]),
-                        privilege,
+                        r#become,
                     )
                     .await?;
                     let is_spec_current = spec.return_code == 0
                         && is_cdi_spec_current(&spec.stdout, driver_version.as_deref());
-                    let refresh =
-                        unit_state(host_handler, CDI_REFRESH_PATH_UNIT, privilege).await?;
+                    let refresh = unit_state(transport, CDI_REFRESH_PATH_UNIT, r#become).await?;
 
                     match cdi {
                         CdiMode::Automatic => {
@@ -740,24 +727,24 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaContainerToolkitE
                                 UnitEnablement::Enabled | UnitEnablement::Static
                             );
                             if !(is_refresh_enabled && refresh.active && is_spec_current) {
-                                push(NvidiaContainerToolkitInternalApiCall::RefreshCdiSpec);
+                                push(NvidiaContainerToolkitInternalOperation::RefreshCdiSpec);
                             }
                         }
                         CdiMode::Static => {
                             let automatic_spec = query(
-                                host_handler,
+                                transport,
                                 &quoted_command(&["test", "-e", AUTOMATIC_CDI_SPEC]),
-                                privilege,
+                                r#become,
                             )
                             .await?;
                             if refresh.enablement == UnitEnablement::Enabled
                                 || refresh.active
                                 || automatic_spec.return_code == 0
                             {
-                                push(NvidiaContainerToolkitInternalApiCall::DisableCdiRefresh);
+                                push(NvidiaContainerToolkitInternalOperation::DisableCdiRefresh);
                             }
                             if !is_spec_current {
-                                push(NvidiaContainerToolkitInternalApiCall::GenerateCdiSpec);
+                                push(NvidiaContainerToolkitInternalOperation::GenerateCdiSpec);
                             }
                         }
                     }
@@ -777,7 +764,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaContainerToolkitE
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum NvidiaContainerToolkitInternalApiCall {
+pub enum NvidiaContainerToolkitInternalOperation {
     /// Configure the NVIDIA Container Toolkit repository
     AddRepository(PackageFamily),
     /// Install the toolkit: the latest one, or its packages pinned to `version` (upgraded or
@@ -803,18 +790,18 @@ pub enum NvidiaContainerToolkitInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NvidiaContainerToolkitApiCall {
-    pub api_call: NvidiaContainerToolkitInternalApiCall,
-    privilege: Privilege,
+pub struct NvidiaContainerToolkitOperation {
+    pub operation: NvidiaContainerToolkitInternalOperation,
+    r#become: Become,
 }
 
-impl NvidiaContainerToolkitApiCall {
+impl NvidiaContainerToolkitOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            NvidiaContainerToolkitInternalApiCall::AddRepository(family) => {
+        match &self.operation {
+            NvidiaContainerToolkitInternalOperation::AddRepository(family) => {
                 format!("Add the NVIDIA Container Toolkit repository ({})", family)
             }
-            NvidiaContainerToolkitInternalApiCall::Install {
+            NvidiaContainerToolkitInternalOperation::Install {
                 version: Some(version),
                 upgrades,
                 downgrades,
@@ -833,44 +820,44 @@ impl NvidiaContainerToolkitApiCall {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-            NvidiaContainerToolkitInternalApiCall::Install { version: None, .. } => {
+            NvidiaContainerToolkitInternalOperation::Install { version: None, .. } => {
                 "Install the NVIDIA Container Toolkit".to_string()
             }
-            NvidiaContainerToolkitInternalApiCall::RemovePackages { packages, .. } => {
+            NvidiaContainerToolkitInternalOperation::RemovePackages { packages, .. } => {
                 format!("Remove {}", packages.join(", "))
             }
-            NvidiaContainerToolkitInternalApiCall::ConfigureRuntime(runtime) => format!(
+            NvidiaContainerToolkitInternalOperation::ConfigureRuntime(runtime) => format!(
                 "Configure the nvidia runtime of {} and restart it if running",
                 runtime
             ),
-            NvidiaContainerToolkitInternalApiCall::RefreshCdiSpec => format!(
+            NvidiaContainerToolkitInternalOperation::RefreshCdiSpec => format!(
                 "Enable the automatic CDI specification refresh and regenerate {}",
                 AUTOMATIC_CDI_SPEC
             ),
-            NvidiaContainerToolkitInternalApiCall::DisableCdiRefresh => format!(
+            NvidiaContainerToolkitInternalOperation::DisableCdiRefresh => format!(
                 "Disable the automatic CDI specification refresh and remove {}",
                 AUTOMATIC_CDI_SPEC
             ),
-            NvidiaContainerToolkitInternalApiCall::GenerateCdiSpec => {
+            NvidiaContainerToolkitInternalOperation::GenerateCdiSpec => {
                 format!("Generate the CDI specification {}", STATIC_CDI_SPEC)
             }
         }
     }
 
     fn from(
-        api_call: NvidiaContainerToolkitInternalApiCall,
-        privilege: Privilege,
-    ) -> NvidiaContainerToolkitApiCall {
-        NvidiaContainerToolkitApiCall {
-            api_call,
-            privilege,
+        operation: NvidiaContainerToolkitInternalOperation,
+        r#become: Become,
+    ) -> NvidiaContainerToolkitOperation {
+        NvidiaContainerToolkitOperation {
+            operation,
+            r#become,
         }
     }
 
     /// Commands of the remediations which don't need to inspect the host
     fn commands(&self) -> Vec<String> {
-        match &self.api_call {
-            NvidiaContainerToolkitInternalApiCall::Install {
+        match &self.operation {
+            NvidiaContainerToolkitInternalOperation::Install {
                 family,
                 version,
                 upgrades,
@@ -897,15 +884,15 @@ impl NvidiaContainerToolkitApiCall {
                 }
                 commands
             }
-            NvidiaContainerToolkitInternalApiCall::RemovePackages { family, packages } => {
+            NvidiaContainerToolkitInternalOperation::RemovePackages { family, packages } => {
                 vec![family.remove_command(packages)]
             }
-            NvidiaContainerToolkitInternalApiCall::RefreshCdiSpec => vec![
+            NvidiaContainerToolkitInternalOperation::RefreshCdiSpec => vec![
                 quoted_command(&["systemctl", "enable", "--now", CDI_REFRESH_PATH_UNIT]),
                 quoted_command(&["systemctl", "enable", CDI_REFRESH_SERVICE_UNIT]),
                 quoted_command(&["systemctl", "restart", CDI_REFRESH_SERVICE_UNIT]),
             ],
-            NvidiaContainerToolkitInternalApiCall::GenerateCdiSpec => vec![
+            NvidiaContainerToolkitInternalOperation::GenerateCdiSpec => vec![
                 quoted_command(&["mkdir", "-p", "/etc/cdi"]),
                 quoted_command(&[
                     "nvidia-ctk",
@@ -914,92 +901,91 @@ impl NvidiaContainerToolkitApiCall {
                     &format!("--output={}", STATIC_CDI_SPEC),
                 ]),
             ],
-            NvidiaContainerToolkitInternalApiCall::AddRepository(_)
-            | NvidiaContainerToolkitInternalApiCall::ConfigureRuntime(_)
-            | NvidiaContainerToolkitInternalApiCall::DisableCdiRefresh => Vec::new(),
+            NvidiaContainerToolkitInternalOperation::AddRepository(_)
+            | NvidiaContainerToolkitInternalOperation::ConfigureRuntime(_)
+            | NvidiaContainerToolkitInternalOperation::DisableCdiRefresh => Vec::new(),
         }
     }
 }
 
-impl Timeout for NvidiaContainerToolkitApiCall {
+impl Timeout for NvidiaContainerToolkitOperation {
     fn default_timeout(&self) -> Duration {
-        match &self.api_call {
-            NvidiaContainerToolkitInternalApiCall::Install { .. }
-            | NvidiaContainerToolkitInternalApiCall::AddRepository(_) => Duration::from_secs(600),
+        match &self.operation {
+            NvidiaContainerToolkitInternalOperation::Install { .. }
+            | NvidiaContainerToolkitInternalOperation::AddRepository(_) => Duration::from_secs(600),
             _ => Duration::from_secs(300),
         }
     }
 }
 
-impl Check for NvidiaContainerToolkitApiCall {
+impl Check for NvidiaContainerToolkitOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for NvidiaContainerToolkitApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for NvidiaContainerToolkitOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let privilege = &self.privilege;
-        match &self.api_call {
-            NvidiaContainerToolkitInternalApiCall::AddRepository(family) => {
-                return setup_repository(host_handler, *family, privilege).await;
+        let r#become = &self.r#become;
+        match &self.operation {
+            NvidiaContainerToolkitInternalOperation::AddRepository(family) => {
+                return setup_repository(transport, *family, r#become).await;
             }
-            NvidiaContainerToolkitInternalApiCall::ConfigureRuntime(runtime) => {
-                return configure_runtime(host_handler, *runtime, privilege).await;
+            NvidiaContainerToolkitInternalOperation::ConfigureRuntime(runtime) => {
+                return configure_runtime(transport, *runtime, r#become).await;
             }
-            NvidiaContainerToolkitInternalApiCall::DisableCdiRefresh => {
-                return disable_cdi_refresh(host_handler, privilege).await;
+            NvidiaContainerToolkitInternalOperation::DisableCdiRefresh => {
+                return disable_cdi_refresh(transport, r#become).await;
             }
             _ => {}
         }
-        let cdi_mode = match &self.api_call {
-            NvidiaContainerToolkitInternalApiCall::RefreshCdiSpec => Some(CdiMode::Automatic),
-            NvidiaContainerToolkitInternalApiCall::GenerateCdiSpec => Some(CdiMode::Static),
+        let cdi_mode = match &self.operation {
+            NvidiaContainerToolkitInternalOperation::RefreshCdiSpec => Some(CdiMode::Automatic),
+            NvidiaContainerToolkitInternalOperation::GenerateCdiSpec => Some(CdiMode::Static),
             _ => None,
         };
 
         let Some(cdi_mode) = cdi_mode else {
-            return Ok(run_steps(host_handler, &self.commands(), privilege).await);
+            return Ok(run_steps(transport, &self.commands(), r#become).await);
         };
 
         // A CDI specification generated without driver would be empty
-        let Some(driver) = loaded_driver(host_handler, privilege).await? else {
-            return Ok(InternalApiCallOutcome::Failure(driver_not_loaded_message()));
+        let Some(driver) = loaded_driver(transport, r#become).await? else {
+            return Ok(InternalOperationOutcome::Failure(
+                driver_not_loaded_message(),
+            ));
         };
-        let outcome = run_steps(host_handler, &self.commands(), privilege).await;
-        if let InternalApiCallOutcome::Failure(_) = outcome {
+        let outcome = run_steps(transport, &self.commands(), r#become).await;
+        if let InternalOperationOutcome::Failure(_) = outcome {
             return Ok(outcome);
         }
         let spec = query(
-            host_handler,
+            transport,
             &quoted_command(&["cat", cdi_mode.spec_path()]),
-            privilege,
+            r#become,
         )
         .await?;
         if spec.return_code == 0 && is_cdi_spec_current(&spec.stdout, Some(&driver.version)) {
-            Ok(InternalApiCallOutcome::Success(Some(format!(
+            Ok(InternalOperationOutcome::Success(Some(format!(
                 "CDI specification {} generated for driver {}",
                 cdi_mode.spec_path(),
                 driver.version
             ))))
         } else {
-            Ok(InternalApiCallOutcome::Failure(format!(
+            Ok(InternalOperationOutcome::Failure(format!(
                 "{} doesn't declare the GPUs of driver {} after its generation",
                 cdi_mode.spec_path(),
                 driver.version
@@ -1010,47 +996,47 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for NvidiaContainerToolkitAp
 
 /// `nvidia-ctk runtime configure`, then restart the engine if it is running (a missing engine
 /// keeps the configuration for when it is installed)
-async fn configure_runtime<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn configure_runtime<Handler: Transport>(
+    transport: &mut Handler,
     runtime: ContainerRuntime,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     let outcome = run_step(
-        host_handler,
+        transport,
         &quoted_command(&[
             "nvidia-ctk",
             "runtime",
             "configure",
             &format!("--runtime={}", runtime.ctk_name()),
         ]),
-        privilege,
+        r#become,
     )
     .await;
     if !is_success(&outcome) {
         return Ok(outcome);
     }
-    if !unit_state(host_handler, runtime.service(), privilege)
+    if !unit_state(transport, runtime.service(), r#become)
         .await?
         .active
     {
         return Ok(outcome);
     }
     Ok(run_step(
-        host_handler,
+        transport,
         &quoted_command(&["systemctl", "restart", runtime.service()]),
-        privilege,
+        r#become,
     )
     .await)
 }
 
 /// Disable and stop the nvidia-cdi-refresh units, then remove the specification they generated
-async fn disable_cdi_refresh<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+async fn disable_cdi_refresh<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     let mut commands = Vec::new();
     for unit in [CDI_REFRESH_PATH_UNIT, CDI_REFRESH_SERVICE_UNIT] {
-        let state = unit_state(host_handler, unit, privilege).await?;
+        let state = unit_state(transport, unit, r#become).await?;
         if state.enablement == UnitEnablement::Enabled {
             commands.push(quoted_command(&["systemctl", "disable", unit]));
         }
@@ -1059,7 +1045,7 @@ async fn disable_cdi_refresh<Handler: HostHandler>(
         }
     }
     commands.push(quoted_command(&["rm", "-f", AUTOMATIC_CDI_SPEC]));
-    Ok(run_steps(host_handler, &commands, privilege).await)
+    Ok(run_steps(transport, &commands, r#become).await)
 }
 
 #[cfg(test)]
@@ -1076,15 +1062,15 @@ State: !Present
     }
 
     fn full_config() -> NvidiaContainerToolkitConfig {
-        let state: NvidiaContainerToolkitExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: NvidiaContainerToolkitDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         match state.state {
             NvidiaContainerToolkitState::Present(config) => *config,
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
     fn rejection(raw: &str) -> String {
-        match yaml_serde::from_str::<NvidiaContainerToolkitExpectedState>(raw) {
+        match yaml_serde::from_str::<NvidiaContainerToolkitDesiredState>(raw) {
             Ok(state) => panic!("should be rejected: {}\nparsed as {:?}", raw, state),
             Err(error) => error.to_string(),
         }
@@ -1106,15 +1092,15 @@ State: !Present
     Version: 1.17.8-1
     Runtimes: [Docker]
 ";
-        let states: Vec<NvidiaContainerToolkitExpectedState> = yaml_serde::from_str(raw).unwrap();
-        assert_eq!(states[0], NvidiaContainerToolkitExpectedState::absent());
+        let states: Vec<NvidiaContainerToolkitDesiredState> = yaml_serde::from_str(raw).unwrap();
+        assert_eq!(states[0], NvidiaContainerToolkitDesiredState::absent());
         assert_eq!(
             states[1],
-            NvidiaContainerToolkitExpectedState::present(NvidiaContainerToolkitConfig::new())
+            NvidiaContainerToolkitDesiredState::present(NvidiaContainerToolkitConfig::new())
         );
         assert_eq!(
             states[2],
-            NvidiaContainerToolkitExpectedState::present(
+            NvidiaContainerToolkitDesiredState::present(
                 NvidiaContainerToolkitConfig::new()
                     .with_cdi(CdiMode::Static)
                     .unwrap()
@@ -1122,7 +1108,7 @@ State: !Present
         );
         assert_eq!(
             states[3],
-            NvidiaContainerToolkitExpectedState::present(
+            NvidiaContainerToolkitDesiredState::present(
                 NvidiaContainerToolkitConfig::new()
                     .with_version("1.17.8-1".parse().unwrap())
                     .unwrap()
@@ -1135,10 +1121,10 @@ State: !Present
     fn serialization_round_trip_preserves_state() {
         // Templating (Attribute::consider_context) relies on a JSON round trip
         for raw in [full_yaml(), "State: Absent\n", "State: !Present {}\n"] {
-            let state: NvidiaContainerToolkitExpectedState = yaml_serde::from_str(raw).unwrap();
+            let state: NvidiaContainerToolkitDesiredState = yaml_serde::from_str(raw).unwrap();
             let json = serde_json::to_string(&state).unwrap();
             assert_eq!(
-                serde_json::from_str::<NvidiaContainerToolkitExpectedState>(&json).unwrap(),
+                serde_json::from_str::<NvidiaContainerToolkitDesiredState>(&json).unwrap(),
                 state,
                 "{}",
                 json
@@ -1311,10 +1297,9 @@ State: !Present
 
     #[test]
     fn remediation_commands_are_quoted() {
-        let api_call =
-            |api_call| NvidiaContainerToolkitApiCall::from(api_call, Privilege::WithSudo);
+        let operation = |operation| NvidiaContainerToolkitOperation::from(operation, Become::Sudo);
         assert_eq!(
-            api_call(NvidiaContainerToolkitInternalApiCall::Install {
+            operation(NvidiaContainerToolkitInternalOperation::Install {
                 family: PackageFamily::Zypper,
                 version: Some("1.20.1-1".parse().unwrap()),
                 upgrades: vec!["nvidia-container-toolkit".to_string()],
@@ -1327,7 +1312,7 @@ State: !Present
             ]
         );
         assert_eq!(
-            api_call(NvidiaContainerToolkitInternalApiCall::Install {
+            operation(NvidiaContainerToolkitInternalOperation::Install {
                 family: PackageFamily::Apt,
                 version: None,
                 upgrades: vec!["nvidia-container-toolkit".to_string()],
@@ -1349,7 +1334,7 @@ State: !Present
             ]
         );
         assert!(
-            api_call(NvidiaContainerToolkitInternalApiCall::RefreshCdiSpec)
+            operation(NvidiaContainerToolkitInternalOperation::RefreshCdiSpec)
                 .display()
                 .contains("/var/run/cdi/nvidia.yaml")
         );

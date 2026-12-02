@@ -1,12 +1,12 @@
 //! Prometheus Node Exporter attribute
 //!
-//! This module provides the `NodeExporterExpectedState` type for installing the
+//! This module provides the `NodeExporterDesiredState` type for installing the
 //! [Prometheus Node Exporter](https://github.com/prometheus/node_exporter), which exposes the
 //! hardware and kernel metrics of the host to Prometheus, from its GitHub releases.
 //!
 //! **Compatible OS:** Linux with systemd, on x86_64 or aarch64.
 //!
-//! **Privilege:** installing the binary and the unit needs root, use `!WithSudo`.
+//! **Become:** installing the binary and the unit needs root, use `!Sudo`.
 //!
 //! # How compliance is assessed
 //!
@@ -35,22 +35,22 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::observability::node_exporter::NodeExporterExpectedState;
-//! use regent_sdk::state::attribute::system::service::ServiceExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::state::attribute::observability::node_exporter::NodeExporterDesiredState;
+//! use regent_sdk::state::attribute::system::service::ServiceDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn host_metrics() -> Result<ExpectedState, RegentError> {
-//!     let node_exporter = NodeExporterExpectedState::present("1.12.1".parse()?)
+//! fn host_metrics() -> Result<DesiredState, RegentError> {
+//!     let node_exporter = NodeExporterDesiredState::present("1.12.1".parse()?)
 //!         .with_listen_address("0.0.0.0:9100")
 //!         .with_enabled_collectors(&["systemd", "processes"])
 //!         .with_disabled_collectors(&["wifi"])
 //!         .with_textfile_directory("/var/lib/node_exporter/textfile");
 //!
-//!     Ok(ExpectedState::new()
-//!         .with_attribute(Attribute::node_exporter(node_exporter, Privilege::WithSudo, None))
+//!     Ok(DesiredState::new()
+//!         .with_attribute(Attribute::node_exporter(node_exporter, Become::Sudo, None))
 //!         .with_attribute(Attribute::service(
-//!             ServiceExpectedState::started_and_enabled("node_exporter"),
-//!             Privilege::WithSudo,
+//!             ServiceDesiredState::started_and_enabled("node_exporter"),
+//!             Become::Sudo,
 //!             None,
 //!         ))
 //!         .build())
@@ -62,7 +62,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Node Exporter exposes the host metrics
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !NodeExporter
 //!       State: Present
 //!       Version: '1.12.1'
@@ -71,7 +71,7 @@
 //!       DisabledCollectors: [wifi]
 //!       TextfileDirectory: /var/lib/node_exporter/textfile
 //!   - Name: Node Exporter runs
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Service
 //!       Name: node_exporter
 //!       State: Started
@@ -83,21 +83,21 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Node Exporter must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !NodeExporter
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::attribute::container::container_spec::quoted_command;
 use crate::state::attribute::observability::{
     AgentVersion, ReleaseArch, VersionChange, apply_to_running_unit, as_remediation_error,
@@ -129,7 +129,7 @@ const DEFAULT_LISTEN_ADDRESS: &str = ":9100";
     deny_unknown_fields
 )]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum NodeExporterExpectedState {
+pub enum NodeExporterDesiredState {
     Present {
         version: AgentVersion,
         /// `--web.listen-address`, `:9100` when `None`
@@ -146,16 +146,16 @@ pub enum NodeExporterExpectedState {
     Absent,
 }
 
-impl Timeout for NodeExporterExpectedState {
+impl Timeout for NodeExporterDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(300)
     }
 }
 
-impl NodeExporterExpectedState {
+impl NodeExporterDesiredState {
     /// Node Exporter installed in `version`, with its default flags
     pub fn present(version: AgentVersion) -> Self {
-        NodeExporterExpectedState::Present {
+        NodeExporterDesiredState::Present {
             version,
             listen_address: None,
             enabled_collectors: BTreeSet::new(),
@@ -165,12 +165,12 @@ impl NodeExporterExpectedState {
     }
 
     pub fn absent() -> Self {
-        NodeExporterExpectedState::Absent
+        NodeExporterDesiredState::Absent
     }
 
     /// `--web.listen-address`, e.g. `0.0.0.0:9100` (no effect on `Absent`)
     pub fn with_listen_address(mut self, address: &str) -> Self {
-        if let NodeExporterExpectedState::Present { listen_address, .. } = &mut self {
+        if let NodeExporterDesiredState::Present { listen_address, .. } = &mut self {
             *listen_address = Some(address.to_string());
         }
         self
@@ -178,7 +178,7 @@ impl NodeExporterExpectedState {
 
     /// Enable collectors that are off by default (no effect on `Absent`)
     pub fn with_enabled_collectors(mut self, collectors: &[&str]) -> Self {
-        if let NodeExporterExpectedState::Present {
+        if let NodeExporterDesiredState::Present {
             enabled_collectors, ..
         } = &mut self
         {
@@ -189,7 +189,7 @@ impl NodeExporterExpectedState {
 
     /// Disable collectors that are on by default (no effect on `Absent`)
     pub fn with_disabled_collectors(mut self, collectors: &[&str]) -> Self {
-        if let NodeExporterExpectedState::Present {
+        if let NodeExporterDesiredState::Present {
             disabled_collectors,
             ..
         } = &mut self
@@ -201,7 +201,7 @@ impl NodeExporterExpectedState {
 
     /// Expose the `*.prom` files of `directory` (no effect on `Absent`)
     pub fn with_textfile_directory(mut self, directory: &str) -> Self {
-        if let NodeExporterExpectedState::Present {
+        if let NodeExporterDesiredState::Present {
             textfile_directory, ..
         } = &mut self
         {
@@ -212,7 +212,7 @@ impl NodeExporterExpectedState {
 
     /// `None` for `Absent`
     fn unit_content(&self) -> Option<String> {
-        let NodeExporterExpectedState::Present {
+        let NodeExporterDesiredState::Present {
             listen_address,
             enabled_collectors,
             disabled_collectors,
@@ -289,9 +289,9 @@ fn is_collector_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
 }
 
-impl Check for NodeExporterExpectedState {
+impl Check for NodeExporterDesiredState {
     fn check(&self) -> Result<(), RegentError> {
-        let NodeExporterExpectedState::Present {
+        let NodeExporterDesiredState::Present {
             listen_address,
             enabled_collectors,
             disabled_collectors,
@@ -302,7 +302,7 @@ impl Check for NodeExporterExpectedState {
             return Ok(());
         };
         let incoherent = |details: String| {
-            Err(RegentError::IncoherentExpectedState(format!(
+            Err(RegentError::IncoherentDesiredState(format!(
                 "NodeExporter: {}",
                 details
             )))
@@ -345,90 +345,80 @@ impl Check for NodeExporterExpectedState {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-async fn user_exists<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn user_exists<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<bool, RegentError> {
-    Ok(query(
-        host_handler,
-        &quoted_command(&["id", "-u", USER]),
-        privilege,
+    Ok(
+        query(transport, &quoted_command(&["id", "-u", USER]), r#become)
+            .await?
+            .return_code
+            == 0,
     )
-    .await?
-    .return_code
-        == 0)
 }
 
-async fn installed_version<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn installed_version<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
-    let result = query(
-        host_handler,
-        &quoted_command(&[BINARY, "--version"]),
-        privilege,
-    )
-    .await?;
+    let result = query(transport, &quoted_command(&[BINARY, "--version"]), r#become).await?;
     if result.return_code != 0 {
         return Ok(None);
     }
     Ok(parse_node_exporter_version(&result.stdout))
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for NodeExporterExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for NodeExporterDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let has_user = user_exists(host_handler, privilege).await?;
-        let has_binary = path_exists(host_handler, BINARY, privilege).await?;
-        let current_unit = file_content(host_handler, UNIT_FILE, privilege).await?;
+        let has_user = user_exists(transport, r#become).await?;
+        let has_binary = path_exists(transport, BINARY, r#become).await?;
+        let current_unit = file_content(transport, UNIT_FILE, r#become).await?;
 
-        let mut api_calls = Vec::new();
+        let mut operations = Vec::new();
         match self {
-            NodeExporterExpectedState::Absent => {
+            NodeExporterDesiredState::Absent => {
                 if has_user || has_binary || current_unit.is_some() {
-                    api_calls.push(NodeExporterInternalApiCall::Uninstall);
+                    operations.push(NodeExporterInternalOperation::Uninstall);
                 }
             }
-            NodeExporterExpectedState::Present {
+            NodeExporterDesiredState::Present {
                 version,
                 textfile_directory,
                 ..
             } => {
                 if !has_user {
-                    api_calls.push(NodeExporterInternalApiCall::CreateUser);
+                    operations.push(NodeExporterInternalOperation::CreateUser);
                 }
 
                 let installed = match has_binary {
-                    true => installed_version(host_handler, privilege)
+                    true => installed_version(transport, r#become)
                         .await?
                         .or(Some(String::new())),
                     false => None,
                 };
                 if let Some(change) = version_change(installed.as_deref(), Some(version)) {
-                    let arch = match host_release_arch(host_handler, privilege).await? {
+                    let arch = match host_release_arch(transport, r#become).await? {
                         Ok(arch) => arch,
                         Err(reason) => {
                             return Ok(AttributeComplianceAssessment::NonCompliantFatal(reason));
                         }
                     };
-                    api_calls.push(NodeExporterInternalApiCall::Install {
+                    operations.push(NodeExporterInternalOperation::Install {
                         version: version.clone(),
                         arch,
                         change,
@@ -436,29 +426,29 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NodeExporterExpectedSta
                 }
 
                 if let Some(directory) = textfile_directory
-                    && !path_exists(host_handler, directory, privilege).await?
+                    && !path_exists(transport, directory, r#become).await?
                 {
-                    api_calls.push(NodeExporterInternalApiCall::CreateTextfileDirectory(
+                    operations.push(NodeExporterInternalOperation::CreateTextfileDirectory(
                         directory.clone(),
                     ));
                 }
 
                 let expected_unit = self.unit_content().unwrap_or_default();
                 if current_unit.as_deref() != Some(expected_unit.as_str()) {
-                    api_calls.push(NodeExporterInternalApiCall::WriteUnit {
+                    operations.push(NodeExporterInternalOperation::WriteUnit {
                         content: expected_unit,
                     });
                 }
             }
         }
 
-        if api_calls.is_empty() {
+        if operations.is_empty() {
             return Ok(AttributeComplianceAssessment::Compliant);
         }
-        let remediations = api_calls
+        let remediations = operations
             .into_iter()
-            .map(|api_call| {
-                Remediation::NodeExporter(NodeExporterApiCall::from(api_call, privilege.clone()))
+            .map(|operation| {
+                Remediation::NodeExporter(NodeExporterOperation::from(operation, r#become.clone()))
             })
             .collect();
         Ok(AttributeComplianceAssessment::NonCompliant(
@@ -469,7 +459,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NodeExporterExpectedSta
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum NodeExporterInternalApiCall {
+pub enum NodeExporterInternalOperation {
     CreateUser,
     /// Install, upgrade or downgrade the binary from the release tarball, restart the service if
     /// running
@@ -487,69 +477,66 @@ pub enum NodeExporterInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NodeExporterApiCall {
-    pub api_call: NodeExporterInternalApiCall,
-    privilege: Privilege,
+pub struct NodeExporterOperation {
+    pub operation: NodeExporterInternalOperation,
+    r#become: Become,
 }
 
-impl NodeExporterApiCall {
+impl NodeExporterOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            NodeExporterInternalApiCall::CreateUser => {
+        match &self.operation {
+            NodeExporterInternalOperation::CreateUser => {
                 format!("Create the {} system user", USER)
             }
-            NodeExporterInternalApiCall::Install {
+            NodeExporterInternalOperation::Install {
                 version,
                 arch,
                 change,
             } => format!("{} Node Exporter {} ({})", change, version, arch),
-            NodeExporterInternalApiCall::CreateTextfileDirectory(directory) => {
+            NodeExporterInternalOperation::CreateTextfileDirectory(directory) => {
                 format!("Create the textfile collector directory {}", directory)
             }
-            NodeExporterInternalApiCall::WriteUnit { .. } => format!(
+            NodeExporterInternalOperation::WriteUnit { .. } => format!(
                 "Write the Node Exporter unit {} and restart it if running",
                 UNIT_FILE
             ),
-            NodeExporterInternalApiCall::Uninstall => "Uninstall Node Exporter".to_string(),
+            NodeExporterInternalOperation::Uninstall => "Uninstall Node Exporter".to_string(),
         }
     }
 
-    fn from(api_call: NodeExporterInternalApiCall, privilege: Privilege) -> NodeExporterApiCall {
-        NodeExporterApiCall {
-            api_call,
-            privilege,
+    fn from(operation: NodeExporterInternalOperation, r#become: Become) -> NodeExporterOperation {
+        NodeExporterOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for NodeExporterApiCall {
+impl Check for NodeExporterOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for NodeExporterApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for NodeExporterOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let privilege = &self.privilege;
-        match &self.api_call {
-            NodeExporterInternalApiCall::CreateUser => Ok(run_step(
-                host_handler,
+        let r#become = &self.r#become;
+        match &self.operation {
+            NodeExporterInternalOperation::CreateUser => Ok(run_step(
+                transport,
                 &quoted_command(&[
                     "useradd",
                     "--system",
@@ -559,40 +546,40 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for NodeExporterApiCall {
                     "/bin/false",
                     USER,
                 ]),
-                privilege,
+                r#become,
             )
             .await),
-            NodeExporterInternalApiCall::Install { version, arch, .. } => {
-                install(host_handler, version, *arch, privilege).await
+            NodeExporterInternalOperation::Install { version, arch, .. } => {
+                install(transport, version, *arch, r#become).await
             }
-            NodeExporterInternalApiCall::CreateTextfileDirectory(directory) => Ok(run_step(
-                host_handler,
+            NodeExporterInternalOperation::CreateTextfileDirectory(directory) => Ok(run_step(
+                transport,
                 &quoted_command(&["install", "-d", "-m", "0755", directory]),
-                privilege,
+                r#become,
             )
             .await),
-            NodeExporterInternalApiCall::WriteUnit { content } => {
+            NodeExporterInternalOperation::WriteUnit { content } => {
                 write_unit_files(
-                    host_handler,
+                    transport,
                     &[(UNIT_FILE, content)],
                     UNIT,
                     "restart",
-                    privilege,
+                    r#become,
                 )
                 .await
             }
-            NodeExporterInternalApiCall::Uninstall => uninstall(host_handler, privilege).await,
+            NodeExporterInternalOperation::Uninstall => uninstall(transport, r#become).await,
         }
     }
 }
 
-async fn install<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn install<Handler: Transport>(
+    transport: &mut Handler,
     version: &AgentVersion,
     arch: ReleaseArch,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let tmp = match make_temp_dir(host_handler, privilege)
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    let tmp = match make_temp_dir(transport, r#become)
         .await
         .map_err(as_remediation_error)?
     {
@@ -600,16 +587,10 @@ async fn install<Handler: HostHandler>(
         Err(failure) => return Ok(failure),
     };
     let tarball = format!("{}/node_exporter.tar.gz", tmp);
-    let mut outcome = download(
-        host_handler,
-        &tarball_url(version, arch),
-        &tarball,
-        privilege,
-    )
-    .await;
+    let mut outcome = download(transport, &tarball_url(version, arch), &tarball, r#become).await;
     if is_success(&outcome) {
         outcome = run_steps(
-            host_handler,
+            transport,
             &[
                 // The tarball holds node_exporter-<version>.linux-<arch>/node_exporter
                 quoted_command(&["tar", "-xzf", &tarball, "-C", &tmp, "--strip-components=1"]),
@@ -621,23 +602,23 @@ async fn install<Handler: HostHandler>(
                     BINARY,
                 ]),
             ],
-            privilege,
+            r#become,
         )
         .await;
     }
-    remove_temp_dir(host_handler, &tmp, privilege).await;
+    remove_temp_dir(transport, &tmp, r#become).await;
     if !is_success(&outcome) {
         return Ok(outcome);
     }
 
-    match installed_version(host_handler, privilege)
+    match installed_version(transport, r#become)
         .await
         .map_err(as_remediation_error)?
     {
         Some(installed) if version.matches(&installed) => {
-            let restart = apply_to_running_unit(host_handler, UNIT, "restart", privilege).await?;
+            let restart = apply_to_running_unit(transport, UNIT, "restart", r#become).await?;
             if is_success(&restart) {
-                Ok(InternalApiCallOutcome::Success(Some(format!(
+                Ok(InternalOperationOutcome::Success(Some(format!(
                     "Node Exporter {} installed",
                     installed
                 ))))
@@ -645,22 +626,22 @@ async fn install<Handler: HostHandler>(
                 Ok(restart)
             }
         }
-        Some(installed) => Ok(InternalApiCallOutcome::Failure(format!(
+        Some(installed) => Ok(InternalOperationOutcome::Failure(format!(
             "Node Exporter {} is installed but version {} was requested",
             installed, version
         ))),
-        None => Ok(InternalApiCallOutcome::Failure(format!(
+        None => Ok(InternalOperationOutcome::Failure(format!(
             "Unable to read the version of {} after its installation",
             BINARY
         ))),
     }
 }
 
-async fn uninstall<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let unit = unit_state(host_handler, UNIT, privilege)
+async fn uninstall<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    let unit = unit_state(transport, UNIT, r#become)
         .await
         .map_err(as_remediation_error)?;
     let mut commands = Vec::new();
@@ -672,16 +653,16 @@ async fn uninstall<Handler: HostHandler>(
     }
     commands.push(quoted_command(&["rm", "-f", BINARY, UNIT_FILE]));
     commands.push(systemctl(&["daemon-reload"]));
-    let outcome = run_steps(host_handler, &commands, privilege).await;
+    let outcome = run_steps(transport, &commands, r#become).await;
     if !is_success(&outcome) {
         return Ok(outcome);
     }
     // userdel removes the group created along with the user
-    if user_exists(host_handler, privilege)
+    if user_exists(transport, r#become)
         .await
         .map_err(as_remediation_error)?
     {
-        return Ok(run_step(host_handler, &quoted_command(&["userdel", USER]), privilege).await);
+        return Ok(run_step(transport, &quoted_command(&["userdel", USER]), r#become).await);
     }
     Ok(outcome)
 }
@@ -691,8 +672,8 @@ mod tests {
     use super::*;
     use crate::state::attribute::Attribute;
 
-    fn full_state() -> NodeExporterExpectedState {
-        NodeExporterExpectedState::present("1.12.1".parse().unwrap())
+    fn full_state() -> NodeExporterDesiredState {
+        NodeExporterDesiredState::present("1.12.1".parse().unwrap())
             .with_listen_address("0.0.0.0:9100")
             .with_enabled_collectors(&["systemd", "processes"])
             .with_disabled_collectors(&["wifi"])
@@ -709,20 +690,19 @@ EnabledCollectors: [systemd, processes]
 DisabledCollectors: [wifi]
 TextfileDirectory: /var/lib/node_exporter/textfile
 ";
-        let block: NodeExporterExpectedState = yaml_serde::from_str(raw).unwrap();
+        let block: NodeExporterDesiredState = yaml_serde::from_str(raw).unwrap();
         assert!(block.check().is_ok());
         assert_eq!(block, full_state());
 
-        let block: NodeExporterExpectedState =
+        let block: NodeExporterDesiredState =
             yaml_serde::from_str("---\nState: Present\nVersion: '1.12.1'\n").unwrap();
         assert_eq!(
             block,
-            NodeExporterExpectedState::present("1.12.1".parse().unwrap())
+            NodeExporterDesiredState::present("1.12.1".parse().unwrap())
         );
 
-        let block: NodeExporterExpectedState =
-            yaml_serde::from_str("---\nState: Absent\n").unwrap();
-        assert_eq!(block, NodeExporterExpectedState::absent());
+        let block: NodeExporterDesiredState = yaml_serde::from_str("---\nState: Absent\n").unwrap();
+        assert_eq!(block, NodeExporterDesiredState::absent());
     }
 
     #[test]
@@ -733,22 +713,22 @@ TextfileDirectory: /var/lib/node_exporter/textfile
             "---\nState: Present\nVersion: '1.12.1'\nEnabledCollectors: systemd\n",
         ] {
             assert!(
-                yaml_serde::from_str::<NodeExporterExpectedState>(raw).is_err(),
+                yaml_serde::from_str::<NodeExporterDesiredState>(raw).is_err(),
                 "{raw}"
             );
         }
 
         let version: AgentVersion = "1.12.1".parse().unwrap();
         let incoherent_states = [
-            NodeExporterExpectedState::present(version.clone()).with_listen_address("0.0.0.0 9100"),
-            NodeExporterExpectedState::present(version.clone())
+            NodeExporterDesiredState::present(version.clone()).with_listen_address("0.0.0.0 9100"),
+            NodeExporterDesiredState::present(version.clone())
                 .with_enabled_collectors(&["System D"]),
-            NodeExporterExpectedState::present(version.clone())
+            NodeExporterDesiredState::present(version.clone())
                 .with_enabled_collectors(&["systemd"])
                 .with_disabled_collectors(&["systemd"]),
-            NodeExporterExpectedState::present(version.clone())
+            NodeExporterDesiredState::present(version.clone())
                 .with_textfile_directory("relative/path"),
-            NodeExporterExpectedState::present(version)
+            NodeExporterDesiredState::present(version)
                 .with_textfile_directory("/var/lib/textfile")
                 .with_disabled_collectors(&["textfile"]),
         ];
@@ -761,7 +741,7 @@ TextfileDirectory: /var/lib/node_exporter/textfile
     fn parsing_full_node_exporter_attribute_envelope_from_yaml_str() {
         let raw_attribute = "---
 Name: Node Exporter must be installed
-Privilege: !WithSudo
+Become: !Sudo
 Detail: !NodeExporter
   State: Present
   Version: '1.12.1'
@@ -779,14 +759,14 @@ Detail: !NodeExporter
         ));
         assert!(unit.contains("\nUser=node_exporter\nGroup=node_exporter\n"));
 
-        let default_unit = NodeExporterExpectedState::present("1.12.1".parse().unwrap())
+        let default_unit = NodeExporterDesiredState::present("1.12.1".parse().unwrap())
             .unit_content()
             .unwrap();
         assert!(
             default_unit
                 .contains("\nExecStart=/usr/local/bin/node_exporter --web.listen-address=:9100\n")
         );
-        assert_eq!(NodeExporterExpectedState::absent().unit_content(), None);
+        assert_eq!(NodeExporterDesiredState::absent().unit_content(), None);
     }
 
     #[test]

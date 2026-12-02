@@ -10,56 +10,56 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for YumDnfApiCall {
-    type Out = crate::proto::YumDnfApiCall;
+impl crate::proto::convert::IntoProtoValue for YumDnfOperation {
+    type Out = crate::proto::YumDnfOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::YumDnfApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::YumDnfOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
         m.set_package_manager(crate::proto::convert::IntoProtoValue::into_proto_value(
             &self.package_manager,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for YumDnfApiCall {
-    type In = ::protobuf::View<'a, crate::proto::YumDnfApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for YumDnfOperation {
+    type In = ::protobuf::View<'a, crate::proto::YumDnfOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "YumDnfApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "YumDnfOperation.operation")?,
             )?,
             package_manager: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(
                     p.package_manager_opt(),
-                    "YumDnfApiCall.package_manager",
+                    "YumDnfOperation.package_manager",
                 )?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "YumDnfApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "YumDnfOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for YumDnfApiCall {
+impl crate::proto::convert::ProtoSample for YumDnfOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
+                operation: crate::proto::convert::first_sample(),
                 package_manager: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
+                operation: crate::proto::convert::first_sample(),
                 package_manager: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -67,16 +67,16 @@ impl crate::proto::convert::ProtoSample for YumDnfApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_yum_dnf_api_call() {
-    for sample in <YumDnfApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_yum_dnf_operation() {
+    for sample in <YumDnfOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for YumDnfModuleInternalApiCall {
-    type Out = crate::proto::YumDnfModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for YumDnfInternalOperation {
+    type Out = crate::proto::YumDnfInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::YumDnfModuleInternalApiCall::new();
+        let mut m = crate::proto::YumDnfInternalOperation::new();
         match self {
             Self::Install(a0) => m.set_install(::std::clone::Clone::clone(a0)),
             Self::Remove(a0) => m.set_remove(::std::clone::Clone::clone(a0)),
@@ -86,9 +86,9 @@ impl crate::proto::convert::IntoProtoValue for YumDnfModuleInternalApiCall {
     }
 }
 
-impl YumDnfModuleInternalApiCall {
+impl YumDnfInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::YumDnfModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::YumDnfInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.install_opt() {
             return ::std::result::Result::Ok(Self::Install(crate::proto::convert::string_from(
@@ -102,20 +102,20 @@ impl YumDnfModuleInternalApiCall {
             return ::std::result::Result::Ok(Self::Upgrade);
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "YumDnfModuleInternalApiCall",
+            "YumDnfInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for YumDnfModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::YumDnfModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for YumDnfInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::YumDnfInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for YumDnfModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for YumDnfInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Install(::std::string::String::from("sample")));
@@ -127,10 +127,8 @@ impl crate::proto::convert::ProtoSample for YumDnfModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_yum_dnf_module_internal_api_call() {
-    for sample in
-        <YumDnfModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
-    {
+fn proto_roundtrip_yum_dnf_internal_operation() {
+    for sample in <YumDnfInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

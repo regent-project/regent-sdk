@@ -10,48 +10,48 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for OtelCollectorApiCall {
-    type Out = crate::proto::OtelCollectorApiCall;
+impl crate::proto::convert::IntoProtoValue for OtelCollectorOperation {
+    type Out = crate::proto::OtelCollectorOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::OtelCollectorApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::OtelCollectorOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for OtelCollectorApiCall {
-    type In = ::protobuf::View<'a, crate::proto::OtelCollectorApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for OtelCollectorOperation {
+    type In = ::protobuf::View<'a, crate::proto::OtelCollectorOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "OtelCollectorApiCall.api_call")?,
-            )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(
-                    p.privilege_opt(),
-                    "OtelCollectorApiCall.privilege",
+                    p.operation_opt(),
+                    "OtelCollectorOperation.operation",
                 )?,
+            )?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "OtelCollectorOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for OtelCollectorApiCall {
+impl crate::proto::convert::ProtoSample for OtelCollectorOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -59,16 +59,16 @@ impl crate::proto::convert::ProtoSample for OtelCollectorApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_otel_collector_api_call() {
-    for sample in <OtelCollectorApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_otel_collector_operation() {
+    for sample in <OtelCollectorOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for OtelCollectorInternalApiCall {
-    type Out = crate::proto::OtelCollectorInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for OtelCollectorInternalOperation {
+    type Out = crate::proto::OtelCollectorInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::OtelCollectorInternalApiCall::new();
+        let mut m = crate::proto::OtelCollectorInternalOperation::new();
         match self {
             Self::Install {
                 family,
@@ -77,7 +77,7 @@ impl crate::proto::convert::IntoProtoValue for OtelCollectorInternalApiCall {
                 arch,
                 change,
             } => {
-                let mut c = crate::proto::OtelCollectorInternalApiCall_Install::new();
+                let mut c = crate::proto::OtelCollectorInternalOperation_Install::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -99,7 +99,7 @@ impl crate::proto::convert::IntoProtoValue for OtelCollectorInternalApiCall {
                 distribution,
                 content,
             } => {
-                let mut c = crate::proto::OtelCollectorInternalApiCall_WriteConfig::new();
+                let mut c = crate::proto::OtelCollectorInternalOperation_WriteConfig::new();
                 c.set_distribution(crate::proto::convert::IntoProtoValue::into_proto_value(
                     distribution,
                 ));
@@ -107,7 +107,7 @@ impl crate::proto::convert::IntoProtoValue for OtelCollectorInternalApiCall {
                 m.set_write_config(c);
             }
             Self::Remove { family, packages } => {
-                let mut c = crate::proto::OtelCollectorInternalApiCall_Remove::new();
+                let mut c = crate::proto::OtelCollectorInternalOperation_Remove::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -121,40 +121,40 @@ impl crate::proto::convert::IntoProtoValue for OtelCollectorInternalApiCall {
     }
 }
 
-impl OtelCollectorInternalApiCall {
+impl OtelCollectorInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::OtelCollectorInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::OtelCollectorInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.install_opt() {
             return ::std::result::Result::Ok(Self::Install {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "OtelCollectorInternalApiCall_Install.family",
+                        "OtelCollectorInternalOperation_Install.family",
                     )?,
                 )?,
                 distribution: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.distribution_opt(),
-                        "OtelCollectorInternalApiCall_Install.distribution",
+                        "OtelCollectorInternalOperation_Install.distribution",
                     )?,
                 )?,
                 version: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.version_opt(),
-                        "OtelCollectorInternalApiCall_Install.version",
+                        "OtelCollectorInternalOperation_Install.version",
                     )?,
                 )?,
                 arch: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.arch_opt(),
-                        "OtelCollectorInternalApiCall_Install.arch",
+                        "OtelCollectorInternalOperation_Install.arch",
                     )?,
                 )?,
                 change: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.change_opt(),
-                        "OtelCollectorInternalApiCall_Install.change",
+                        "OtelCollectorInternalOperation_Install.change",
                     )?,
                 )?,
             });
@@ -164,7 +164,7 @@ impl OtelCollectorInternalApiCall {
                 distribution: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.distribution_opt(),
-                        "OtelCollectorInternalApiCall_WriteConfig.distribution",
+                        "OtelCollectorInternalOperation_WriteConfig.distribution",
                     )?,
                 )?,
                 content: crate::proto::convert::string_from(c.content())?,
@@ -175,7 +175,7 @@ impl OtelCollectorInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "OtelCollectorInternalApiCall_Remove.family",
+                        "OtelCollectorInternalOperation_Remove.family",
                     )?,
                 )?,
                 packages: c
@@ -188,20 +188,20 @@ impl OtelCollectorInternalApiCall {
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "OtelCollectorInternalApiCall",
+            "OtelCollectorInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for OtelCollectorInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::OtelCollectorInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for OtelCollectorInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::OtelCollectorInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for OtelCollectorInternalApiCall {
+impl crate::proto::convert::ProtoSample for OtelCollectorInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::Install {
@@ -225,9 +225,9 @@ impl crate::proto::convert::ProtoSample for OtelCollectorInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_otel_collector_internal_api_call() {
+fn proto_roundtrip_otel_collector_internal_operation() {
     for sample in
-        <OtelCollectorInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+        <OtelCollectorInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

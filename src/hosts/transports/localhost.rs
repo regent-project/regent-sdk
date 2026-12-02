@@ -1,21 +1,21 @@
 //! Local host connection handler
 //!
-//! This module provides the [LocalHostHandler] for executing operations
-//! on the local machine. It implements the [HostHandler] trait and provides
+//! This module provides the [LocalTransport] for executing operations
+//! on the local machine. It implements the [Transport] trait and provides
 //! command execution, file retrieval, and connection management for local operations.
 
 use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
-use crate::hosts::handlers::HostHandler;
 use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
+use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
-use crate::hosts::privilege::Privilege;
+use crate::hosts::transports::Transport;
 use crate::secrets::SecretProvider;
 use std::process::Stdio;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
-use crate::hosts::handlers::shell_quote;
+use crate::hosts::transports::shell_quote;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::process::{Child, Command};
@@ -31,47 +31,47 @@ use tokio::process::{Child, Command};
 /// # Example
 ///
 /// no_run
-/// use regent_sdk::{LocalHostHandler, command::CommandResult};
-/// use regent_sdk::hosts::handlers::localhost::WhichUser;
-/// use regent_sdk::hosts::privilege::Privilege;
+/// use regent_sdk::{LocalTransport, command::CommandResult};
+/// use regent_sdk::hosts::transports::localhost::WhichUser;
+/// use regent_sdk::hosts::privilege::Become;
 ///
-/// let mut handler = LocalHostHandler::from(WhichUser::CurrentUser);
+/// let mut handler = LocalTransport::from(WhichUser::CurrentUser);
 /// // Local handler is always "connected"
 /// assert!(handler.is_connected());
 ///
 /// // Run a command
-/// let result = handler.run_command("echo hello", &Privilege::None).unwrap();
+/// let result = handler.run_command("echo hello", &Become::None).unwrap();
 /// assert_eq!(result.stdout, "hello\n");
 ///
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LocalHostHandler {
+pub struct LocalTransport {
     /// The user context for command execution.
     ///
     /// This determines how commands are executed (as current user or with credentials).
     pub user: WhichUser,
 }
 
-impl LocalHostHandler {
+impl LocalTransport {
     /// Create a new local host handler with the specified user context.
     ///
     /// # Example
     ///
     /// no_run
-    /// use regent_sdk::{LocalHostHandler};
-    /// use regent_sdk::hosts::handlers::localhost::WhichUser;
+    /// use regent_sdk::{LocalTransport};
+    /// use regent_sdk::hosts::transports::localhost::WhichUser;
     ///
     /// // Create handler for current user
-    /// let handler = LocalHostHandler::from(WhichUser::CurrentUser);
+    /// let handler = LocalTransport::from(WhichUser::CurrentUser);
     ///
     /// // Create handler with specific credentials
-    /// // let handler = LocalHostHandler::from(WhichUser::UsernamePassword(creds));
+    /// // let handler = LocalTransport::from(WhichUser::UsernamePassword(creds));
     ///
     pub fn from(user: WhichUser) -> Self {
         Self { user }
     }
 }
 
-impl HostHandler for LocalHostHandler {
+impl Transport for LocalTransport {
     async fn connect(
         &mut self,
         _endpoint: &str,
@@ -91,12 +91,12 @@ impl HostHandler for LocalHostHandler {
     async fn is_this_command_available(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<bool, RegentError> {
         let check_cmd_content = format!("command -v {}", shell_quote(command));
 
         let check_cmd_result = self
-            .run_command(check_cmd_content.as_str(), &Privilege::None)
+            .run_command(check_cmd_content.as_str(), &Become::None)
             .await;
 
         match check_cmd_result {
@@ -116,28 +116,28 @@ impl HostHandler for LocalHostHandler {
     async fn run_command(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
     ) -> Result<CommandResult, RegentError> {
-        self.run_command_observed(command, privilege, &mut |_, _| {})
+        self.run_command_observed(command, r#become, &mut |_, _| {})
             .await
     }
 
     async fn run_command_observed(
         &mut self,
         command: &str,
-        privilege: &Privilege,
+        r#become: &Become,
         on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
     ) -> Result<CommandResult, RegentError> {
-        let result = match (privilege, &self.user) {
-            (Privilege::None, _) => {
+        let result = match (r#become, &self.user) {
+            (Become::None, _) => {
                 let mut cmd = Command::new("sh");
                 cmd.arg("-c").arg(command).kill_on_drop(true);
                 spawn_and_collect(cmd, on_output).await
             }
-            (Privilege::WithSudo | Privilege::WithSudoRs, WhichUser::CurrentUser) => {
+            (Become::Sudo | Become::SudoRs, WhichUser::CurrentUser) => {
                 // Expecting a working NOPASSD sudoers file here
-                let mut cmd = Command::new(match privilege {
-                    Privilege::WithSudoRs => "sudo-rs",
+                let mut cmd = Command::new(match r#become {
+                    Become::SudoRs => "sudo-rs",
                     _ => "sudo",
                 });
                 cmd.arg("-n")
@@ -150,16 +150,16 @@ impl HostHandler for LocalHostHandler {
                     .env_remove("XDG_RUNTIME_DIR");
                 spawn_and_collect(cmd, on_output).await
             }
-            (Privilege::WithSudo, WhichUser::CurrentUserWithSudoPassword(password)) => {
+            (Become::Sudo, WhichUser::CurrentUserWithSudoPassword(password)) => {
                 run_with_sudo("sudo", password, command, on_output).await
             }
-            (Privilege::WithSudoRs, WhichUser::CurrentUserWithSudoPassword(password)) => {
+            (Become::SudoRs, WhichUser::CurrentUserWithSudoPassword(password)) => {
                 run_with_sudo("sudo-rs", password, command, on_output).await
             }
-            (Privilege::WithSudo, WhichUser::UsernamePassword(credentials)) => {
+            (Become::Sudo, WhichUser::UsernamePassword(credentials)) => {
                 run_with_sudo("sudo", credentials.password(), command, on_output).await
             }
-            (Privilege::WithSudoRs, WhichUser::UsernamePassword(credentials)) => {
+            (Become::SudoRs, WhichUser::UsernamePassword(credentials)) => {
                 run_with_sudo("sudo-rs", credentials.password(), command, on_output).await
             }
         };
@@ -251,7 +251,7 @@ impl HostHandler for LocalHostHandler {
 /// # Example
 ///
 /// no_run
-/// use regent_sdk::hosts::handlers::localhost::WhichUser;
+/// use regent_sdk::hosts::transports::localhost::WhichUser;
 /// use regent_sdk::hosts::privilege::Credentials;
 ///
 /// // Execute as current user

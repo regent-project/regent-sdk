@@ -25,17 +25,17 @@ pub mod fluentbit;
 pub mod node_exporter;
 pub mod otel_collector;
 
-pub use alloy::{AlloyApiCall, AlloyExpectedState};
-pub use fluentbit::{FluentBitApiCall, FluentBitExpectedState};
-pub use node_exporter::{NodeExporterApiCall, NodeExporterExpectedState};
-pub use otel_collector::{OtelCollectorApiCall, OtelCollectorExpectedState};
+pub use alloy::{AlloyDesiredState, AlloyOperation};
+pub use fluentbit::{FluentBitDesiredState, FluentBitOperation};
+pub use node_exporter::{NodeExporterDesiredState, NodeExporterOperation};
+pub use otel_collector::{OtelCollectorDesiredState, OtelCollectorOperation};
 
 use crate::error::RegentError;
-use crate::hosts::handlers::shell_quote;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::properties::{HostProperties, OsKind};
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::transports::shell_quote;
+use crate::state::attribute::Become;
+use crate::state::attribute::Transport;
 use crate::state::attribute::container::container_spec::quoted_command;
 use crate::state::attribute::shared::{
     PackageFamily, download, installed_packages, is_success, make_temp_dir, query, query_output,
@@ -60,7 +60,7 @@ impl TryFrom<String> for AgentVersion {
     fn try_from(text: String) -> Result<Self, Self::Error> {
         match version_numbers(&text) {
             Some(numbers) if (2..=4).contains(&numbers.len()) => Ok(Self(numbers)),
-            _ => Err(RegentError::IncoherentExpectedState(format!(
+            _ => Err(RegentError::IncoherentDesiredState(format!(
                 "Invalid agent version {:?}: expected dot-separated numbers such as 4.0.3",
                 text
             ))),
@@ -196,11 +196,11 @@ impl fmt::Display for AgentRepository {
 }
 
 impl AgentRepository {
-    pub(crate) async fn setup<Handler: HostHandler>(
+    pub(crate) async fn setup<Handler: Transport>(
         &self,
-        host_handler: &mut Handler,
-        privilege: &Privilege,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
+        transport: &mut Handler,
+        r#become: &Become,
+    ) -> Result<InternalOperationOutcome, RegentError> {
         match self {
             AgentRepository::Apt {
                 key_url,
@@ -209,7 +209,7 @@ impl AgentRepository {
                 list_file,
                 source_line,
             } => {
-                let tmp = match make_temp_dir(host_handler, privilege)
+                let tmp = match make_temp_dir(transport, r#become)
                     .await
                     .map_err(as_remediation_error)?
                 {
@@ -217,7 +217,7 @@ impl AgentRepository {
                     Err(failure) => return Ok(failure),
                 };
                 let key = format!("{}/key", tmp);
-                let mut outcome = download(host_handler, key_url, &key, privilege).await;
+                let mut outcome = download(transport, key_url, &key, r#become).await;
                 if is_success(&outcome) {
                     let mut commands = vec![quoted_command(&["mkdir", "-p", parent(keyring)])];
                     commands.push(if *dearmor {
@@ -238,18 +238,18 @@ impl AgentRepository {
                         &with_trailing_newline(source_line),
                     ));
                     commands.push(quoted_command(&["apt-get", "update"]));
-                    outcome = run_steps(host_handler, &commands, privilege).await;
+                    outcome = run_steps(transport, &commands, r#become).await;
                 }
-                remove_temp_dir(host_handler, &tmp, privilege).await;
+                remove_temp_dir(transport, &tmp, r#become).await;
                 Ok(outcome)
             }
             AgentRepository::RpmFile { repo_file, content } => {
                 let mut commands = write_file_commands(repo_file, content);
                 commands.push(quoted_command(&["dnf", "clean", "expire-cache"]));
-                Ok(run_steps(host_handler, &commands, privilege).await)
+                Ok(run_steps(transport, &commands, r#become).await)
             }
             AgentRepository::Zypper { url, alias } => Ok(run_steps(
-                host_handler,
+                transport,
                 &[
                     quoted_command(&["zypper", "--non-interactive", "addrepo", url, alias]),
                     quoted_command(&[
@@ -260,7 +260,7 @@ impl AgentRepository {
                         alias,
                     ]),
                 ],
-                privilege,
+                r#become,
             )
             .await),
         }
@@ -269,28 +269,23 @@ impl AgentRepository {
 
 /// Install, upgrade or downgrade `package` from the configured repositories, then check the
 /// installed version
-pub(crate) async fn install_package<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn install_package<Handler: Transport>(
+    transport: &mut Handler,
     family: PackageFamily,
     package: &str,
     version: Option<&AgentVersion>,
     change: VersionChange,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     if family == PackageFamily::Apt {
-        let outcome = run_step(
-            host_handler,
-            &quoted_command(&["apt-get", "update"]),
-            privilege,
-        )
-        .await;
+        let outcome = run_step(transport, &quoted_command(&["apt-get", "update"]), r#become).await;
         if !is_success(&outcome) {
             return Ok(outcome);
         }
     }
     let spec = match version {
         None => package.to_string(),
-        Some(version) => match package_spec(host_handler, family, package, version, privilege)
+        Some(version) => match package_spec(transport, family, package, version, r#become)
             .await
             .map_err(as_remediation_error)?
         {
@@ -299,15 +294,15 @@ pub(crate) async fn install_package<Handler: HostHandler>(
         },
     };
     let outcome = run_step(
-        host_handler,
+        transport,
         &family.install_command(&[spec], change == VersionChange::Downgrade),
-        privilege,
+        r#become,
     )
     .await;
     if !is_success(&outcome) {
         return Ok(outcome);
     }
-    verify_installed_package(host_handler, family, package, version, privilege).await
+    verify_installed_package(transport, family, package, version, r#become).await
 }
 
 /// Install a downloaded `.deb` or `.rpm` file, whatever the installed version
@@ -320,50 +315,50 @@ pub(crate) fn install_package_file_command(family: PackageFamily, file: &str) ->
     }
 }
 
-pub(crate) async fn verify_installed_package<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn verify_installed_package<Handler: Transport>(
+    transport: &mut Handler,
     family: PackageFamily,
     package: &str,
     version: Option<&AgentVersion>,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let installed = installed_packages(host_handler, family, &[package], privilege)
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    let installed = installed_packages(transport, family, &[package], r#become)
         .await
         .map_err(as_remediation_error)?;
     Ok(match (installed.get(package), version) {
-        (None, _) => InternalApiCallOutcome::Failure(format!(
+        (None, _) => InternalOperationOutcome::Failure(format!(
             "{} is not installed after its installation",
             package
         )),
         (Some(installed), Some(expected)) if !expected.matches(installed) => {
-            InternalApiCallOutcome::Failure(format!(
+            InternalOperationOutcome::Failure(format!(
                 "{} {} is installed but version {} was requested",
                 package, installed, expected
             ))
         }
         (Some(installed), _) => {
-            InternalApiCallOutcome::Success(Some(format!("{} {} installed", package, installed)))
+            InternalOperationOutcome::Success(Some(format!("{} {} installed", package, installed)))
         }
     })
 }
 
 /// Package specification pinning `package` to `version`. apt needs the full package version
 /// (with its revision), looked up in the repositories: the failure outcome when it is missing.
-async fn package_spec<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn package_spec<Handler: Transport>(
+    transport: &mut Handler,
     family: PackageFamily,
     package: &str,
     version: &AgentVersion,
-    privilege: &Privilege,
-) -> Result<Result<String, InternalApiCallOutcome>, RegentError> {
+    r#become: &Become,
+) -> Result<Result<String, InternalOperationOutcome>, RegentError> {
     match family {
         PackageFamily::Dnf => Ok(Ok(format!("{}-{}", package, version))),
         PackageFamily::Zypper => Ok(Ok(format!("{}={}", package, version))),
         PackageFamily::Apt => {
             let madison = query_output(
-                host_handler,
+                transport,
                 &quoted_command(&["apt-cache", "madison", package]),
-                privilege,
+                r#become,
             )
             .await?;
             Ok(
@@ -372,7 +367,7 @@ async fn package_spec<Handler: HostHandler>(
                     .find(|available| version.matches(available))
                 {
                     Some(available) => Ok(format!("{}={}", package, available)),
-                    None => Err(InternalApiCallOutcome::Failure(format!(
+                    None => Err(InternalOperationOutcome::Failure(format!(
                         "Version {} of {} is not available in the configured apt repositories",
                         version, package
                     ))),
@@ -424,37 +419,35 @@ pub(crate) fn parse_release_arch(uname_m: &str) -> Result<ReleaseArch, String> {
 }
 
 /// Architecture of the host, or why it isn't supported
-pub(crate) async fn host_release_arch<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+pub(crate) async fn host_release_arch<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<Result<ReleaseArch, String>, RegentError> {
-    let uname_m = query_output(host_handler, &quoted_command(&["uname", "-m"]), privilege).await?;
+    let uname_m = query_output(transport, &quoted_command(&["uname", "-m"]), r#become).await?;
     Ok(parse_release_arch(&uname_m))
 }
 
 /// Content of a file, `None` when it can't be read (missing)
-pub(crate) async fn file_content<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn file_content<Handler: Transport>(
+    transport: &mut Handler,
     path: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
-    let result = query(host_handler, &quoted_command(&["cat", path]), privilege).await?;
+    let result = query(transport, &quoted_command(&["cat", path]), r#become).await?;
     Ok((result.return_code == 0).then_some(result.stdout))
 }
 
-pub(crate) async fn path_exists<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn path_exists<Handler: Transport>(
+    transport: &mut Handler,
     path: &str,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<bool, RegentError> {
-    Ok(query(
-        host_handler,
-        &quoted_command(&["test", "-e", path]),
-        privilege,
+    Ok(
+        query(transport, &quoted_command(&["test", "-e", path]), r#become)
+            .await?
+            .return_code
+            == 0,
     )
-    .await?
-    .return_code
-        == 0)
 }
 
 /// Files are written with a final newline: the assessment compares this exact content
@@ -494,46 +487,43 @@ pub(crate) fn systemctl(args: &[&str]) -> String {
 
 /// `systemctl <action> <unit>` when the unit is running: a stopped unit picks up its new
 /// configuration when the `Service` attribute starts it
-pub(crate) async fn apply_to_running_unit<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn apply_to_running_unit<Handler: Transport>(
+    transport: &mut Handler,
     unit: &str,
     action: &str,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let state = unit_state(host_handler, unit, privilege)
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    let state = unit_state(transport, unit, r#become)
         .await
         .map_err(as_remediation_error)?;
     if !state.active {
-        return Ok(InternalApiCallOutcome::Success(None));
+        return Ok(InternalOperationOutcome::Success(None));
     }
-    Ok(run_step(host_handler, &systemctl(&[action, unit]), privilege).await)
+    Ok(run_step(transport, &systemctl(&[action, unit]), r#become).await)
 }
 
 /// Write files, reload systemd, then apply them to the unit if it is running
-pub(crate) async fn write_unit_files<Handler: HostHandler>(
-    host_handler: &mut Handler,
+pub(crate) async fn write_unit_files<Handler: Transport>(
+    transport: &mut Handler,
     files: &[(&str, &str)],
     unit: &str,
     action: &str,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     let mut commands: Vec<String> = files
         .iter()
         .flat_map(|(path, content)| write_file_commands(path, content))
         .collect();
     commands.push(systemctl(&["daemon-reload"]));
-    let outcome = run_steps(host_handler, &commands, privilege).await;
+    let outcome = run_steps(transport, &commands, r#become).await;
     if !is_success(&outcome) {
         return Ok(outcome);
     }
-    apply_to_running_unit(host_handler, unit, action, privilege).await
+    apply_to_running_unit(transport, unit, action, r#become).await
 }
 
-pub(crate) fn check_linux_host(
-    host_properties: &HostProperties,
-    attribute: &str,
-) -> Result<(), RegentError> {
-    match host_properties.os_kind() {
+pub(crate) fn check_linux_host(host_facts: &HostFacts, attribute: &str) -> Result<(), RegentError> {
+    match host_facts.os_kind() {
         OsKind::Linux(_) => Ok(()),
         incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
             "Host is {:?} but {} is only supported on Linux",
@@ -554,7 +544,7 @@ pub(crate) fn as_remediation_error(error: RegentError) -> RegentError {
 /// Rejects empty configurations: an agent can't start without one
 pub(crate) fn check_config_content(attribute: &str, content: &str) -> Result<(), RegentError> {
     if content.trim().is_empty() {
-        return Err(RegentError::IncoherentExpectedState(format!(
+        return Err(RegentError::IncoherentDesiredState(format!(
             "{}: the configuration content is empty",
             attribute
         )));

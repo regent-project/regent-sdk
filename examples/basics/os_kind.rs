@@ -1,6 +1,6 @@
-use regent_sdk::hosts::handlers::ConnectionMethod;
-use regent_sdk::hosts::handlers::TargetUser;
 use regent_sdk::hosts::managed_host::ManagedHostBuilder;
+use regent_sdk::hosts::transports::Connection;
+use regent_sdk::hosts::transports::TargetUser;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool};
 
 #[tokio::main]
@@ -11,7 +11,7 @@ async fn main() {
     let mut managed_host = ManagedHostBuilder::new(
         "<host-id>",
         "<address:port>",
-        Some(ConnectionMethod::Localhost(TargetUser::current_user())),
+        Some(Connection::Localhost(TargetUser::current_user())),
     )
     .build(Some(secret_providers))
     .await
@@ -20,12 +20,12 @@ async fn main() {
     assert!(managed_host.connect().await.is_ok());
 
     // What kind of OS are we dealing with ?
-    match managed_host.collect_properties().await {
+    match managed_host.gather_facts().await {
         Ok(()) => {
-            println!("Host properties : {:?}", managed_host.get_host_properties());
+            println!("host facts : {:?}", managed_host.get_host_facts());
         }
         Err(error_detail) => {
-            println!("Unable to collect host properties : {:?}", error_detail);
+            println!("Unable to collect host facts : {:?}", error_detail);
         }
     }
 }

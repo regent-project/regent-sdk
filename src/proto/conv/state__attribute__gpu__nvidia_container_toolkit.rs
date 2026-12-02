@@ -10,34 +10,34 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for NvidiaContainerToolkitApiCall {
-    type Out = crate::proto::NvidiaContainerToolkitApiCall;
+impl crate::proto::convert::IntoProtoValue for NvidiaContainerToolkitOperation {
+    type Out = crate::proto::NvidiaContainerToolkitOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::NvidiaContainerToolkitApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::NvidiaContainerToolkitOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaContainerToolkitApiCall {
-    type In = ::protobuf::View<'a, crate::proto::NvidiaContainerToolkitApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaContainerToolkitOperation {
+    type In = ::protobuf::View<'a, crate::proto::NvidiaContainerToolkitOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(
-                    p.api_call_opt(),
-                    "NvidiaContainerToolkitApiCall.api_call",
+                    p.operation_opt(),
+                    "NvidiaContainerToolkitOperation.operation",
                 )?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(
-                    p.privilege_opt(),
-                    "NvidiaContainerToolkitApiCall.privilege",
+                    p.become__opt(),
+                    "NvidiaContainerToolkitOperation.become_",
                 )?,
             )?,
         })
@@ -45,16 +45,16 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaContainerToolkitApi
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for NvidiaContainerToolkitApiCall {
+impl crate::proto::convert::ProtoSample for NvidiaContainerToolkitOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -62,18 +62,18 @@ impl crate::proto::convert::ProtoSample for NvidiaContainerToolkitApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_nvidia_container_toolkit_api_call() {
+fn proto_roundtrip_nvidia_container_toolkit_operation() {
     for sample in
-        <NvidiaContainerToolkitApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+        <NvidiaContainerToolkitOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for NvidiaContainerToolkitInternalApiCall {
-    type Out = crate::proto::NvidiaContainerToolkitInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for NvidiaContainerToolkitInternalOperation {
+    type Out = crate::proto::NvidiaContainerToolkitInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::NvidiaContainerToolkitInternalApiCall::new();
+        let mut m = crate::proto::NvidiaContainerToolkitInternalOperation::new();
         match self {
             Self::AddRepository(a0) => {
                 m.set_add_repository(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
@@ -84,7 +84,7 @@ impl crate::proto::convert::IntoProtoValue for NvidiaContainerToolkitInternalApi
                 upgrades,
                 downgrades,
             } => {
-                let mut c = crate::proto::NvidiaContainerToolkitInternalApiCall_Install::new();
+                let mut c = crate::proto::NvidiaContainerToolkitInternalOperation_Install::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -101,7 +101,7 @@ impl crate::proto::convert::IntoProtoValue for NvidiaContainerToolkitInternalApi
             }
             Self::RemovePackages { family, packages } => {
                 let mut c =
-                    crate::proto::NvidiaContainerToolkitInternalApiCall_RemovePackages::new();
+                    crate::proto::NvidiaContainerToolkitInternalOperation_RemovePackages::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -121,9 +121,9 @@ impl crate::proto::convert::IntoProtoValue for NvidiaContainerToolkitInternalApi
     }
 }
 
-impl NvidiaContainerToolkitInternalApiCall {
+impl NvidiaContainerToolkitInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::NvidiaContainerToolkitInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::NvidiaContainerToolkitInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.add_repository_opt() {
             return ::std::result::Result::Ok(Self::AddRepository(
@@ -135,7 +135,7 @@ impl NvidiaContainerToolkitInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "NvidiaContainerToolkitInternalApiCall_Install.family",
+                        "NvidiaContainerToolkitInternalOperation_Install.family",
                     )?,
                 )?,
                 version: match c.version_opt() {
@@ -165,7 +165,7 @@ impl NvidiaContainerToolkitInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "NvidiaContainerToolkitInternalApiCall_RemovePackages.family",
+                        "NvidiaContainerToolkitInternalOperation_RemovePackages.family",
                     )?,
                 )?,
                 packages: c
@@ -192,20 +192,20 @@ impl NvidiaContainerToolkitInternalApiCall {
             return ::std::result::Result::Ok(Self::GenerateCdiSpec);
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "NvidiaContainerToolkitInternalApiCall",
+            "NvidiaContainerToolkitInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaContainerToolkitInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::NvidiaContainerToolkitInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaContainerToolkitInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::NvidiaContainerToolkitInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for NvidiaContainerToolkitInternalApiCall {
+impl crate::proto::convert::ProtoSample for NvidiaContainerToolkitInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::AddRepository(crate::proto::convert::first_sample()));
@@ -229,11 +229,8 @@ impl crate::proto::convert::ProtoSample for NvidiaContainerToolkitInternalApiCal
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_nvidia_container_toolkit_internal_api_call() {
-    for sample in
-        <NvidiaContainerToolkitInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples(
-        )
-    {
+fn proto_roundtrip_nvidia_container_toolkit_internal_operation() {
+    for sample in <NvidiaContainerToolkitInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

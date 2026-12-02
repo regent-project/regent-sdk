@@ -46,10 +46,10 @@ fn grpc() {
         .package("regent.v1")
         .comment("Outcome reporting, see proto/regent/v1/reporting.proto.")
         .method(method(
-            "report_outcome",
-            "ReportOutcome",
-            "ReportOutcomeRequest",
-            "ReportOutcomeResponse",
+            "report_run",
+            "ReportRun",
+            "ReportRunRequest",
+            "ReportRunResponse",
         ))
         .method(
             builder(

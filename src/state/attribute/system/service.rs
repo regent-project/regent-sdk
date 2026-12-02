@@ -1,6 +1,6 @@
 //! Service management attribute
 //!
-//! This module provides the `ServiceExpectedState` type for managing system services.
+//! This module provides the `ServiceDesiredState` type for managing system services.
 //!
 //! **Compatible OS:**
 //! - Linux (all distributions with systemd) - uses `systemctl`
@@ -11,27 +11,27 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::system::service::ServiceExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::system::service::ServiceDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Ensure httpd service is running and enabled
-//! let httpd = ServiceExpectedState::started_and_enabled("httpd");
+//! let httpd = ServiceDesiredState::started_and_enabled("httpd");
 //!
 //! // Ensure nginx is running but not started at boot
-//! let nginx = ServiceExpectedState::started_and_disabled("nginx");
+//! let nginx = ServiceDesiredState::started_and_disabled("nginx");
 //!
 //! // Ensure cups is stopped and not started at boot
-//! let cups = ServiceExpectedState::stopped_and_disabled("cups");
+//! let cups = ServiceDesiredState::stopped_and_disabled("cups");
 //!
 //! // Just manage whether service is enabled at boot
-//! let mysql = ServiceExpectedState::enabled("mysql", true);
-//! let postfix = ServiceExpectedState::disabled("postfix");
+//! let mysql = ServiceDesiredState::enabled("mysql", true);
+//! let postfix = ServiceDesiredState::disabled("postfix");
 //!
 //! // Manage unconditional action (restart)
-//! let redis = ServiceExpectedState::restarted("redis");
+//! let redis = ServiceDesiredState::restarted("redis");
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::service(httpd, Privilege::WithSudo, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::service(httpd, Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -40,7 +40,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Httpd must be running and enabled
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Service
 //!       Name: httpd
 //!       State: Started
@@ -52,7 +52,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Nginx must be stopped
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Service
 //!       Name: nginx
 //!       State: Stopped
@@ -63,22 +63,22 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: MySQL must be disabled at boot
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Service
 //!       Name: mysql
 //!       Enabled: false
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -86,7 +86,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum ServiceExpectedStatus {
+pub enum ServiceState {
     Started,
     Stopped,
 }
@@ -135,7 +135,7 @@ pub enum ServiceAction {
 #[serde(rename_all_fields = "PascalCase")]
 #[serde(untagged)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum ServiceExpectedState {
+pub enum ServiceDesiredState {
     /// Manage the service's running state and/or boot enablement
     ///
     /// Note: The `enabled` field is only present in this variant to respect the semantics
@@ -145,7 +145,7 @@ pub enum ServiceExpectedState {
         name: String,
         /// Desired running state of the service (optional - can be omitted for enabled-only config)
         #[serde(default)]
-        state: Option<ServiceExpectedStatus>,
+        state: Option<ServiceState>,
         /// Whether the service should be enabled at boot
         enabled: bool,
     },
@@ -158,16 +158,16 @@ pub enum ServiceExpectedState {
     },
 }
 
-impl Timeout for ServiceExpectedState {
+impl Timeout for ServiceDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(10)
     }
 }
 
-impl ServiceExpectedState {
+impl ServiceDesiredState {
     /// Create a state configuration with running state and boot enablement
-    pub fn state(name: &str, state: ServiceExpectedStatus, enabled: bool) -> ServiceExpectedState {
-        ServiceExpectedState::State {
+    pub fn state(name: &str, state: ServiceState, enabled: bool) -> ServiceDesiredState {
+        ServiceDesiredState::State {
             name: name.to_string(),
             state: Some(state),
             enabled,
@@ -175,32 +175,32 @@ impl ServiceExpectedState {
     }
 
     /// Create a state configuration: running and enabled at boot
-    pub fn started_and_enabled(name: &str) -> ServiceExpectedState {
-        ServiceExpectedState::State {
+    pub fn started_and_enabled(name: &str) -> ServiceDesiredState {
+        ServiceDesiredState::State {
             name: name.to_string(),
-            state: Some(ServiceExpectedStatus::Started),
+            state: Some(ServiceState::Started),
             enabled: true,
         }
     }
 
     /// Create a state configuration: running but disabled at boot
-    pub fn started_and_disabled(name: &str) -> ServiceExpectedState {
-        Self::state(name, ServiceExpectedStatus::Started, false)
+    pub fn started_and_disabled(name: &str) -> ServiceDesiredState {
+        Self::state(name, ServiceState::Started, false)
     }
 
     /// Create a state configuration: stopped but enabled at boot
-    pub fn stopped_and_enabled(name: &str) -> ServiceExpectedState {
-        Self::state(name, ServiceExpectedStatus::Stopped, true)
+    pub fn stopped_and_enabled(name: &str) -> ServiceDesiredState {
+        Self::state(name, ServiceState::Stopped, true)
     }
 
     /// Create a state configuration: stopped and disabled at boot
-    pub fn stopped_and_disabled(name: &str) -> ServiceExpectedState {
-        Self::state(name, ServiceExpectedStatus::Stopped, false)
+    pub fn stopped_and_disabled(name: &str) -> ServiceDesiredState {
+        Self::state(name, ServiceState::Stopped, false)
     }
 
     /// Create an enabled-only configuration (no state management, only enablement)
-    pub fn enabled(name: &str, enabled: bool) -> ServiceExpectedState {
-        ServiceExpectedState::State {
+    pub fn enabled(name: &str, enabled: bool) -> ServiceDesiredState {
+        ServiceDesiredState::State {
             name: name.to_string(),
             state: None,
             enabled,
@@ -208,38 +208,35 @@ impl ServiceExpectedState {
     }
 
     /// Create a disabled-only configuration (no state management, only enablement)
-    pub fn disabled(name: &str) -> ServiceExpectedState {
+    pub fn disabled(name: &str) -> ServiceDesiredState {
         Self::enabled(name, false)
     }
 
     /// Create a restarted action configuration
-    pub fn restarted(name: &str) -> ServiceExpectedState {
-        ServiceExpectedState::Action {
+    pub fn restarted(name: &str) -> ServiceDesiredState {
+        ServiceDesiredState::Action {
             name: name.to_string(),
             action: ServiceAction::Restarted,
         }
     }
 
     /// Create a reloaded action configuration
-    pub fn reloaded(name: &str) -> ServiceExpectedState {
-        ServiceExpectedState::Action {
+    pub fn reloaded(name: &str) -> ServiceDesiredState {
+        ServiceDesiredState::Action {
             name: name.to_string(),
             action: ServiceAction::Reloaded,
         }
     }
 }
 
-impl Check for ServiceExpectedState {
+impl Check for ServiceDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        use crate::hosts::properties::InitSystem;
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        use crate::hosts::facts::InitSystem;
+        match host_facts.os_kind() {
             OsKind::Linux(linux_specifics) => match linux_specifics.init_system {
                 InitSystem::Systemd => Ok(()),
                 InitSystem::Unknown => Err(RegentError::IncompatibleHost(
@@ -256,20 +253,20 @@ impl Check for ServiceExpectedState {
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for ServiceDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        // Determine the effective OS kind - assume Linux if HostProperties is None
-        let os_kind = host_properties
+        // Determine the effective OS kind - assume Linux if HostFacts is None
+        let os_kind = host_facts
             .as_ref()
             .map(|props| props.os_kind())
             .unwrap_or(&OsKind::Linux(LinuxSpecifics {
@@ -280,8 +277,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
         match os_kind {
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => {
-                let command_available = host_handler
-                    .is_this_command_available("sc", privilege)
+                let command_available = transport
+                    .is_this_command_available("sc", r#become)
                     .await
                     .unwrap_or(false);
 
@@ -293,8 +290,8 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                 }
             }
             OsKind::Linux(_) => {
-                let command_available = host_handler
-                    .is_this_command_available("systemctl", privilege)
+                let command_available = transport
+                    .is_this_command_available("systemctl", r#become)
                     .await
                     .unwrap_or(false);
 
@@ -319,47 +316,37 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                 match os_kind {
                     #[cfg(feature = "windows")]
                     OsKind::Windows(_) => {
-                        if let Some(expected_state) = state {
-                            match windows_service_is_active(host_handler, name).await {
+                        if let Some(desired_state) = state {
+                            match windows_service_is_active(transport, name).await {
                                 Ok(current_service_activity) => {
-                                    match (current_service_activity, expected_state) {
-                                        (
-                                            ServiceActivityStatus::Active,
-                                            ServiceExpectedStatus::Started,
-                                        )
+                                    match (current_service_activity, desired_state) {
+                                        (ServiceActivityStatus::Active, ServiceState::Started)
                                         | (
                                             ServiceActivityStatus::Inactive,
-                                            ServiceExpectedStatus::Stopped,
+                                            ServiceState::Stopped,
                                         ) => {}
-                                        (
-                                            ServiceActivityStatus::Active,
-                                            ServiceExpectedStatus::Stopped,
-                                        ) => {
+                                        (ServiceActivityStatus::Active, ServiceState::Stopped) => {
                                             remediations.push(Remediation::Service(
-                                                ServiceApiCall::from(
-                                                    ServiceModuleInternalApiCall::Stop(
-                                                        name.clone(),
-                                                    ),
-                                                    privilege.clone(),
+                                                ServiceOperation::from(
+                                                    ServiceInternalOperation::Stop(name.clone()),
+                                                    r#become.clone(),
                                                 ),
                                             ));
                                         }
                                         (
                                             ServiceActivityStatus::Inactive,
-                                            ServiceExpectedStatus::Started,
+                                            ServiceState::Started,
                                         ) => {
                                             remediations.push(Remediation::Service(
-                                                ServiceApiCall::from(
-                                                    ServiceModuleInternalApiCall::Start(
-                                                        name.clone(),
-                                                    ),
-                                                    privilege.clone(),
+                                                ServiceOperation::from(
+                                                    ServiceInternalOperation::Start(name.clone()),
+                                                    r#become.clone(),
                                                 ),
                                             ));
                                         }
                                         (
                                             ServiceActivityStatus::ServiceNotFound,
-                                            _expected_state,
+                                            _desired_state,
                                         ) => {
                                             return Ok(
                                                 AttributeComplianceAssessment::NonCompliantFatal(
@@ -369,7 +356,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                                         }
                                         (
                                             ServiceActivityStatus::UnsupportedCase(details),
-                                            _expected_state,
+                                            _desired_state,
                                         ) => {
                                             return Ok(
                                                 AttributeComplianceAssessment::NonCompliantFatal(
@@ -387,34 +374,34 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                             }
                         }
 
-                        match windows_service_is_enabled(host_handler, name).await {
+                        match windows_service_is_enabled(transport, name).await {
                             Ok(current_service_enabling) => {
                                 match (current_service_enabling, *enabled) {
                                     (ServiceEnablingStatus::Enabled, true)
                                     | (ServiceEnablingStatus::Disabled, false) => {}
                                     (ServiceEnablingStatus::Enabled, false) => {
                                         remediations.push(Remediation::Service(
-                                            ServiceApiCall::from(
-                                                ServiceModuleInternalApiCall::Disable(name.clone()),
-                                                privilege.clone(),
+                                            ServiceOperation::from(
+                                                ServiceInternalOperation::Disable(name.clone()),
+                                                r#become.clone(),
                                             ),
                                         ));
                                         remediations.push(Remediation::Service(
-                                            ServiceApiCall::from(
-                                                ServiceModuleInternalApiCall::Enable(name.clone()),
-                                                privilege.clone(),
+                                            ServiceOperation::from(
+                                                ServiceInternalOperation::Enable(name.clone()),
+                                                r#become.clone(),
                                             ),
                                         ));
                                     }
                                     (ServiceEnablingStatus::Disabled, true) => {
                                         remediations.push(Remediation::Service(
-                                            ServiceApiCall::from(
-                                                ServiceModuleInternalApiCall::Enable(name.clone()),
-                                                privilege.clone(),
+                                            ServiceOperation::from(
+                                                ServiceInternalOperation::Enable(name.clone()),
+                                                r#become.clone(),
                                             ),
                                         ));
                                     }
-                                    (ServiceEnablingStatus::ServiceNotFound, _expected_state) => {
+                                    (ServiceEnablingStatus::ServiceNotFound, _desired_state) => {
                                         return Ok(
                                             AttributeComplianceAssessment::NonCompliantFatal(
                                                 "service not found".to_string(),
@@ -423,7 +410,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                                     }
                                     (
                                         ServiceEnablingStatus::UnsupportedCase(details),
-                                        _expected_state,
+                                        _desired_state,
                                     ) => {
                                         return Ok(
                                             AttributeComplianceAssessment::NonCompliantFatal(
@@ -441,47 +428,37 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                         }
                     }
                     OsKind::Linux(_) => {
-                        if let Some(expected_state) = state {
-                            match service_is_active(host_handler, name).await {
+                        if let Some(desired_state) = state {
+                            match service_is_active(transport, name).await {
                                 Ok(current_service_activity) => {
-                                    match (current_service_activity, expected_state) {
-                                        (
-                                            ServiceActivityStatus::Active,
-                                            ServiceExpectedStatus::Started,
-                                        )
+                                    match (current_service_activity, desired_state) {
+                                        (ServiceActivityStatus::Active, ServiceState::Started)
                                         | (
                                             ServiceActivityStatus::Inactive,
-                                            ServiceExpectedStatus::Stopped,
+                                            ServiceState::Stopped,
                                         ) => {}
-                                        (
-                                            ServiceActivityStatus::Active,
-                                            ServiceExpectedStatus::Stopped,
-                                        ) => {
+                                        (ServiceActivityStatus::Active, ServiceState::Stopped) => {
                                             remediations.push(Remediation::Service(
-                                                ServiceApiCall::from(
-                                                    ServiceModuleInternalApiCall::Stop(
-                                                        name.clone(),
-                                                    ),
-                                                    privilege.clone(),
+                                                ServiceOperation::from(
+                                                    ServiceInternalOperation::Stop(name.clone()),
+                                                    r#become.clone(),
                                                 ),
                                             ));
                                         }
                                         (
                                             ServiceActivityStatus::Inactive,
-                                            ServiceExpectedStatus::Started,
+                                            ServiceState::Started,
                                         ) => {
                                             remediations.push(Remediation::Service(
-                                                ServiceApiCall::from(
-                                                    ServiceModuleInternalApiCall::Start(
-                                                        name.clone(),
-                                                    ),
-                                                    privilege.clone(),
+                                                ServiceOperation::from(
+                                                    ServiceInternalOperation::Start(name.clone()),
+                                                    r#become.clone(),
                                                 ),
                                             ));
                                         }
                                         (
                                             ServiceActivityStatus::ServiceNotFound,
-                                            _expected_state,
+                                            _desired_state,
                                         ) => {
                                             return Ok(
                                                 AttributeComplianceAssessment::NonCompliantFatal(
@@ -491,7 +468,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                                         }
                                         (
                                             ServiceActivityStatus::UnsupportedCase(details),
-                                            _expected_state,
+                                            _desired_state,
                                         ) => {
                                             return Ok(
                                                 AttributeComplianceAssessment::NonCompliantFatal(
@@ -509,34 +486,34 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                             }
                         }
 
-                        match service_is_enabled(host_handler, name).await {
+                        match service_is_enabled(transport, name).await {
                             Ok(current_service_enabling) => {
                                 match (current_service_enabling, *enabled) {
                                     (ServiceEnablingStatus::Enabled, true)
                                     | (ServiceEnablingStatus::Disabled, false) => {}
                                     (ServiceEnablingStatus::Enabled, false) => {
                                         remediations.push(Remediation::Service(
-                                            ServiceApiCall::from(
-                                                ServiceModuleInternalApiCall::Disable(name.clone()),
-                                                privilege.clone(),
+                                            ServiceOperation::from(
+                                                ServiceInternalOperation::Disable(name.clone()),
+                                                r#become.clone(),
                                             ),
                                         ));
                                         remediations.push(Remediation::Service(
-                                            ServiceApiCall::from(
-                                                ServiceModuleInternalApiCall::Enable(name.clone()),
-                                                privilege.clone(),
+                                            ServiceOperation::from(
+                                                ServiceInternalOperation::Enable(name.clone()),
+                                                r#become.clone(),
                                             ),
                                         ));
                                     }
                                     (ServiceEnablingStatus::Disabled, true) => {
                                         remediations.push(Remediation::Service(
-                                            ServiceApiCall::from(
-                                                ServiceModuleInternalApiCall::Enable(name.clone()),
-                                                privilege.clone(),
+                                            ServiceOperation::from(
+                                                ServiceInternalOperation::Enable(name.clone()),
+                                                r#become.clone(),
                                             ),
                                         ));
                                     }
-                                    (ServiceEnablingStatus::ServiceNotFound, _expected_state) => {
+                                    (ServiceEnablingStatus::ServiceNotFound, _desired_state) => {
                                         return Ok(
                                             AttributeComplianceAssessment::NonCompliantFatal(
                                                 "service not found".to_string(),
@@ -545,7 +522,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                                     }
                                     (
                                         ServiceEnablingStatus::UnsupportedCase(details),
-                                        _expected_state,
+                                        _desired_state,
                                     ) => {
                                         return Ok(
                                             AttributeComplianceAssessment::NonCompliantFatal(
@@ -574,29 +551,29 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
                 #[cfg(feature = "windows")]
                 OsKind::Windows(_) => match &action {
                     ServiceAction::Restarted => {
-                        remediations.push(Remediation::Service(ServiceApiCall::from(
-                            ServiceModuleInternalApiCall::Restart(name.clone()),
-                            privilege.clone(),
+                        remediations.push(Remediation::Service(ServiceOperation::from(
+                            ServiceInternalOperation::Restart(name.clone()),
+                            r#become.clone(),
                         )));
                     }
                     ServiceAction::Reloaded => {
-                        remediations.push(Remediation::Service(ServiceApiCall::from(
-                            ServiceModuleInternalApiCall::Reload(name.clone()),
-                            privilege.clone(),
+                        remediations.push(Remediation::Service(ServiceOperation::from(
+                            ServiceInternalOperation::Reload(name.clone()),
+                            r#become.clone(),
                         )));
                     }
                 },
                 OsKind::Linux(_) => match &action {
                     ServiceAction::Restarted => {
-                        remediations.push(Remediation::Service(ServiceApiCall::from(
-                            ServiceModuleInternalApiCall::Restart(name.clone()),
-                            privilege.clone(),
+                        remediations.push(Remediation::Service(ServiceOperation::from(
+                            ServiceInternalOperation::Restart(name.clone()),
+                            r#become.clone(),
                         )));
                     }
                     ServiceAction::Reloaded => {
-                        remediations.push(Remediation::Service(ServiceApiCall::from(
-                            ServiceModuleInternalApiCall::Reload(name.clone()),
-                            privilege.clone(),
+                        remediations.push(Remediation::Service(ServiceOperation::from(
+                            ServiceInternalOperation::Reload(name.clone()),
+                            r#become.clone(),
                         )));
                     }
                 },
@@ -621,7 +598,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for ServiceExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
-pub enum ServiceModuleInternalApiCall {
+pub enum ServiceInternalOperation {
     Start(String),
     Stop(String),
     Restart(String),
@@ -630,56 +607,53 @@ pub enum ServiceModuleInternalApiCall {
     Disable(String),
 }
 
-impl std::fmt::Display for ServiceModuleInternalApiCall {
+impl std::fmt::Display for ServiceInternalOperation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ServiceModuleInternalApiCall::Start(s) => write!(f, "start {}", s),
-            ServiceModuleInternalApiCall::Stop(s) => write!(f, "stop {}", s),
-            ServiceModuleInternalApiCall::Restart(s) => write!(f, "restart {}", s),
-            ServiceModuleInternalApiCall::Reload(s) => write!(f, "reload {}", s),
-            ServiceModuleInternalApiCall::Enable(s) => write!(f, "enable {}", s),
-            ServiceModuleInternalApiCall::Disable(s) => write!(f, "disable {}", s),
+            ServiceInternalOperation::Start(s) => write!(f, "start {}", s),
+            ServiceInternalOperation::Stop(s) => write!(f, "stop {}", s),
+            ServiceInternalOperation::Restart(s) => write!(f, "restart {}", s),
+            ServiceInternalOperation::Reload(s) => write!(f, "reload {}", s),
+            ServiceInternalOperation::Enable(s) => write!(f, "enable {}", s),
+            ServiceInternalOperation::Disable(s) => write!(f, "disable {}", s),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ServiceApiCall {
-    pub api_call: ServiceModuleInternalApiCall,
-    privilege: Privilege,
+pub struct ServiceOperation {
+    pub operation: ServiceInternalOperation,
+    r#become: Become,
 }
 
-impl ServiceApiCall {
+impl ServiceOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            ServiceModuleInternalApiCall::Start(s) => format!("Start service {}", s),
-            ServiceModuleInternalApiCall::Stop(s) => format!("Stop service {}", s),
-            ServiceModuleInternalApiCall::Restart(s) => format!("Restart service {}", s),
-            ServiceModuleInternalApiCall::Reload(s) => format!("Reload service {}", s),
-            ServiceModuleInternalApiCall::Enable(s) => format!("Enable service {}", s),
-            ServiceModuleInternalApiCall::Disable(s) => format!("Disable service {}", s),
+        match &self.operation {
+            ServiceInternalOperation::Start(s) => format!("Start service {}", s),
+            ServiceInternalOperation::Stop(s) => format!("Stop service {}", s),
+            ServiceInternalOperation::Restart(s) => format!("Restart service {}", s),
+            ServiceInternalOperation::Reload(s) => format!("Reload service {}", s),
+            ServiceInternalOperation::Enable(s) => format!("Enable service {}", s),
+            ServiceInternalOperation::Disable(s) => format!("Disable service {}", s),
         }
     }
 
-    fn from(api_call: ServiceModuleInternalApiCall, privilege: Privilege) -> ServiceApiCall {
-        ServiceApiCall {
-            api_call,
-            privilege,
+    fn from(operation: ServiceInternalOperation, r#become: Become) -> ServiceOperation {
+        ServiceOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Check for ServiceApiCall {
+impl Check for ServiceOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        use crate::hosts::properties::InitSystem;
-        match host_properties.os_kind() {
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        use crate::hosts::facts::InitSystem;
+        match host_facts.os_kind() {
             OsKind::Linux(linux_specifics) => match linux_specifics.init_system {
                 InitSystem::Systemd => Ok(()),
                 InitSystem::Unknown => Err(RegentError::IncompatibleHost(
@@ -696,19 +670,19 @@ impl Check for ServiceApiCall {
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for ServiceApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for ServiceOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        // Determine the effective OS kind - assume Linux if HostProperties is None
-        let os_kind = host_properties
+        // Determine the effective OS kind - assume Linux if HostFacts is None
+        let os_kind = host_facts
             .as_ref()
             .map(|props| props.os_kind())
             .unwrap_or(&OsKind::Linux(LinuxSpecifics {
@@ -719,69 +693,69 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for ServiceApiCall {
         match os_kind {
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => {
-                let cmd = match &self.api_call {
-                    ServiceModuleInternalApiCall::Start(s) => format!("net start {}", s),
-                    ServiceModuleInternalApiCall::Stop(s) => format!("net stop {}", s),
-                    ServiceModuleInternalApiCall::Restart(s) => {
+                let cmd = match &self.operation {
+                    ServiceInternalOperation::Start(s) => format!("net start {}", s),
+                    ServiceInternalOperation::Stop(s) => format!("net stop {}", s),
+                    ServiceInternalOperation::Restart(s) => {
                         // Windows doesn't have a direct restart command, we stop then start
                         format!("net stop {} && net start {}", s, s)
                     }
-                    ServiceModuleInternalApiCall::Reload(s) => {
+                    ServiceInternalOperation::Reload(s) => {
                         // Windows doesn't have a direct reload command
                         // This might not be supported for all services
                         format!("sc control {} 128", s) // Sends a reload parameter, but not all services support this
                     }
-                    ServiceModuleInternalApiCall::Enable(s) => {
+                    ServiceInternalOperation::Enable(s) => {
                         format!("sc config {} start= auto", s)
                     }
-                    ServiceModuleInternalApiCall::Disable(s) => {
+                    ServiceInternalOperation::Disable(s) => {
                         format!("sc config {} start= disabled", s)
                     }
                 };
 
-                let result = host_handler.run_windows_command(&cmd).await;
+                let result = transport.run_windows_command(&cmd).await;
 
                 match result {
                     Ok(result) => {
                         if result.return_code == 0 {
-                            Ok(InternalApiCallOutcome::Success(None))
+                            Ok(InternalOperationOutcome::Success(None))
                         } else {
-                            Ok(InternalApiCallOutcome::Failure(format!(
+                            Ok(InternalOperationOutcome::Failure(format!(
                                 "RC: {}, STDOUT: {}, STDERR: {}",
                                 result.return_code, result.stdout, result.stderr
                             )))
                         }
                     }
-                    Err(e) => Ok(InternalApiCallOutcome::Failure(format!(
+                    Err(e) => Ok(InternalOperationOutcome::Failure(format!(
                         "Command execution failed: {:?}",
                         e
                     ))),
                 }
             }
             OsKind::Linux(_) => {
-                let cmd = match &self.api_call {
-                    ServiceModuleInternalApiCall::Start(s) => format!("systemctl start {}", s),
-                    ServiceModuleInternalApiCall::Stop(s) => format!("systemctl stop {}", s),
-                    ServiceModuleInternalApiCall::Restart(s) => format!("systemctl restart {}", s),
-                    ServiceModuleInternalApiCall::Reload(s) => format!("systemctl reload {}", s),
-                    ServiceModuleInternalApiCall::Enable(s) => format!("systemctl enable {}", s),
-                    ServiceModuleInternalApiCall::Disable(s) => format!("systemctl disable {}", s),
+                let cmd = match &self.operation {
+                    ServiceInternalOperation::Start(s) => format!("systemctl start {}", s),
+                    ServiceInternalOperation::Stop(s) => format!("systemctl stop {}", s),
+                    ServiceInternalOperation::Restart(s) => format!("systemctl restart {}", s),
+                    ServiceInternalOperation::Reload(s) => format!("systemctl reload {}", s),
+                    ServiceInternalOperation::Enable(s) => format!("systemctl enable {}", s),
+                    ServiceInternalOperation::Disable(s) => format!("systemctl disable {}", s),
                 };
 
-                let result = host_handler.run_command(&cmd, &self.privilege).await;
+                let result = transport.run_command(&cmd, &self.r#become).await;
 
                 match result {
                     Ok(result) => {
                         if result.return_code == 0 {
-                            Ok(InternalApiCallOutcome::Success(None))
+                            Ok(InternalOperationOutcome::Success(None))
                         } else {
-                            Ok(InternalApiCallOutcome::Failure(format!(
+                            Ok(InternalOperationOutcome::Failure(format!(
                                 "RC: {}, STDOUT: {}, STDERR: {}",
                                 result.return_code, result.stdout, result.stderr
                             )))
                         }
                     }
-                    Err(e) => Ok(InternalApiCallOutcome::Failure(format!(
+                    Err(e) => Ok(InternalOperationOutcome::Failure(format!(
                         "Command execution failed: {:?}",
                         e
                     ))),
@@ -797,12 +771,12 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for ServiceApiCall {
     }
 }
 
-async fn service_is_active<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn service_is_active<Handler: Transport>(
+    transport: &mut Handler,
     name: &str,
 ) -> Result<ServiceActivityStatus, String> {
-    match host_handler
-        .run_command(&format!("systemctl is-active {}", name), &Privilege::None)
+    match transport
+        .run_command(&format!("systemctl is-active {}", name), &Become::None)
         .await
     {
         Ok(r) => match r.return_code {
@@ -815,12 +789,12 @@ async fn service_is_active<Handler: HostHandler>(
     }
 }
 
-async fn service_is_enabled<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn service_is_enabled<Handler: Transport>(
+    transport: &mut Handler,
     name: &str,
 ) -> Result<ServiceEnablingStatus, String> {
-    match host_handler
-        .run_command(&format!("systemctl is-enabled {}", name), &Privilege::None)
+    match transport
+        .run_command(&format!("systemctl is-enabled {}", name), &Become::None)
         .await
     {
         Ok(r) => match r.return_code {
@@ -837,11 +811,11 @@ async fn service_is_enabled<Handler: HostHandler>(
 }
 
 #[cfg(feature = "windows")]
-async fn windows_service_is_active<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn windows_service_is_active<Handler: Transport>(
+    transport: &mut Handler,
     name: &str,
 ) -> Result<ServiceActivityStatus, String> {
-    match host_handler
+    match transport
         .run_windows_command(&format!("sc query {}", name))
         .await
     {
@@ -879,11 +853,11 @@ async fn windows_service_is_active<Handler: HostHandler>(
 }
 
 #[cfg(feature = "windows")]
-async fn windows_service_is_enabled<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn windows_service_is_enabled<Handler: Transport>(
+    transport: &mut Handler,
     name: &str,
 ) -> Result<ServiceEnablingStatus, String> {
-    match host_handler
+    match transport
         .run_windows_command(&format!("sc qc {}", name))
         .await
     {
@@ -960,30 +934,30 @@ mod tests {
 - Name: nginx
   Enabled: true
         ";
-        let _: Vec<ServiceExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let _: Vec<ServiceDesiredState> = yaml_serde::from_str(raw).unwrap();
     }
 
     #[test]
     fn named_constructors_match_explicit_state() {
         assert_eq!(
-            ServiceExpectedState::started_and_enabled("nginx"),
-            ServiceExpectedState::state("nginx", ServiceExpectedStatus::Started, true)
+            ServiceDesiredState::started_and_enabled("nginx"),
+            ServiceDesiredState::state("nginx", ServiceState::Started, true)
         );
         assert_eq!(
-            ServiceExpectedState::started_and_disabled("nginx"),
-            ServiceExpectedState::state("nginx", ServiceExpectedStatus::Started, false)
+            ServiceDesiredState::started_and_disabled("nginx"),
+            ServiceDesiredState::state("nginx", ServiceState::Started, false)
         );
         assert_eq!(
-            ServiceExpectedState::stopped_and_enabled("nginx"),
-            ServiceExpectedState::state("nginx", ServiceExpectedStatus::Stopped, true)
+            ServiceDesiredState::stopped_and_enabled("nginx"),
+            ServiceDesiredState::state("nginx", ServiceState::Stopped, true)
         );
         assert_eq!(
-            ServiceExpectedState::stopped_and_disabled("nginx"),
-            ServiceExpectedState::state("nginx", ServiceExpectedStatus::Stopped, false)
+            ServiceDesiredState::stopped_and_disabled("nginx"),
+            ServiceDesiredState::state("nginx", ServiceState::Stopped, false)
         );
         assert_eq!(
-            ServiceExpectedState::disabled("nginx"),
-            ServiceExpectedState::enabled("nginx", false)
+            ServiceDesiredState::disabled("nginx"),
+            ServiceDesiredState::enabled("nginx", false)
         );
     }
 }

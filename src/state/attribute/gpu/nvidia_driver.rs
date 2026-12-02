@@ -1,6 +1,6 @@
 //! NVIDIA driver attribute
 //!
-//! This module provides the `NvidiaDriverExpectedState` type for installing the NVIDIA GPU
+//! This module provides the `NvidiaDriverDesiredState` type for installing the NVIDIA GPU
 //! driver (and optionally the CUDA toolkit) from NVIDIA's CUDA network repository,
 //! `https://developer.download.nvidia.com/compute/cuda/repos/<distro>/<arch>/`, as described in
 //! the [NVIDIA Driver Installation Guide](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/).
@@ -12,7 +12,7 @@
 //! and architecture are detected at assessment time (`/etc/os-release`, `uname -m`): an
 //! unsupported host is reported as a fatal non-compliance.
 //!
-//! **Privilege:** installing packages needs root, use `!WithSudo`.
+//! **Become:** installing packages needs root, use `!Sudo`.
 //!
 //! # Invalid states are unrepresentable
 //!
@@ -82,10 +82,10 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::gpu::nvidia_driver::{NvidiaDriverConfig, NvidiaDriverExpectedState};
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::state::attribute::gpu::nvidia_driver::{NvidiaDriverConfig, NvidiaDriverDesiredState};
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn gpu_node() -> Result<ExpectedState, RegentError> {
+//! fn gpu_node() -> Result<DesiredState, RegentError> {
 //!     // with_latest_open_kernel_modules() (default) | with_open_kernel_modules(<branch>)
 //!     // | with_proprietary_kernel_modules(<branch 570-610>)
 //!     let config = NvidiaDriverConfig::new()
@@ -93,10 +93,10 @@
 //!         .with_cuda_toolkit("12.8".parse()?)
 //!         .with_persistence_mode(true);
 //!
-//!     Ok(ExpectedState::new()
+//!     Ok(DesiredState::new()
 //!         .with_attribute(Attribute::nvidia_driver(
-//!             NvidiaDriverExpectedState::present(config),
-//!             Privilege::WithSudo,
+//!             NvidiaDriverDesiredState::present(config),
+//!             Become::Sudo,
 //!             None,
 //!         ))
 //!         .build())
@@ -108,7 +108,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: NVIDIA driver must be installed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !NvidiaDriver
 //!       State: !Present
 //!         KernelModules: !Open 580   # !Open Latest (default) | !Open <branch> | !Proprietary <branch 570-610>
@@ -121,7 +121,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: NVIDIA driver must be installed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !NvidiaDriver
 //!       State: !Present {}
 //! ```
@@ -131,21 +131,21 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: NVIDIA driver must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !NvidiaDriver
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::attribute::container::container_spec::quoted_command;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
@@ -176,7 +176,7 @@ const PERSISTENCE_DAEMON: &str = "nvidia-persistenced";
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct NvidiaDriverExpectedState {
+pub struct NvidiaDriverDesiredState {
     state: NvidiaDriverState,
 }
 
@@ -189,7 +189,7 @@ pub enum NvidiaDriverState {
     Absent,
 }
 
-impl NvidiaDriverExpectedState {
+impl NvidiaDriverDesiredState {
     /// Driver must be installed and loaded with this configuration
     pub fn present(config: NvidiaDriverConfig) -> Self {
         Self {
@@ -615,7 +615,7 @@ impl CudaVersion {
 }
 
 fn invalid_value(what: &str, value: &str, details: &str) -> RegentError {
-    RegentError::IncoherentExpectedState(format!("Invalid {} {:?}: {}", what, value, details))
+    RegentError::IncoherentDesiredState(format!("Invalid {} {:?}: {}", what, value, details))
 }
 
 /// How a driver branch is selected (`None`: latest branch, no pin or lock)
@@ -1245,7 +1245,7 @@ fn parse_secure_boot(output: &str) -> Option<bool> {
     }
 }
 
-/// Whether `nvidia-persistenced` is in the expected state. A static unit can't be enabled nor
+/// Whether `nvidia-persistenced` is in the desired state. A static unit can't be enabled nor
 /// disabled: only whether it runs matters.
 fn is_persistence_mode_set(state: &UnitState, persistence_mode: bool) -> bool {
     if persistence_mode {
@@ -1307,14 +1307,14 @@ struct DriverHost {
 }
 
 /// Detect the CUDA repository of the host. `Ok(Err(..))` for unsupported hosts.
-async fn detect_host<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn detect_host<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<Result<DriverHost, String>, RegentError> {
     let os_release =
-        parse_os_release(&query_output(host_handler, "cat /etc/os-release", privilege).await?);
-    let machine = query_output(host_handler, "uname -m", privilege).await?;
-    let kernel_release = query_output(host_handler, "uname -r", privilege)
+        parse_os_release(&query_output(transport, "cat /etc/os-release", r#become).await?);
+    let machine = query_output(transport, "uname -m", r#become).await?;
+    let kernel_release = query_output(transport, "uname -r", r#become)
         .await?
         .trim()
         .to_string();
@@ -1336,18 +1336,18 @@ async fn detect_host<Handler: HostHandler>(
     )
 }
 
-async fn current_selection<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn current_selection<Handler: Transport>(
+    transport: &mut Handler,
     selection: &BranchSelection,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<CurrentSelection, RegentError> {
     match selection {
         BranchSelection::ModuleStream(_) => {
             // Fails when no stream is enabled: the output is what matters
             let result = query(
-                host_handler,
+                transport,
                 &quoted_command(&["dnf", "-q", "module", "list", "--enabled", "nvidia-driver"]),
-                privilege,
+                r#become,
             )
             .await?;
             Ok(CurrentSelection::ModuleStream(parse_enabled_module_stream(
@@ -1357,9 +1357,9 @@ async fn current_selection<Handler: HostHandler>(
         BranchSelection::VersionLock(_) => {
             // Fails when the versionlock plugin is not installed: no lock then
             let result = query(
-                host_handler,
+                transport,
                 &quoted_command(&["dnf", "versionlock", "list"]),
-                privilege,
+                r#become,
             )
             .await?;
             let locks = if result.return_code == 0 {
@@ -1371,9 +1371,9 @@ async fn current_selection<Handler: HostHandler>(
         }
         BranchSelection::ZypperLock(_) => {
             let result = query(
-                host_handler,
+                transport,
                 &quoted_command(&["cat", "/etc/zypp/locks"]),
-                privilege,
+                r#become,
             )
             .await?;
             let locks = if result.return_code == 0 {
@@ -1386,40 +1386,37 @@ async fn current_selection<Handler: HostHandler>(
     }
 }
 
-impl Timeout for NvidiaDriverExpectedState {
+impl Timeout for NvidiaDriverDesiredState {
     fn default_timeout(&self) -> Duration {
         // Installing the driver builds the kernel modules with DKMS
         Duration::from_secs(1800)
     }
 }
 
-impl Check for NvidiaDriverExpectedState {
+impl Check for NvidiaDriverDesiredState {
     fn check(&self) -> Result<(), RegentError> {
-        // Every value is validated when its type is built: an existing NvidiaDriverExpectedState is valid
+        // Every value is validated when its type is built: an existing NvidiaDriverDesiredState is valid
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaDriverExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for NvidiaDriverDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let host = match detect_host(host_handler, privilege).await? {
+        let host = match detect_host(transport, r#become).await? {
             Ok(host) => host,
             Err(reason) => return Ok(AttributeComplianceAssessment::NonCompliantFatal(reason)),
         };
@@ -1427,34 +1424,34 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaDriverExpectedSta
         let family = distro.package_family();
 
         let mut remediations: Vec<Remediation> = Vec::new();
-        let mut push = |api_call: NvidiaDriverInternalApiCall| {
-            remediations.push(Remediation::NvidiaDriver(NvidiaDriverApiCall::from(
-                api_call,
-                privilege.clone(),
+        let mut push = |operation: NvidiaDriverInternalOperation| {
+            remediations.push(Remediation::NvidiaDriver(NvidiaDriverOperation::from(
+                operation,
+                r#become.clone(),
             )));
         };
 
         match &self.state {
             NvidiaDriverState::Absent => {
                 let installed = installed_packages(
-                    host_handler,
+                    transport,
                     family,
                     driver_package_patterns(distro),
-                    privilege,
+                    r#become,
                 )
                 .await?;
                 let packages = driver_packages_to_remove(installed.keys());
                 if !packages.is_empty() {
-                    push(NvidiaDriverInternalApiCall::RemoveDriver {
+                    push(NvidiaDriverInternalOperation::RemoveDriver {
                         distro,
                         packages,
                         reason: "the driver must be absent".to_string(),
                     });
                 }
                 if let Some(selection) = unpinned_selection(distro) {
-                    let current = current_selection(host_handler, &selection, privilege).await?;
+                    let current = current_selection(transport, &selection, r#become).await?;
                     if !current.matches(&selection) {
-                        push(NvidiaDriverInternalApiCall::SelectBranch {
+                        push(NvidiaDriverInternalOperation::SelectBranch {
                             distro,
                             selection,
                             undo: current.to_undo(),
@@ -1467,38 +1464,34 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaDriverExpectedSta
                 let branch = modules.branch();
 
                 if !is_repository_configured(
-                    host_handler,
+                    transport,
                     family,
                     &host.repository.url_fragment(),
-                    privilege,
+                    r#become,
                 )
                 .await?
                 {
-                    push(NvidiaDriverInternalApiCall::AddRepository(
+                    push(NvidiaDriverInternalOperation::AddRepository(
                         host.repository.clone(),
                     ));
                 }
 
-                let installed = installed_packages(
-                    host_handler,
-                    family,
-                    driver_meta_patterns(distro),
-                    privilege,
-                )
-                .await?;
+                let installed =
+                    installed_packages(transport, family, driver_meta_patterns(distro), r#become)
+                        .await?;
                 let installed_driver = installed_driver_status(&installed, modules, distro);
                 let needs_install = installed_driver != InstalledDriver::Expected;
 
                 // Another branch or flavor: remove the current driver, then install the expected one
                 if let InstalledDriver::Different(reason) = installed_driver {
                     let installed = installed_packages(
-                        host_handler,
+                        transport,
                         family,
                         driver_package_patterns(distro),
-                        privilege,
+                        r#become,
                     )
                     .await?;
-                    push(NvidiaDriverInternalApiCall::RemoveDriver {
+                    push(NvidiaDriverInternalOperation::RemoveDriver {
                         distro,
                         packages: driver_packages_to_remove(installed.keys()),
                         reason,
@@ -1507,9 +1500,9 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaDriverExpectedSta
 
                 // On apt, the branch meta package pins the branch: nothing to select
                 if let Some(selection) = modules.branch_selection(distro) {
-                    let current = current_selection(host_handler, &selection, privilege).await?;
+                    let current = current_selection(transport, &selection, r#become).await?;
                     if !current.matches(&selection) {
-                        push(NvidiaDriverInternalApiCall::SelectBranch {
+                        push(NvidiaDriverInternalOperation::SelectBranch {
                             distro,
                             selection,
                             undo: current.to_undo(),
@@ -1520,15 +1513,15 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaDriverExpectedSta
                 if needs_install {
                     let mut packages = vec![modules.install_package(distro)];
                     packages.extend(distro.kernel_headers_packages(&host.kernel_release));
-                    push(NvidiaDriverInternalApiCall::InstallDriver { family, packages });
+                    push(NvidiaDriverInternalOperation::InstallDriver { family, packages });
                 }
 
                 if let Some(cuda_toolkit) = &config.cuda_toolkit {
                     let package = cuda_toolkit.package();
                     let installed =
-                        installed_packages(host_handler, family, &[&package], privilege).await?;
+                        installed_packages(transport, family, &[&package], r#become).await?;
                     if !installed.contains_key(&package) {
-                        push(NvidiaDriverInternalApiCall::InstallCudaToolkit {
+                        push(NvidiaDriverInternalOperation::InstallCudaToolkit {
                             family,
                             version: *cuda_toolkit,
                         });
@@ -1538,28 +1531,28 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaDriverExpectedSta
                 // Loading fails with "reboot required" when the module can't be replaced, which
                 // stops the remediations after it: only the persistence mode, which needs the module, comes after
                 if needs_install {
-                    push(NvidiaDriverInternalApiCall::LoadKernelModule {
+                    push(NvidiaDriverInternalOperation::LoadKernelModule {
                         flavor: modules.flavor(),
                         branch,
                         reason: format!("{} is being installed", modules.install_package(distro)),
                     });
                 } else {
-                    let loaded = loaded_driver(host_handler, privilege).await?;
-                    let smi = query(host_handler, &smi_command(), privilege).await?;
+                    let loaded = loaded_driver(transport, r#become).await?;
+                    let smi = query(transport, &smi_command(), r#become).await?;
                     let smi = parse_smi(smi.return_code, &smi.stdout);
                     if let Some(reason) =
                         runtime_issue(loaded.as_ref(), &smi, modules.flavor(), branch)
                     {
                         if loaded.is_none() {
                             let pci_devices =
-                                query(host_handler, PCI_DEVICES_COMMAND, privilege).await?;
+                                query(transport, PCI_DEVICES_COMMAND, r#become).await?;
                             if !has_nvidia_gpu(&pci_devices.stdout) {
                                 return Ok(AttributeComplianceAssessment::NonCompliantFatal(
                                     "the NVIDIA driver is installed but no NVIDIA GPU was found on the PCI bus (vendor 0x10de): the kernel module can't be loaded".to_string(),
                                 ));
                             }
                         }
-                        push(NvidiaDriverInternalApiCall::LoadKernelModule {
+                        push(NvidiaDriverInternalOperation::LoadKernelModule {
                             flavor: modules.flavor(),
                             branch,
                             reason,
@@ -1568,10 +1561,10 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaDriverExpectedSta
                 }
 
                 if let Some(persistence_mode) = config.persistence_mode {
-                    let state = unit_state(host_handler, PERSISTENCE_DAEMON, privilege).await?;
+                    let state = unit_state(transport, PERSISTENCE_DAEMON, r#become).await?;
                     let is_compliant = is_persistence_mode_set(&state, persistence_mode);
                     if !is_compliant {
-                        push(NvidiaDriverInternalApiCall::SetPersistenceMode(
+                        push(NvidiaDriverInternalOperation::SetPersistenceMode(
                             persistence_mode,
                         ));
                     }
@@ -1591,7 +1584,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for NvidiaDriverExpectedSta
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum NvidiaDriverInternalApiCall {
+pub enum NvidiaDriverInternalOperation {
     /// Configure the NVIDIA CUDA network repository
     AddRepository(CudaRepository),
     /// Pin or lock the driver branch, after removing the pins and locks in `undo`
@@ -1626,21 +1619,21 @@ pub enum NvidiaDriverInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NvidiaDriverApiCall {
-    pub api_call: NvidiaDriverInternalApiCall,
-    privilege: Privilege,
+pub struct NvidiaDriverOperation {
+    pub operation: NvidiaDriverInternalOperation,
+    r#become: Become,
 }
 
-impl NvidiaDriverApiCall {
+impl NvidiaDriverOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            NvidiaDriverInternalApiCall::AddRepository(repository) => {
+        match &self.operation {
+            NvidiaDriverInternalOperation::AddRepository(repository) => {
                 format!("Add the NVIDIA CUDA repository {}", repository.base_url())
             }
-            NvidiaDriverInternalApiCall::SelectBranch { selection, .. } => {
+            NvidiaDriverInternalOperation::SelectBranch { selection, .. } => {
                 format!("Select the NVIDIA driver branch: {}", selection)
             }
-            NvidiaDriverInternalApiCall::RemoveDriver {
+            NvidiaDriverInternalOperation::RemoveDriver {
                 packages, reason, ..
             } => {
                 format!(
@@ -1649,126 +1642,123 @@ impl NvidiaDriverApiCall {
                     reason
                 )
             }
-            NvidiaDriverInternalApiCall::InstallDriver { packages, .. } => {
+            NvidiaDriverInternalOperation::InstallDriver { packages, .. } => {
                 format!("Install the NVIDIA driver: {}", packages.join(", "))
             }
-            NvidiaDriverInternalApiCall::InstallCudaToolkit { version, .. } => {
+            NvidiaDriverInternalOperation::InstallCudaToolkit { version, .. } => {
                 format!(
                     "Install the CUDA toolkit {} ({})",
                     version,
                     version.package()
                 )
             }
-            NvidiaDriverInternalApiCall::LoadKernelModule { flavor, reason, .. } => format!(
+            NvidiaDriverInternalOperation::LoadKernelModule { flavor, reason, .. } => format!(
                 "Load the {} NVIDIA kernel module ({}); a reboot is required if it can't be loaded",
                 flavor, reason
             ),
-            NvidiaDriverInternalApiCall::SetPersistenceMode(true) => {
+            NvidiaDriverInternalOperation::SetPersistenceMode(true) => {
                 format!("Enable and start {}", PERSISTENCE_DAEMON)
             }
-            NvidiaDriverInternalApiCall::SetPersistenceMode(false) => {
+            NvidiaDriverInternalOperation::SetPersistenceMode(false) => {
                 format!("Disable and stop {}", PERSISTENCE_DAEMON)
             }
         }
     }
 
-    fn from(api_call: NvidiaDriverInternalApiCall, privilege: Privilege) -> NvidiaDriverApiCall {
-        NvidiaDriverApiCall {
-            api_call,
-            privilege,
+    fn from(operation: NvidiaDriverInternalOperation, r#become: Become) -> NvidiaDriverOperation {
+        NvidiaDriverOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Timeout for NvidiaDriverApiCall {
+impl Timeout for NvidiaDriverOperation {
     fn default_timeout(&self) -> Duration {
-        match &self.api_call {
-            NvidiaDriverInternalApiCall::InstallDriver { .. }
-            | NvidiaDriverInternalApiCall::InstallCudaToolkit { .. } => Duration::from_secs(1800),
-            NvidiaDriverInternalApiCall::RemoveDriver { .. } => Duration::from_secs(900),
+        match &self.operation {
+            NvidiaDriverInternalOperation::InstallDriver { .. }
+            | NvidiaDriverInternalOperation::InstallCudaToolkit { .. } => Duration::from_secs(1800),
+            NvidiaDriverInternalOperation::RemoveDriver { .. } => Duration::from_secs(900),
             _ => Duration::from_secs(300),
         }
     }
 }
 
-impl Check for NvidiaDriverApiCall {
+impl Check for NvidiaDriverOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_linux_host(host_properties, ATTRIBUTE)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_linux_host(host_facts, ATTRIBUTE)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for NvidiaDriverApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for NvidiaDriverOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let privilege = &self.privilege;
-        match &self.api_call {
-            NvidiaDriverInternalApiCall::AddRepository(repository) => {
-                repository.setup(host_handler, privilege).await
+        let r#become = &self.r#become;
+        match &self.operation {
+            NvidiaDriverInternalOperation::AddRepository(repository) => {
+                repository.setup(transport, r#become).await
             }
-            NvidiaDriverInternalApiCall::SelectBranch {
+            NvidiaDriverInternalOperation::SelectBranch {
                 distro,
                 selection,
                 undo,
             } => Ok(run_steps(
-                host_handler,
+                transport,
                 &branch_selection_commands(selection, *distro, undo),
-                privilege,
+                r#become,
             )
             .await),
-            NvidiaDriverInternalApiCall::RemoveDriver {
+            NvidiaDriverInternalOperation::RemoveDriver {
                 distro, packages, ..
             } => Ok(run_step(
-                host_handler,
+                transport,
                 &distro.package_family().remove_command(packages),
-                privilege,
+                r#become,
             )
             .await),
-            NvidiaDriverInternalApiCall::InstallDriver { family, packages } => Ok(run_steps(
-                host_handler,
+            NvidiaDriverInternalOperation::InstallDriver { family, packages } => Ok(run_steps(
+                transport,
                 &family.install_commands(packages, false),
-                privilege,
+                r#become,
             )
             .await),
-            NvidiaDriverInternalApiCall::InstallCudaToolkit { family, version } => Ok(run_steps(
-                host_handler,
+            NvidiaDriverInternalOperation::InstallCudaToolkit { family, version } => Ok(run_steps(
+                transport,
                 &family.install_commands(&[version.package()], false),
-                privilege,
+                r#become,
             )
             .await),
-            NvidiaDriverInternalApiCall::LoadKernelModule { flavor, branch, .. } => {
-                load_kernel_module(host_handler, *flavor, *branch, privilege).await
+            NvidiaDriverInternalOperation::LoadKernelModule { flavor, branch, .. } => {
+                load_kernel_module(transport, *flavor, *branch, r#become).await
             }
-            NvidiaDriverInternalApiCall::SetPersistenceMode(persistence_mode) => {
-                let state = unit_state(host_handler, PERSISTENCE_DAEMON, privilege).await?;
+            NvidiaDriverInternalOperation::SetPersistenceMode(persistence_mode) => {
+                let state = unit_state(transport, PERSISTENCE_DAEMON, r#become).await?;
                 let outcome = run_steps(
-                    host_handler,
+                    transport,
                     &persistence_mode_commands(&state, *persistence_mode),
-                    privilege,
+                    r#become,
                 )
                 .await;
                 if !is_success(&outcome) {
                     return Ok(outcome);
                 }
-                let state = unit_state(host_handler, PERSISTENCE_DAEMON, privilege).await?;
+                let state = unit_state(transport, PERSISTENCE_DAEMON, r#become).await?;
                 if is_persistence_mode_set(&state, *persistence_mode) {
                     Ok(outcome)
                 } else {
-                    Ok(InternalApiCallOutcome::Failure(format!(
+                    Ok(InternalOperationOutcome::Failure(format!(
                         "{} is still {:?} and {} after the change",
                         PERSISTENCE_DAEMON,
                         state.enablement,
@@ -1781,47 +1771,47 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for NvidiaDriverApiCall {
 }
 
 /// Load the NVIDIA kernel module and verify the driver works, never rebooting the host
-async fn load_kernel_module<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn load_kernel_module<Handler: Transport>(
+    transport: &mut Handler,
     flavor: KernelModuleFlavor,
     branch: Option<u32>,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    let pci_devices = query(host_handler, PCI_DEVICES_COMMAND, privilege).await?;
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    let pci_devices = query(transport, PCI_DEVICES_COMMAND, r#become).await?;
     if !has_nvidia_gpu(&pci_devices.stdout) {
-        return Ok(InternalApiCallOutcome::Failure(
+        return Ok(InternalOperationOutcome::Failure(
             "No NVIDIA GPU found on the PCI bus (vendor 0x10de): the NVIDIA kernel module can't be loaded".to_string(),
         ));
     }
 
     // The daemon holds the module: stop it while reloading, and start it again whatever happens
-    let persistenced = unit_state(host_handler, PERSISTENCE_DAEMON, privilege).await?;
+    let persistenced = unit_state(transport, PERSISTENCE_DAEMON, r#become).await?;
     if persistenced.active {
         run_step(
-            host_handler,
+            transport,
             &quoted_command(&["systemctl", "stop", PERSISTENCE_DAEMON]),
-            privilege,
+            r#become,
         )
         .await;
     }
-    let (mut problem, modprobe_output) = reload_kernel_module(host_handler, privilege).await?;
+    let (mut problem, modprobe_output) = reload_kernel_module(transport, r#become).await?;
     if persistenced.active {
         run_step(
-            host_handler,
+            transport,
             &quoted_command(&["systemctl", "start", PERSISTENCE_DAEMON]),
-            privilege,
+            r#become,
         )
         .await;
     }
 
     if problem.is_none() {
-        let loaded = loaded_driver(host_handler, privilege).await?;
-        let smi = query(host_handler, &smi_command(), privilege).await?;
+        let loaded = loaded_driver(transport, r#become).await?;
+        let smi = query(transport, &smi_command(), r#become).await?;
         let smi = parse_smi(smi.return_code, &smi.stdout);
         problem = runtime_issue(loaded.as_ref(), &smi, flavor, branch);
         if problem.is_none() {
             let version = loaded.map(|loaded| loaded.version).unwrap_or_default();
-            return Ok(InternalApiCallOutcome::Success(Some(format!(
+            return Ok(InternalOperationOutcome::Success(Some(format!(
                 "NVIDIA driver {} loaded",
                 version
             ))));
@@ -1834,15 +1824,15 @@ async fn load_kernel_module<Handler: HostHandler>(
     );
     let is_signature_issue = modprobe_output.contains("Key was rejected")
         || modprobe_output.contains("Required key not available");
-    let secure_boot = if host_handler
-        .is_this_command_available("mokutil", privilege)
+    let secure_boot = if transport
+        .is_this_command_available("mokutil", r#become)
         .await
         .unwrap_or(false)
     {
         let output = query(
-            host_handler,
+            transport,
             &quoted_command(&["mokutil", "--sb-state"]),
-            privilege,
+            r#become,
         )
         .await?;
         parse_secure_boot(&format!("{}{}", output.stdout, output.stderr))
@@ -1854,25 +1844,25 @@ async fn load_kernel_module<Handler: HostHandler>(
             " Secure Boot is enabled: the DKMS modules must be signed with a key enrolled in the MOK database (mokutil --import, then confirm on the console at boot).",
         );
     }
-    Ok(InternalApiCallOutcome::Failure(message))
+    Ok(InternalOperationOutcome::Failure(message))
 }
 
 /// Unload the loaded NVIDIA modules and nouveau, then load `nvidia` and `nvidia_uvm`: the problem
 /// preventing it, if any, with the output of the failed modprobe
-async fn reload_kernel_module<Handler: HostHandler>(
-    host_handler: &mut Handler,
-    privilege: &Privilege,
+async fn reload_kernel_module<Handler: Transport>(
+    transport: &mut Handler,
+    r#become: &Become,
 ) -> Result<(Option<String>, String), RegentError> {
-    let loaded_modules = loaded_kernel_modules(host_handler, privilege).await?;
+    let loaded_modules = loaded_kernel_modules(transport, r#become).await?;
     let is_loaded = |module: &str| loaded_modules.iter().any(|loaded| loaded == module);
     for module in NVIDIA_MODULES
         .into_iter()
         .filter(|module| is_loaded(module))
     {
         let result = query(
-            host_handler,
+            transport,
             &quoted_command(&["modprobe", "-r", module]),
-            privilege,
+            r#become,
         )
         .await?;
         if result.return_code != 0 {
@@ -1887,9 +1877,9 @@ async fn reload_kernel_module<Handler: HostHandler>(
     }
     if is_loaded("nouveau") {
         let result = query(
-            host_handler,
+            transport,
             &quoted_command(&["modprobe", "-r", "nouveau"]),
-            privilege,
+            r#become,
         )
         .await?;
         if result.return_code != 0 {
@@ -1900,12 +1890,7 @@ async fn reload_kernel_module<Handler: HostHandler>(
         }
     }
     for module in ["nvidia", "nvidia_uvm"] {
-        let result = query(
-            host_handler,
-            &quoted_command(&["modprobe", module]),
-            privilege,
-        )
-        .await?;
+        let result = query(transport, &quoted_command(&["modprobe", module]), r#become).await?;
         let output = format!("{}{}", result.stdout, result.stderr);
         if result.return_code != 0 {
             return Ok((
@@ -1931,15 +1916,15 @@ State: !Present
     }
 
     fn full_config() -> NvidiaDriverConfig {
-        let state: NvidiaDriverExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: NvidiaDriverDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         match state.state {
             NvidiaDriverState::Present(config) => *config,
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
     fn rejection(raw: &str) -> String {
-        match yaml_serde::from_str::<NvidiaDriverExpectedState>(raw) {
+        match yaml_serde::from_str::<NvidiaDriverDesiredState>(raw) {
             Ok(state) => panic!("should be rejected: {}\nparsed as {:?}", raw, state),
             Err(error) => error.to_string(),
         }
@@ -1966,11 +1951,11 @@ State: !Present
 - State: !Present
     CudaToolkit: 12.10
 ";
-        let states: Vec<NvidiaDriverExpectedState> = yaml_serde::from_str(raw).unwrap();
-        assert_eq!(states[0], NvidiaDriverExpectedState::absent());
+        let states: Vec<NvidiaDriverDesiredState> = yaml_serde::from_str(raw).unwrap();
+        assert_eq!(states[0], NvidiaDriverDesiredState::absent());
         assert_eq!(
             states[1],
-            NvidiaDriverExpectedState::present(NvidiaDriverConfig::new())
+            NvidiaDriverDesiredState::present(NvidiaDriverConfig::new())
         );
         assert_eq!(states[1], states[2]);
         match &states[3].state {
@@ -1983,14 +1968,14 @@ State: !Present
                 assert_eq!(config.kernel_modules.package(), "cuda-drivers");
                 assert_eq!(config.cuda_toolkit.unwrap().to_string(), "13.0");
             }
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
         // Unquoted, YAML would read a float: the version is kept as written
         match &states[4].state {
             NvidiaDriverState::Present(config) => {
                 assert_eq!(config.cuda_toolkit.unwrap().package(), "cuda-toolkit-12-10")
             }
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
@@ -2003,10 +1988,10 @@ State: !Present
             "State: !Present\n  KernelModules: !Proprietary 570\n",
             "State: !Present {}\n",
         ] {
-            let state: NvidiaDriverExpectedState = yaml_serde::from_str(raw).unwrap();
+            let state: NvidiaDriverDesiredState = yaml_serde::from_str(raw).unwrap();
             let json = serde_json::to_string(&state).unwrap();
             assert_eq!(
-                serde_json::from_str::<NvidiaDriverExpectedState>(&json).unwrap(),
+                serde_json::from_str::<NvidiaDriverDesiredState>(&json).unwrap(),
                 state,
                 "{}",
                 json
@@ -2610,16 +2595,16 @@ State: !Present
 
     #[test]
     fn display_explains_remediations() {
-        let api_call = NvidiaDriverApiCall::from(
-            NvidiaDriverInternalApiCall::LoadKernelModule {
+        let operation = NvidiaDriverOperation::from(
+            NvidiaDriverInternalOperation::LoadKernelModule {
                 flavor: KernelModuleFlavor::Open,
                 branch: None,
                 reason: "nvidia-open is being installed".to_string(),
             },
-            Privilege::WithSudo,
+            Become::Sudo,
         );
-        assert!(api_call.display().contains("reboot is required"));
-        assert_eq!(api_call.default_timeout(), Duration::from_secs(300));
+        assert!(operation.display().contains("reboot is required"));
+        assert_eq!(operation.default_timeout(), Duration::from_secs(300));
     }
 }
 

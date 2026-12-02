@@ -1,6 +1,6 @@
 //! Host connectivity check (ping) attribute
 //!
-//! This module provides the `PingExpectedState` type for checking basic connectivity
+//! This module provides the `PingDesiredState` type for checking basic connectivity
 //! to a managed host. This is essentially a no-op attribute that verifies the host is reachable.
 //!
 //! **Compatible OS:** All (cross-platform)
@@ -10,16 +10,16 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::utilities::ping::PingExpectedState;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege};
+//! use regent_sdk::state::attribute::utilities::ping::PingDesiredState;
+//! use regent_sdk::{Attribute, DesiredState, Become};
 //!
 //! // Check host connectivity
-//! let ping = PingExpectedState::builder()
+//! let ping = PingDesiredState::builder()
 //!     .build()
 //!     .unwrap();
 //!
-//! let expected_state = ExpectedState::new()
-//!     .with_attribute(Attribute::ping(ping, Privilege::None, None))
+//! let desired_state = DesiredState::new()
+//!     .with_attribute(Attribute::ping(ping, Become::None, None))
 //!     .build();
 //! ```
 //!
@@ -28,18 +28,18 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Host must be reachable
-//!     Privilege: !None
+//!     Become: !None
 //!     Detail: !Ping
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::HostProperties;
+use crate::hosts::facts::HostFacts;
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -52,43 +52,40 @@ use std::time::Duration;
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct PingExpectedState {}
+pub struct PingDesiredState {}
 
-impl Check for PingExpectedState {
+impl Check for PingDesiredState {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        _host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
+    fn check_host_compatibility(&self, _host_facts: &HostFacts) -> Result<(), RegentError> {
         // Ping is cross-platform compatible
         Ok(())
     }
 }
 
-impl Timeout for PingExpectedState {
+impl Timeout for PingDesiredState {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(5)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for PingExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for PingDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         _optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
         // Ping is a connectivity check that should not affect compliance state
         // The actual connectivity validation should be handled at the connection level
         let cmd = String::from("id");
-        let _cmd_result = host_handler.run_command(cmd.as_str(), &privilege).await?;
+        let _cmd_result = transport.run_command(cmd.as_str(), &r#become).await?;
 
         // Always return Compliant - ping is a pre-requisite check, not a compliance attribute
         return Ok(AttributeComplianceAssessment::Compliant);
@@ -96,42 +93,39 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for PingExpectedState {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PingApiCall {
-    privilege: Privilege,
+pub struct PingOperation {
+    r#become: Become,
 }
 
-impl PingApiCall {
+impl PingOperation {
     pub fn display(&self) -> String {
         return format!("Check SSH connectivity with remote host");
     }
 }
 
-impl Check for PingApiCall {
+impl Check for PingOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        _host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
+    fn check_host_compatibility(&self, _host_facts: &HostFacts) -> Result<(), RegentError> {
         // Ping is cross-platform compatible
         Ok(())
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for PingApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for PingOperation {
     async fn call(
         &self,
-        _host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        _transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
-        if let Some(props) = host_properties {
+    ) -> Result<InternalOperationOutcome, RegentError> {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        Ok(InternalApiCallOutcome::Success(None))
+        Ok(InternalOperationOutcome::Success(None))
     }
 }
 
@@ -146,7 +140,7 @@ mod tests {
         let raw_attributes = "---
     ";
 
-        let _attribute: PingExpectedState = yaml_serde::from_str(raw_attributes).unwrap();
+        let _attribute: PingDesiredState = yaml_serde::from_str(raw_attributes).unwrap();
     }
 }
 

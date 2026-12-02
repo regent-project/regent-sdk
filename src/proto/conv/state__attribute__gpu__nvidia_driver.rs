@@ -10,48 +10,48 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for NvidiaDriverApiCall {
-    type Out = crate::proto::NvidiaDriverApiCall;
+impl crate::proto::convert::IntoProtoValue for NvidiaDriverOperation {
+    type Out = crate::proto::NvidiaDriverOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::NvidiaDriverApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::NvidiaDriverOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaDriverApiCall {
-    type In = ::protobuf::View<'a, crate::proto::NvidiaDriverApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaDriverOperation {
+    type In = ::protobuf::View<'a, crate::proto::NvidiaDriverOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "NvidiaDriverApiCall.api_call")?,
-            )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(
-                    p.privilege_opt(),
-                    "NvidiaDriverApiCall.privilege",
+                    p.operation_opt(),
+                    "NvidiaDriverOperation.operation",
                 )?,
+            )?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "NvidiaDriverOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for NvidiaDriverApiCall {
+impl crate::proto::convert::ProtoSample for NvidiaDriverOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -59,16 +59,16 @@ impl crate::proto::convert::ProtoSample for NvidiaDriverApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_nvidia_driver_api_call() {
-    for sample in <NvidiaDriverApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_nvidia_driver_operation() {
+    for sample in <NvidiaDriverOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for NvidiaDriverInternalApiCall {
-    type Out = crate::proto::NvidiaDriverInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for NvidiaDriverInternalOperation {
+    type Out = crate::proto::NvidiaDriverInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::NvidiaDriverInternalApiCall::new();
+        let mut m = crate::proto::NvidiaDriverInternalOperation::new();
         match self {
             Self::AddRepository(a0) => {
                 m.set_add_repository(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
@@ -78,7 +78,7 @@ impl crate::proto::convert::IntoProtoValue for NvidiaDriverInternalApiCall {
                 selection,
                 undo,
             } => {
-                let mut c = crate::proto::NvidiaDriverInternalApiCall_SelectBranch::new();
+                let mut c = crate::proto::NvidiaDriverInternalOperation_SelectBranch::new();
                 c.set_distro(crate::proto::convert::IntoProtoValue::into_proto_value(
                     distro,
                 ));
@@ -95,7 +95,7 @@ impl crate::proto::convert::IntoProtoValue for NvidiaDriverInternalApiCall {
                 packages,
                 reason,
             } => {
-                let mut c = crate::proto::NvidiaDriverInternalApiCall_RemoveDriver::new();
+                let mut c = crate::proto::NvidiaDriverInternalOperation_RemoveDriver::new();
                 c.set_distro(crate::proto::convert::IntoProtoValue::into_proto_value(
                     distro,
                 ));
@@ -106,7 +106,7 @@ impl crate::proto::convert::IntoProtoValue for NvidiaDriverInternalApiCall {
                 m.set_remove_driver(c);
             }
             Self::InstallDriver { family, packages } => {
-                let mut c = crate::proto::NvidiaDriverInternalApiCall_InstallDriver::new();
+                let mut c = crate::proto::NvidiaDriverInternalOperation_InstallDriver::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -116,7 +116,7 @@ impl crate::proto::convert::IntoProtoValue for NvidiaDriverInternalApiCall {
                 m.set_install_driver(c);
             }
             Self::InstallCudaToolkit { family, version } => {
-                let mut c = crate::proto::NvidiaDriverInternalApiCall_InstallCudaToolkit::new();
+                let mut c = crate::proto::NvidiaDriverInternalOperation_InstallCudaToolkit::new();
                 c.set_family(crate::proto::convert::IntoProtoValue::into_proto_value(
                     family,
                 ));
@@ -130,7 +130,7 @@ impl crate::proto::convert::IntoProtoValue for NvidiaDriverInternalApiCall {
                 branch,
                 reason,
             } => {
-                let mut c = crate::proto::NvidiaDriverInternalApiCall_LoadKernelModule::new();
+                let mut c = crate::proto::NvidiaDriverInternalOperation_LoadKernelModule::new();
                 c.set_flavor(crate::proto::convert::IntoProtoValue::into_proto_value(
                     flavor,
                 ));
@@ -146,9 +146,9 @@ impl crate::proto::convert::IntoProtoValue for NvidiaDriverInternalApiCall {
     }
 }
 
-impl NvidiaDriverInternalApiCall {
+impl NvidiaDriverInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::NvidiaDriverInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::NvidiaDriverInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(x) = p.add_repository_opt() {
             return ::std::result::Result::Ok(Self::AddRepository(
@@ -160,13 +160,13 @@ impl NvidiaDriverInternalApiCall {
                 distro: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.distro_opt(),
-                        "NvidiaDriverInternalApiCall_SelectBranch.distro",
+                        "NvidiaDriverInternalOperation_SelectBranch.distro",
                     )?,
                 )?,
                 selection: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.selection_opt(),
-                        "NvidiaDriverInternalApiCall_SelectBranch.selection",
+                        "NvidiaDriverInternalOperation_SelectBranch.selection",
                     )?,
                 )?,
                 undo: c
@@ -183,7 +183,7 @@ impl NvidiaDriverInternalApiCall {
                 distro: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.distro_opt(),
-                        "NvidiaDriverInternalApiCall_RemoveDriver.distro",
+                        "NvidiaDriverInternalOperation_RemoveDriver.distro",
                     )?,
                 )?,
                 packages: c
@@ -201,7 +201,7 @@ impl NvidiaDriverInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "NvidiaDriverInternalApiCall_InstallDriver.family",
+                        "NvidiaDriverInternalOperation_InstallDriver.family",
                     )?,
                 )?,
                 packages: c
@@ -218,13 +218,13 @@ impl NvidiaDriverInternalApiCall {
                 family: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.family_opt(),
-                        "NvidiaDriverInternalApiCall_InstallCudaToolkit.family",
+                        "NvidiaDriverInternalOperation_InstallCudaToolkit.family",
                     )?,
                 )?,
                 version: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.version_opt(),
-                        "NvidiaDriverInternalApiCall_InstallCudaToolkit.version",
+                        "NvidiaDriverInternalOperation_InstallCudaToolkit.version",
                     )?,
                 )?,
             });
@@ -234,7 +234,7 @@ impl NvidiaDriverInternalApiCall {
                 flavor: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
                         c.flavor_opt(),
-                        "NvidiaDriverInternalApiCall_LoadKernelModule.flavor",
+                        "NvidiaDriverInternalOperation_LoadKernelModule.flavor",
                     )?,
                 )?,
                 branch: match c.branch_opt() {
@@ -248,20 +248,20 @@ impl NvidiaDriverInternalApiCall {
             return ::std::result::Result::Ok(Self::SetPersistenceMode((x)));
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "NvidiaDriverInternalApiCall",
+            "NvidiaDriverInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaDriverInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::NvidiaDriverInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for NvidiaDriverInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::NvidiaDriverInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for NvidiaDriverInternalApiCall {
+impl crate::proto::convert::ProtoSample for NvidiaDriverInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::AddRepository(crate::proto::convert::first_sample()));
@@ -295,9 +295,9 @@ impl crate::proto::convert::ProtoSample for NvidiaDriverInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_nvidia_driver_internal_api_call() {
+fn proto_roundtrip_nvidia_driver_internal_operation() {
     for sample in
-        <NvidiaDriverInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+        <NvidiaDriverInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

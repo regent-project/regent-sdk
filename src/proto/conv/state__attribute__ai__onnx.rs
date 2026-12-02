@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for OnnxApiCall {
-    type Out = crate::proto::OnnxApiCall;
+impl crate::proto::convert::IntoProtoValue for OnnxOperation {
+    type Out = crate::proto::OnnxOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::OnnxApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::OnnxOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for OnnxApiCall {
-    type In = ::protobuf::View<'a, crate::proto::OnnxApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for OnnxOperation {
+    type In = ::protobuf::View<'a, crate::proto::OnnxOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "OnnxApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "OnnxOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "OnnxApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "OnnxOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for OnnxApiCall {
+impl crate::proto::convert::ProtoSample for OnnxOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,23 +56,23 @@ impl crate::proto::convert::ProtoSample for OnnxApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_onnx_api_call() {
-    for sample in <OnnxApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_onnx_operation() {
+    for sample in <OnnxOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for OnnxModuleInternalApiCall {
-    type Out = crate::proto::OnnxModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for OnnxInternalOperation {
+    type Out = crate::proto::OnnxInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::OnnxModuleInternalApiCall::new();
+        let mut m = crate::proto::OnnxInternalOperation::new();
         match self {
             Self::InstallRuntime {
                 version,
                 gpu,
                 python,
             } => {
-                let mut c = crate::proto::OnnxModuleInternalApiCall_InstallRuntime::new();
+                let mut c = crate::proto::OnnxInternalOperation_InstallRuntime::new();
                 if let ::std::option::Option::Some(x0) = version {
                     c.set_version(::std::clone::Clone::clone(x0));
                 }
@@ -81,7 +81,7 @@ impl crate::proto::convert::IntoProtoValue for OnnxModuleInternalApiCall {
                 m.set_install_runtime(c);
             }
             Self::RemoveRuntime { python } => {
-                let mut c = crate::proto::OnnxModuleInternalApiCall_RemoveRuntime::new();
+                let mut c = crate::proto::OnnxInternalOperation_RemoveRuntime::new();
                 c.set_python(::std::clone::Clone::clone(python));
                 m.set_remove_runtime(c);
             }
@@ -90,9 +90,9 @@ impl crate::proto::convert::IntoProtoValue for OnnxModuleInternalApiCall {
     }
 }
 
-impl OnnxModuleInternalApiCall {
+impl OnnxInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::OnnxModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::OnnxInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if let ::std::option::Option::Some(c) = p.install_runtime_opt() {
             return ::std::result::Result::Ok(Self::InstallRuntime {
@@ -112,20 +112,20 @@ impl OnnxModuleInternalApiCall {
             });
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "OnnxModuleInternalApiCall",
+            "OnnxInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for OnnxModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::OnnxModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for OnnxInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::OnnxInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for OnnxModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for OnnxInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::InstallRuntime {
@@ -142,9 +142,8 @@ impl crate::proto::convert::ProtoSample for OnnxModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_onnx_module_internal_api_call() {
-    for sample in <OnnxModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
-    {
+fn proto_roundtrip_onnx_internal_operation() {
+    for sample in <OnnxInternalOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

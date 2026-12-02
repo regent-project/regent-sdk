@@ -10,45 +10,45 @@
 
 use super::*;
 
-impl crate::proto::convert::IntoProtoValue for AppleMpsApiCall {
-    type Out = crate::proto::AppleMpsApiCall;
+impl crate::proto::convert::IntoProtoValue for AppleMpsOperation {
+    type Out = crate::proto::AppleMpsOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::AppleMpsApiCall::new();
-        m.set_api_call(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.api_call,
+        let mut m = crate::proto::AppleMpsOperation::new();
+        m.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.operation,
         ));
-        m.set_privilege(crate::proto::convert::IntoProtoValue::into_proto_value(
-            &self.privilege,
+        m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
+            &self.r#become,
         ));
         m
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for AppleMpsApiCall {
-    type In = ::protobuf::View<'a, crate::proto::AppleMpsApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for AppleMpsOperation {
+    type In = ::protobuf::View<'a, crate::proto::AppleMpsOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         ::std::result::Result::Ok(Self {
-            api_call: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.api_call_opt(), "AppleMpsApiCall.api_call")?,
+            operation: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.operation_opt(), "AppleMpsOperation.operation")?,
             )?,
-            privilege: crate::proto::convert::FromProtoValue::from_proto_value(
-                crate::proto::convert::required(p.privilege_opt(), "AppleMpsApiCall.privilege")?,
+            r#become: crate::proto::convert::FromProtoValue::from_proto_value(
+                crate::proto::convert::required(p.become__opt(), "AppleMpsOperation.become_")?,
             )?,
         })
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for AppleMpsApiCall {
+impl crate::proto::convert::ProtoSample for AppleMpsOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         ::std::vec![
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             },
             Self {
-                api_call: crate::proto::convert::first_sample(),
-                privilege: crate::proto::convert::first_sample()
+                operation: crate::proto::convert::first_sample(),
+                r#become: crate::proto::convert::first_sample()
             }
         ]
     }
@@ -56,16 +56,16 @@ impl crate::proto::convert::ProtoSample for AppleMpsApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_apple_mps_api_call() {
-    for sample in <AppleMpsApiCall as crate::proto::convert::ProtoSample>::proto_samples() {
+fn proto_roundtrip_apple_mps_operation() {
+    for sample in <AppleMpsOperation as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }
 
-impl crate::proto::convert::IntoProtoValue for AppleMpsModuleInternalApiCall {
-    type Out = crate::proto::AppleMpsModuleInternalApiCall;
+impl crate::proto::convert::IntoProtoValue for AppleMpsInternalOperation {
+    type Out = crate::proto::AppleMpsInternalOperation;
     fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::AppleMpsModuleInternalApiCall::new();
+        let mut m = crate::proto::AppleMpsInternalOperation::new();
         match self {
             Self::InstallCommandLineTools => {
                 m.set_install_command_line_tools(crate::proto::Unit::new())
@@ -78,9 +78,9 @@ impl crate::proto::convert::IntoProtoValue for AppleMpsModuleInternalApiCall {
     }
 }
 
-impl AppleMpsModuleInternalApiCall {
+impl AppleMpsInternalOperation {
     fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::AppleMpsModuleInternalApiCall>,
+        p: ::protobuf::View<'_, crate::proto::AppleMpsInternalOperation>,
     ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         if p.has_install_command_line_tools() {
             return ::std::result::Result::Ok(Self::InstallCommandLineTools);
@@ -89,20 +89,20 @@ impl AppleMpsModuleInternalApiCall {
             return ::std::result::Result::Ok(Self::RemoveCommandLineTools);
         }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant(
-            "AppleMpsModuleInternalApiCall",
+            "AppleMpsInternalOperation",
         ))
     }
 }
 
-impl<'a> crate::proto::convert::FromProtoValue<'a> for AppleMpsModuleInternalApiCall {
-    type In = ::protobuf::View<'a, crate::proto::AppleMpsModuleInternalApiCall>;
+impl<'a> crate::proto::convert::FromProtoValue<'a> for AppleMpsInternalOperation {
+    type In = ::protobuf::View<'a, crate::proto::AppleMpsInternalOperation>;
     fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
         Self::protogen_decode(p)
     }
 }
 
 #[cfg(test)]
-impl crate::proto::convert::ProtoSample for AppleMpsModuleInternalApiCall {
+impl crate::proto::convert::ProtoSample for AppleMpsInternalOperation {
     fn proto_samples() -> ::std::vec::Vec<Self> {
         let mut out = ::std::vec::Vec::new();
         out.push(Self::InstallCommandLineTools);
@@ -113,9 +113,8 @@ impl crate::proto::convert::ProtoSample for AppleMpsModuleInternalApiCall {
 
 #[cfg(test)]
 #[test]
-fn proto_roundtrip_apple_mps_module_internal_api_call() {
-    for sample in
-        <AppleMpsModuleInternalApiCall as crate::proto::convert::ProtoSample>::proto_samples()
+fn proto_roundtrip_apple_mps_internal_operation() {
+    for sample in <AppleMpsInternalOperation as crate::proto::convert::ProtoSample>::proto_samples()
     {
         crate::proto::convert::assert_roundtrip(&sample);
     }

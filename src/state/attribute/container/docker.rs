@@ -1,6 +1,6 @@
 //! Docker container attribute
 //!
-//! This module provides the `DockerExpectedState` type for managing Docker containers
+//! This module provides the `DockerDesiredState` type for managing Docker containers
 //! through the `docker` CLI available on the managed host.
 //!
 //! **Compatible OS:** Linux and macOS (any host where the `docker` CLI is available)
@@ -15,11 +15,11 @@
 //! ## Rust API
 //!
 //! ```no_run
-//! use regent_sdk::state::attribute::container::docker::{DockerContainerConfig, DockerExpectedState};
-//! use regent_sdk::state::expected_state::Parameter;
-//! use regent_sdk::{Attribute, ExpectedState, Privilege, RegentError};
+//! use regent_sdk::state::attribute::container::docker::{DockerContainerConfig, DockerDesiredState};
+//! use regent_sdk::state::desired_state::Parameter;
+//! use regent_sdk::{Attribute, DesiredState, Become, RegentError};
 //!
-//! fn web_server() -> Result<ExpectedState, RegentError> {
+//! fn web_server() -> Result<DesiredState, RegentError> {
 //!     let config = DockerContainerConfig::new("nginx:1.27".parse()?)
 //!         .with_network("frontend".parse()?)
 //!         .with_published_port("8080:80".parse()?)
@@ -28,10 +28,10 @@
 //!         .with_env("TZ".parse()?, Parameter::Clear("Europe/Paris".to_string()))
 //!         .with_restart_unless_stopped();
 //!
-//!     let web = DockerExpectedState::running("web".parse()?, config);
+//!     let web = DockerDesiredState::running("web".parse()?, config);
 //!
-//!     Ok(ExpectedState::new()
-//!         .with_attribute(Attribute::docker(web, Privilege::WithSudo, None))
+//!     Ok(DesiredState::new()
+//!         .with_attribute(Attribute::docker(web, Become::Sudo, None))
 //!         .build())
 //! }
 //! ```
@@ -41,7 +41,7 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Web server container must be running
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Docker
 //!       ContainerName: web
 //!       State: !Running
@@ -96,24 +96,24 @@
 //! ```yaml
 //! Attributes:
 //!   - Name: Old container must be removed
-//!     Privilege: !WithSudo
+//!     Become: !Sudo
 //!     Detail: !Docker
 //!       ContainerName: legacy-app
 //!       State: Absent
 //! ```
 
 use crate::error::RegentError;
-use crate::hosts::managed_host::InternalApiCallOutcome;
-use crate::hosts::managed_host::{AssessCompliance, ReachCompliance, Timeout};
-use crate::hosts::properties::{HostProperties, OsKind};
+use crate::hosts::facts::{HostFacts, OsKind};
+use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
-use crate::state::attribute::HostHandler;
-use crate::state::attribute::Privilege;
+use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
+use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
-use crate::state::expected_state::Parameter;
+use crate::state::desired_state::Parameter;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -132,7 +132,7 @@ use super::container_spec::{
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct DockerExpectedState {
+pub struct DockerDesiredState {
     name: ContainerName,
     state: DockerContainerState,
 }
@@ -146,7 +146,7 @@ pub enum DockerContainerState {
     Absent,
 }
 
-impl DockerExpectedState {
+impl DockerDesiredState {
     pub fn running(name: ContainerName, config: DockerContainerConfig) -> Self {
         Self {
             name,
@@ -1229,42 +1229,39 @@ impl DockerContainerConfig {
     }
 }
 
-impl Timeout for DockerExpectedState {
+impl Timeout for DockerDesiredState {
     fn default_timeout(&self) -> Duration {
         // Pulling an image can take a while
         Duration::from_secs(300)
     }
 }
 
-impl Check for DockerExpectedState {
+impl Check for DockerDesiredState {
     fn check(&self) -> Result<(), RegentError> {
-        // Every value is validated when its type is built: an existing DockerExpectedState is valid
+        // Every value is validated when its type is built: an existing DockerDesiredState is valid
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_docker_host_compatibility(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_docker_host_compatibility(host_facts)
     }
 }
 
-impl<Handler: HostHandler> AssessCompliance<Handler> for DockerExpectedState {
+impl<Handler: Transport> AssessCompliance<Handler> for DockerDesiredState {
     async fn assess_compliance(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
-        privilege: &Privilege,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
         // Early check: verify we're on a compatible host
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        let command_available = host_handler
-            .is_this_command_available("docker", privilege)
+        let command_available = transport
+            .is_this_command_available("docker", r#become)
             .await
             .unwrap_or(false);
         if !command_available {
@@ -1273,20 +1270,20 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DockerExpectedState {
             ));
         }
 
-        let container = inspect_container(host_handler, &self.name, privilege).await?;
+        let container = inspect_container(transport, &self.name, r#become).await?;
 
         let mut remediations: Vec<Remediation> = Vec::new();
-        let mut push = |api_call: DockerInternalApiCall| {
-            remediations.push(Remediation::Docker(DockerApiCall::from(
-                api_call,
-                privilege.clone(),
+        let mut push = |operation: DockerInternalOperation| {
+            remediations.push(Remediation::Docker(DockerOperation::from(
+                operation,
+                r#become.clone(),
             )));
         };
 
         let (config, should_run) = match &self.state {
             DockerContainerState::Absent => {
                 if container.is_some() {
-                    push(DockerInternalApiCall::Remove(self.name.clone()));
+                    push(DockerInternalOperation::Remove(self.name.clone()));
                 }
                 (None, false)
             }
@@ -1295,11 +1292,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DockerExpectedState {
         };
 
         if let Some(config) = config {
-            let image_id = inspect_image_id(host_handler, &config.image, privilege).await?;
+            let image_id = inspect_image_id(transport, &config.image, r#become).await?;
 
             if image_id.is_none() {
                 match config.pull {
-                    PullPolicy::Missing => push(DockerInternalApiCall::Pull(config.image.clone())),
+                    PullPolicy::Missing => {
+                        push(DockerInternalOperation::Pull(config.image.clone()))
+                    }
                     PullPolicy::Never => {
                         return Ok(AttributeComplianceAssessment::NonCompliantFatal(format!(
                             "image {} is not present on the host and Pull is Never",
@@ -1311,12 +1310,12 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DockerExpectedState {
 
             match container {
                 None => {
-                    push(DockerInternalApiCall::Create {
+                    push(DockerInternalOperation::Create {
                         name: self.name.clone(),
                         config: config.clone(),
                     });
                     if should_run {
-                        push(DockerInternalApiCall::Start(self.name.clone()));
+                        push(DockerInternalOperation::Start(self.name.clone()));
                     }
                 }
                 Some(inspect) => {
@@ -1340,19 +1339,19 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DockerExpectedState {
                     }
 
                     if !reasons.is_empty() {
-                        push(DockerInternalApiCall::Recreate {
+                        push(DockerInternalOperation::Recreate {
                             name: self.name.clone(),
                             config: config.clone(),
                             reasons,
                         });
                         if should_run {
-                            push(DockerInternalApiCall::Start(self.name.clone()));
+                            push(DockerInternalOperation::Start(self.name.clone()));
                         }
                     } else {
                         if let Some(restart_policy) = &config.restart_policy
                             && !config.is_restart_policy_compliant(&inspect)
                         {
-                            push(DockerInternalApiCall::UpdateRestartPolicy {
+                            push(DockerInternalOperation::UpdateRestartPolicy {
                                 name: self.name.clone(),
                                 restart_policy: restart_policy.clone(),
                             });
@@ -1366,13 +1365,13 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DockerExpectedState {
                             .unwrap_or(false);
                         match (should_run, is_running, is_paused) {
                             (true, true, true) => {
-                                push(DockerInternalApiCall::Unpause(self.name.clone()))
+                                push(DockerInternalOperation::Unpause(self.name.clone()))
                             }
                             (true, false, _) => {
-                                push(DockerInternalApiCall::Start(self.name.clone()))
+                                push(DockerInternalOperation::Start(self.name.clone()))
                             }
                             (false, true, _) => {
-                                push(DockerInternalApiCall::Stop(self.name.clone()))
+                                push(DockerInternalOperation::Stop(self.name.clone()))
                             }
                             _ => {
                                 // Already in the expected running state
@@ -1395,7 +1394,7 @@ impl<Handler: HostHandler> AssessCompliance<Handler> for DockerExpectedState {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", rename_all_fields = "PascalCase")]
-pub enum DockerInternalApiCall {
+pub enum DockerInternalOperation {
     Pull(ContainerImage),
     /// Create a container (not started)
     Create {
@@ -1420,26 +1419,26 @@ pub enum DockerInternalApiCall {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DockerApiCall {
-    pub api_call: DockerInternalApiCall,
-    privilege: Privilege,
+pub struct DockerOperation {
+    pub operation: DockerInternalOperation,
+    r#become: Become,
 }
 
-impl DockerApiCall {
+impl DockerOperation {
     pub fn display(&self) -> String {
-        match &self.api_call {
-            DockerInternalApiCall::Pull(image) => format!("Pull image {}", image),
-            DockerInternalApiCall::Create { name, config } => {
+        match &self.operation {
+            DockerInternalOperation::Pull(image) => format!("Pull image {}", image),
+            DockerInternalOperation::Create { name, config } => {
                 format!("Create container {} from {}", name, config.image)
             }
-            DockerInternalApiCall::Recreate { name, reasons, .. } => {
+            DockerInternalOperation::Recreate { name, reasons, .. } => {
                 format!("Recreate container {} ({})", name, reasons.join("; "))
             }
-            DockerInternalApiCall::Remove(name) => format!("Remove container {}", name),
-            DockerInternalApiCall::Start(name) => format!("Start container {}", name),
-            DockerInternalApiCall::Stop(name) => format!("Stop container {}", name),
-            DockerInternalApiCall::Unpause(name) => format!("Unpause container {}", name),
-            DockerInternalApiCall::UpdateRestartPolicy {
+            DockerInternalOperation::Remove(name) => format!("Remove container {}", name),
+            DockerInternalOperation::Start(name) => format!("Start container {}", name),
+            DockerInternalOperation::Stop(name) => format!("Stop container {}", name),
+            DockerInternalOperation::Unpause(name) => format!("Unpause container {}", name),
+            DockerInternalOperation::UpdateRestartPolicy {
                 name,
                 restart_policy,
             } => format!(
@@ -1450,121 +1449,118 @@ impl DockerApiCall {
         }
     }
 
-    fn from(api_call: DockerInternalApiCall, privilege: Privilege) -> DockerApiCall {
-        DockerApiCall {
-            api_call,
-            privilege,
+    fn from(operation: DockerInternalOperation, r#become: Become) -> DockerOperation {
+        DockerOperation {
+            operation,
+            r#become,
         }
     }
 }
 
-impl Timeout for DockerApiCall {
+impl Timeout for DockerOperation {
     fn default_timeout(&self) -> Duration {
         Duration::from_secs(300)
     }
 }
 
-impl Check for DockerApiCall {
+impl Check for DockerOperation {
     fn check(&self) -> Result<(), RegentError> {
         Ok(())
     }
 
-    fn check_host_compatibility(
-        &self,
-        host_properties: &HostProperties,
-    ) -> Result<(), RegentError> {
-        check_docker_host_compatibility(host_properties)
+    fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
+        check_docker_host_compatibility(host_facts)
     }
 }
 
-impl<Handler: HostHandler> ReachCompliance<Handler> for DockerApiCall {
+impl<Handler: Transport> ApplyDesiredState<Handler> for DockerOperation {
     async fn call(
         &self,
-        host_handler: &mut Handler,
-        host_properties: &Option<HostProperties>,
+        transport: &mut Handler,
+        host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<InternalApiCallOutcome, RegentError> {
+    ) -> Result<InternalOperationOutcome, RegentError> {
         // Early check: verify we're on a compatible host
-        if let Some(props) = host_properties {
+        if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
 
-        match &self.api_call {
-            DockerInternalApiCall::Pull(image) => {
+        match &self.operation {
+            DockerInternalOperation::Pull(image) => {
                 run_docker(
-                    host_handler,
+                    transport,
                     &["docker", "pull", image.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            DockerInternalApiCall::Create { name, config } => {
+            DockerInternalOperation::Create { name, config } => {
                 create_container(
-                    host_handler,
+                    transport,
                     name,
                     config,
                     optional_secret_provider,
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            DockerInternalApiCall::Recreate { name, config, .. } => {
+            DockerInternalOperation::Recreate { name, config, .. } => {
                 let outcome = run_docker(
-                    host_handler,
+                    transport,
                     &["docker", "rm", "--force", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await?;
-                if let InternalApiCallOutcome::Failure(_) = outcome {
+                if let InternalOperationOutcome::Failure(_) = outcome {
                     return Ok(outcome);
                 }
                 create_container(
-                    host_handler,
+                    transport,
                     name,
                     config,
                     optional_secret_provider,
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            DockerInternalApiCall::Remove(name) => {
+            DockerInternalOperation::Remove(name) => {
                 run_docker(
-                    host_handler,
+                    transport,
                     &["docker", "rm", "--force", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            DockerInternalApiCall::Start(name) => {
+            DockerInternalOperation::Start(name) => {
                 run_docker(
-                    host_handler,
+                    transport,
                     &["docker", "start", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            DockerInternalApiCall::Stop(name) => {
+            DockerInternalOperation::Stop(name) => {
                 run_docker(
-                    host_handler,
+                    transport,
                     &["docker", "stop", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            DockerInternalApiCall::Unpause(name) => {
+            DockerInternalOperation::Unpause(name) => {
                 run_docker(
-                    host_handler,
+                    transport,
                     &["docker", "unpause", name.as_str()],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
-            DockerInternalApiCall::UpdateRestartPolicy {
+            DockerInternalOperation::UpdateRestartPolicy {
                 name,
                 restart_policy,
             } => {
                 run_docker(
-                    host_handler,
+                    transport,
                     &[
                         "docker",
                         "update",
@@ -1572,7 +1568,7 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for DockerApiCall {
                         &restart_policy.as_cli_arg(),
                         name.as_str(),
                     ],
-                    &self.privilege,
+                    &self.r#become,
                 )
                 .await
             }
@@ -1580,8 +1576,8 @@ impl<Handler: HostHandler> ReachCompliance<Handler> for DockerApiCall {
     }
 }
 
-fn check_docker_host_compatibility(host_properties: &HostProperties) -> Result<(), RegentError> {
-    match host_properties.os_kind() {
+fn check_docker_host_compatibility(host_facts: &HostFacts) -> Result<(), RegentError> {
+    match host_facts.os_kind() {
         OsKind::Linux(_) | OsKind::MacOs(_) => Ok(()),
         incompatible_os_kind => Err(RegentError::IncompatibleHost(format!(
             "Host is {:?} but Docker container management is only supported on Linux and macOS",
@@ -1591,25 +1587,25 @@ fn check_docker_host_compatibility(host_properties: &HostProperties) -> Result<(
 }
 
 /// Create the container, then connect it to the additional networks
-async fn create_container<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn create_container<Handler: Transport>(
+    transport: &mut Handler,
     name: &ContainerName,
     config: &DockerContainerConfig,
     optional_secret_provider: &Option<SecretProvidersPool>,
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
     let env = config.resolve_env(optional_secret_provider).await?;
     let args = config.create_args(name, &env);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
-    let outcome = run_docker(host_handler, &args, privilege).await?;
-    if let InternalApiCallOutcome::Failure(_) = outcome {
+    let outcome = run_docker(transport, &args, r#become).await?;
+    if let InternalOperationOutcome::Failure(_) = outcome {
         return Ok(outcome);
     }
 
     for network in config.additional_networks() {
         let outcome = run_docker(
-            host_handler,
+            transport,
             &[
                 "docker",
                 "network",
@@ -1617,37 +1613,34 @@ async fn create_container<Handler: HostHandler>(
                 network.as_str(),
                 name.as_str(),
             ],
-            privilege,
+            r#become,
         )
         .await?;
-        if let InternalApiCallOutcome::Failure(_) = outcome {
+        if let InternalOperationOutcome::Failure(_) = outcome {
             return Ok(outcome);
         }
     }
 
-    Ok(InternalApiCallOutcome::Success(None))
+    Ok(InternalOperationOutcome::Success(None))
 }
 
-async fn run_docker<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn run_docker<Handler: Transport>(
+    transport: &mut Handler,
     args: &[&str],
-    privilege: &Privilege,
-) -> Result<InternalApiCallOutcome, RegentError> {
-    match host_handler
-        .run_command(&quoted_command(args), privilege)
-        .await
-    {
+    r#become: &Become,
+) -> Result<InternalOperationOutcome, RegentError> {
+    match transport.run_command(&quoted_command(args), r#become).await {
         Ok(result) => {
             if result.return_code == 0 {
-                Ok(InternalApiCallOutcome::Success(None))
+                Ok(InternalOperationOutcome::Success(None))
             } else {
-                Ok(InternalApiCallOutcome::Failure(format!(
+                Ok(InternalOperationOutcome::Failure(format!(
                     "RC: {}, STDOUT: {}, STDERR: {}",
                     result.return_code, result.stdout, result.stderr
                 )))
             }
         }
-        Err(e) => Ok(InternalApiCallOutcome::Failure(format!(
+        Err(e) => Ok(InternalOperationOutcome::Failure(format!(
             "Command execution failed: {:?}",
             e
         ))),
@@ -1655,15 +1648,15 @@ async fn run_docker<Handler: HostHandler>(
 }
 
 /// Inspect a container by name. Returns `None` if it doesn't exist.
-async fn inspect_container<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn inspect_container<Handler: Transport>(
+    transport: &mut Handler,
     name: &ContainerName,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<Value>, RegentError> {
-    let result = host_handler
+    let result = transport
         .run_command(
             &quoted_command(&["docker", "container", "inspect", name.as_str()]),
-            privilege,
+            r#become,
         )
         .await
         .map_err(|e| {
@@ -1700,12 +1693,12 @@ async fn inspect_container<Handler: HostHandler>(
 }
 
 /// Get the ID of a local image. Returns `None` if the image is not present.
-async fn inspect_image_id<Handler: HostHandler>(
-    host_handler: &mut Handler,
+async fn inspect_image_id<Handler: Transport>(
+    transport: &mut Handler,
     image: &ContainerImage,
-    privilege: &Privilege,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
-    let result = host_handler
+    let result = transport
         .run_command(
             &quoted_command(&[
                 "docker",
@@ -1715,7 +1708,7 @@ async fn inspect_image_id<Handler: HostHandler>(
                 "{{.Id}}",
                 image.as_str(),
             ]),
-            privilege,
+            r#become,
         )
         .await
         .map_err(|e| {
@@ -1854,10 +1847,10 @@ State: !Running
     }
 
     fn full_config() -> DockerContainerConfig {
-        let state: DockerExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: DockerDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         match state.state {
             DockerContainerState::Running(config) => *config,
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
@@ -1941,24 +1934,24 @@ State: !Running
     Networking: Host
     RestartPolicy: !OnFailure 3
 ";
-        let states: Vec<DockerExpectedState> = yaml_serde::from_str(raw).unwrap();
+        let states: Vec<DockerDesiredState> = yaml_serde::from_str(raw).unwrap();
         assert_eq!(states[0].state, DockerContainerState::Absent);
         match &states[1].state {
             DockerContainerState::Stopped(config) => {
                 assert_eq!(config.networking, Some(DockerNetworking::Host));
                 assert_eq!(config.restart_policy, Some(RestartPolicy::OnFailure(3)));
             }
-            other => panic!("unexpected state {:?}", other),
+            other => panic!("undesired state {:?}", other),
         }
     }
 
     #[test]
     fn serialization_round_trip_preserves_state() {
         // Templating (Attribute::consider_context) relies on a JSON round trip
-        let state: DockerExpectedState = yaml_serde::from_str(full_yaml()).unwrap();
+        let state: DockerDesiredState = yaml_serde::from_str(full_yaml()).unwrap();
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
-            serde_json::from_str::<DockerExpectedState>(&json).unwrap(),
+            serde_json::from_str::<DockerDesiredState>(&json).unwrap(),
             state
         );
     }
@@ -2003,7 +1996,7 @@ State: !Running
         ];
         for raw in rejected {
             assert!(
-                yaml_serde::from_str::<DockerExpectedState>(raw).is_err(),
+                yaml_serde::from_str::<DockerDesiredState>(raw).is_err(),
                 "should be rejected: {}",
                 raw
             );
@@ -2077,14 +2070,14 @@ State: !Running
   Ipc: !Private
     ShmSize: 16g
 ";
-        let state: DockerExpectedState = yaml_serde::from_str(raw).unwrap();
+        let state: DockerDesiredState = yaml_serde::from_str(raw).unwrap();
         let json = serde_json::to_string(&state).unwrap();
         assert_eq!(
-            serde_json::from_str::<DockerExpectedState>(&json).unwrap(),
+            serde_json::from_str::<DockerDesiredState>(&json).unwrap(),
             state
         );
         let DockerContainerState::Running(config) = state.state else {
-            panic!("unexpected state");
+            panic!("undesired state");
         };
         let args = config.create_args(&"vllm".parse().unwrap(), &[]);
         assert_eq!(
