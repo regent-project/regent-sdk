@@ -1,12 +1,14 @@
-# Release v0.28.1
+# Release v0.28.2
 
 ## What's Changed
 
 ### Fixes
 
-- Ansible engine: a repository's content can be prepared again after it
-  moves on. The content cache's Git mirror fetched later commits without a
-  refspec, so every revision after the first one cached for a repository
-  failed with `ContentUnavailable` ("Cannot perform a meaningful fetch
-  operation without any configured ref-specs"). The mirror now fetches its
-  branches (`+refs/heads/*:refs/heads/*`).
+- Ansible engine: hosts whose SSH host key is pinned by fingerprints no
+  longer get the controller's address penalized by their sshd. The engine
+  built its `known_hosts` with `ssh-keyscan`, whose connections never
+  authenticate; OpenSSH 9.8+ (`PerSourcePenalties`, on by default) then
+  refuses the controller for a while, so every SSH task of the runner
+  toward that server failed, embedded ones included. ssh now checks the
+  pinned fingerprints itself, through a generated `KnownHostsCommand`, on
+  the run's own connection. Needs OpenSSH 8.5 or later on the controller.

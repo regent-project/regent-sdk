@@ -16,8 +16,9 @@
 //!
 //! The types below are always compiled; running needs the `ansible` feature and
 //! `ansible-core` (≥ 2.15) on the controller, plus `git` features of the
-//! repository's `requirements.yml` if it lists Git roles; `ssh-keyscan` for hosts
-//! whose host key is given by fingerprints. Ansible processes run with
+//! repository's `requirements.yml` if it lists Git roles; OpenSSH 8.5 or later
+//! (`KnownHostsCommand`) for hosts whose host key is given by fingerprints.
+//! Ansible processes run with
 //! `LC_ALL=C.UTF-8` (Ansible needs a UTF-8 locale, and the engine reads its
 //! English messages).
 //!
@@ -30,10 +31,11 @@
 //!    directories, under the [`GalaxyPolicy`]. A vendored `collections/` directory
 //!    in the repository is used as is.
 //! 2. **Host**: the task's [`ManagedHostBuilder`](crate::ManagedHostBuilder) becomes
-//!    the inventory: SSH user and key (or password), host key verification (a
-//!    generated `known_hosts` and `StrictHostKeyChecking=yes` when the host has a
-//!    [`HostKey`](crate::hosts::transports::ssh2::Ssh2HostKey); not verified
-//!    otherwise), `ansible_connection: local` for a localhost task, host vars.
+//!    the inventory: SSH user and key (or password), host key verification
+//!    (`StrictHostKeyChecking=yes` when the host has a
+//!    [`HostKey`](crate::hosts::transports::ssh2::Ssh2HostKey): its known_hosts
+//!    file, or a generated `KnownHostsCommand` accepting only the pinned
+//!    fingerprints; not verified otherwise), `ansible_connection: local` for a localhost task, host vars.
 //!    SSHOQ is not supported ([`RegentError::EngineUnsupported`](crate::RegentError::EngineUnsupported)).
 //!    With password authentication, the password is also the `become` password,
 //!    as for the embedded engine. Privilege escalation is the roles' business

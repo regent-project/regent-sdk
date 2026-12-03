@@ -255,11 +255,18 @@ async fn inventory(
                     format!("-o StrictHostKeyChecking=yes -o UserKnownHostsFile={path}")
                 }
                 Some(Ssh2HostKey::Fingerprints(accepted)) => {
-                    let path = dir.path("known_hosts");
-                    let lines = scan_host_keys(address, port, accepted).await?;
-                    write_private(&path, lines.as_bytes()).map_err(io_error("known_hosts"))?;
+                    let path = dir.path("known_hosts_command");
+                    let script = known_hosts_command(accepted).ok_or_else(|| {
+                        RegentError::FailureToEstablishConnection(format!(
+                            "no valid SHA-256 fingerprint accepted for {address}:{port}"
+                        ))
+                    })?;
+                    write_private(&path, script.as_bytes())
+                        .map_err(io_error("known hosts command"))?;
                     format!(
-                        "-o StrictHostKeyChecking=yes -o UserKnownHostsFile={}",
+                        "-o StrictHostKeyChecking=yes -o UserKnownHostsFile=/dev/null \
+                         -o GlobalKnownHostsFile=/dev/null \
+                         -o KnownHostsCommand=\"/bin/sh {} %H %t %K %f\"",
                         path.display()
                     )
                 }
@@ -284,44 +291,38 @@ async fn inventory(
     Ok((vars, secrets))
 }
 
-/// The server's keys whose SHA-256 fingerprint is accepted, as `known_hosts`
-/// lines (`ssh-keyscan`, then checked here: only accepted keys are written).
-async fn scan_host_keys(
-    address: &str,
-    port: u16,
-    accepted: &[String],
-) -> Result<String, RegentError> {
-    let output = Command::new("ssh-keyscan")
-        .args(["-p", &port.to_string(), "-T", "10", address])
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| {
-            RegentError::FailureToEstablishConnection(format!("cannot run ssh-keyscan: {e}"))
-        })?;
-    let mut lines = String::new();
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if line.starts_with('#') || fields.len() < 3 {
-            continue;
-        }
-        let Ok(key) = russh::keys::PublicKey::from_openssh(&format!("{} {}", fields[1], fields[2]))
-        else {
-            continue;
-        };
-        let fingerprint = key.fingerprint(russh::keys::HashAlg::Sha256).to_string();
-        if accepted.iter().any(|f| f.trim() == fingerprint) {
-            lines.push_str(line);
-            lines.push('\n');
-        }
+/// The `KnownHostsCommand` of hosts pinned by fingerprints: ssh gives it the
+/// key the server offers (`%H %t %K %f`) and it prints that key as a
+/// `known_hosts` line only when its SHA-256 fingerprint is accepted, so ssh
+/// verifies the key itself, on its own connection. (`ssh-keyscan` opened
+/// connections that never authenticate, which OpenSSH 9.8+ penalizes: the
+/// runner's address was then refused for every host of that server.)
+/// Fingerprints other than `SHA256:` + base64 are left out; `None` when none
+/// is left.
+fn known_hosts_command(accepted: &[String]) -> Option<String> {
+    let valid: Vec<&str> = accepted
+        .iter()
+        .map(|f| f.trim())
+        .filter(|f| {
+            f.strip_prefix("SHA256:").is_some_and(|b64| {
+                !b64.is_empty()
+                    && b64
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+            })
+        })
+        .collect();
+    if valid.is_empty() {
+        return None;
     }
-    if lines.is_empty() {
-        return Err(RegentError::FailureToEstablishConnection(format!(
-            "no SSH host key of {address}:{port} matches the accepted fingerprints"
-        )));
-    }
-    Ok(lines)
+    Some(format!(
+        "case \"$4\" in\n  {}) printf '%s %s %s\\n' \"$1\" \"$2\" \"$3\" ;;\nesac\n",
+        valid
+            .iter()
+            .map(|f| format!("'{f}'"))
+            .collect::<Vec<_>>()
+            .join("|")
+    ))
 }
 
 /// `ansible.cfg`, the inventory, the playbook, its vars and the callback plugin.
@@ -626,6 +627,42 @@ async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn known_hosts_lines(script: &str, offered_fingerprint: &str) -> String {
+        static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "regent-known-hosts-{}-{n}",
+            std::process::id()
+        ));
+        std::fs::write(&path, script).unwrap();
+        let output = std::process::Command::new("/bin/sh")
+            .arg(&path)
+            .args(["[web-01]:2222", "ssh-ed25519", "AAAAC3Nza", offered_fingerprint])
+            .output()
+            .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn known_hosts_command_prints_accepted_keys_only() {
+        let accepted = [
+            " SHA256:abc+/DEF0123= ".to_string(),
+            "SHA256:xyz'; touch /tmp/pwned; '".to_string(),
+            "MD5:aa:bb".to_string(),
+        ];
+        let script = known_hosts_command(&accepted).unwrap();
+        assert!(!script.contains("touch"));
+        assert!(!script.contains("MD5"));
+        assert_eq!(
+            known_hosts_lines(&script, "SHA256:abc+/DEF0123="),
+            "[web-01]:2222 ssh-ed25519 AAAAC3Nza\n"
+        );
+        assert_eq!(known_hosts_lines(&script, "SHA256:other"), "");
+        assert!(known_hosts_command(&["MD5:aa:bb".to_string()]).is_none());
+    }
 
     #[test]
     fn parses_core_versions() {

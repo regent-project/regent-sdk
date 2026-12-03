@@ -430,8 +430,10 @@ Where the code differs from, or adds to, the sketch above:
 - `Become`: a `ManagedHostBuilder` has none (it is per attribute), so Ansible
   roles declare their own `become:`. With password authentication the password
   is also `ansible_become_password`, as the embedded engine does with sudo.
-- Host key by fingerprints: `ssh-keyscan`, keeping only keys whose SHA-256
-  fingerprint is accepted.
+- Host key by fingerprints: a generated `KnownHostsCommand` printing the
+  offered key only when its SHA-256 fingerprint is accepted (0.28.2; 0.28.0
+  used `ssh-keyscan`, whose unauthenticated connections get the controller
+  penalized by OpenSSH 9.8+).
 - Events come from a **stdout** callback plugin (prefixed JSON lines), not a
   dedicated pipe; other stdout/stderr lines become `Output` lines of one
   `CommandStarted` (`ansible-playbook …`).
@@ -457,6 +459,10 @@ Where the code differs from, or adds to, the sketch above:
 - The content mirror fetches later commits with an explicit refspec
   (`+refs/heads/*:refs/heads/*`): 0.28.0 failed every revision after the
   first of a repository (fixed in 0.28.1, found by regops' end-to-end run).
+- SSH hosts: run by regency's runner on its test bench (0.28.1, 70 hosts,
+  ansible-core 2.20, OpenSSH 10.2 on the hosts' side), which found the
+  `ssh-keyscan` penalty (fixed in 0.28.2). ansible-core 2.20 prints a
+  deprecation warning for third-party strategy plugins (the cancel-aware
+  strategy) in every run's output.
 - Not yet tested against a real run: the forced stop (`SIGINT` / `SIGKILL`
-  after the grace), the kill on lock loss; SSH hosts (the end-to-end test
-  runs on localhost).
+  after the grace), the kill on lock loss.
