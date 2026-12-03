@@ -561,7 +561,13 @@ mod git {
         };
 
         if repo.find_commit(id).is_err() {
-            let remote = repo.find_remote("origin").map_err(|e| e.to_string())?;
+            // a bare clone's remote has no fetch refspec: without one, gix
+            // refuses to fetch
+            let remote = repo
+                .find_remote("origin")
+                .map_err(|e| e.to_string())?
+                .with_refspecs(["+refs/heads/*:refs/heads/*"], gix::remote::Direction::Fetch)
+                .map_err(|e| e.to_string())?;
             let mut connection = remote
                 .connect(gix::remote::Direction::Fetch)
                 .map_err(|e| format!("fetch failed: {e}"))?;
@@ -683,5 +689,50 @@ roles:
             parse_requirements("- src: geerlingguy.ntp\n  version: 2.3.1\n").unwrap();
         assert_eq!(requirements.roles.len(), 1);
         assert!(requirements.collections.is_empty());
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    }
+
+    fn head(dir: &Path) -> String {
+        let output = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(dir)
+            .output()
+            .expect("git");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn the_mirror_fetches_later_commits() {
+        if std::process::Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("regent-mirror-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let origin = root.join("origin");
+        std::fs::create_dir_all(&origin).unwrap();
+        git(&origin, &["init", "-q", "-b", "main"]);
+        std::fs::write(origin.join("a.txt"), "one").unwrap();
+        git(&origin, &["add", "-A"]);
+        git(&origin, &["commit", "-qm", "one"]);
+        let first = head(&origin);
+        let (mirror, dest) = (root.join("mirror"), root.join("checkout"));
+        let url = origin.to_str().unwrap();
+        git::checkout(url, &mirror, &first, None, &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("a.txt")).unwrap(), "one");
+        std::fs::write(origin.join("a.txt"), "two").unwrap();
+        git(&origin, &["commit", "-qam", "two"]);
+        let second = head(&origin);
+        git::checkout(url, &mirror, &second, None, &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("a.txt")).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

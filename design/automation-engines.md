@@ -1,6 +1,6 @@
 # regent-sdk: AutomationEngine API sketch (D33)
 
-2026-12-02 · approved by the user · implemented in the regent-sdk checkout as 0.28.0 (unpublished; see "Implementation notes" at the end)
+2026-12-02 · approved by the user · published in regent-sdk 0.28.0 (2026-12-02; see "Implementation notes" at the end)
 
 ## Scope
 
@@ -454,6 +454,9 @@ Where the code differs from, or adds to, the sketch above:
   `SIGKILL` 10 s later, only after `cancel_grace` (default 30 s). Checked
   against ansible-core 2.22 (test) and the 2.15 source (`(host, None)` end
   pairs handled).
+- The content mirror fetches later commits with an explicit refspec
+  (`+refs/heads/*:refs/heads/*`): 0.28.0 failed every revision after the
+  first of a repository (fixed in 0.28.1, found by regops' end-to-end run).
 - Not yet tested against a real run: the forced stop (`SIGINT` / `SIGKILL`
   after the grace), the kill on lock loss; SSH hosts (the end-to-end test
   runs on localhost).
