@@ -12,6 +12,7 @@ use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::time::{Duration, timeout};
+use tokio_util::sync::CancellationToken;
 #[allow(unused)]
 use tracing::{debug, error, info, trace, warn};
 
@@ -23,6 +24,7 @@ use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
+use crate::hosts::raw::{INTERRUPT, PtySize, RawExit, TERM};
 use crate::hosts::transports::Transport;
 use crate::hosts::transports::final_command;
 use crate::hosts::transports::localhost::WhichUser;
@@ -432,6 +434,65 @@ impl Transport for Ssh2Transport {
                 }
             }
         }
+    }
+
+    async fn run_raw(
+        &mut self,
+        line: &str,
+        pty: PtySize,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+        interrupt: &CancellationToken,
+        grace: Duration,
+    ) -> Result<RawExit, RegentError> {
+        let Ssh2Transport::Connected(_, _, session_handle) = self else {
+            return Err(RegentError::NotConnectedToHost);
+        };
+        let mut channel = session_handle
+            .channel_open_session()
+            .await
+            .map_err(|e| RegentError::FailureToEstablishConnection(e.to_string()))?;
+        channel
+            .request_pty(true, TERM, pty.cols.into(), pty.rows.into(), 0, 0, &[])
+            .await
+            .map_err(|e| RegentError::FailureToRunCommand(format!("pty request: {e}")))?;
+        channel
+            .exec(true, line)
+            .await
+            .map_err(|e| RegentError::FailureToRunCommand(format!("{e:?}")))?;
+
+        let mut exit = RawExit::Closed;
+        let hang_up = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(hang_up);
+        let mut interrupted = false;
+        loop {
+            tokio::select! {
+                msg = channel.wait() => match msg {
+                    None => break,
+                    Some(ChannelMsg::Data { data }) => on_output(&data),
+                    Some(ChannelMsg::ExtendedData { data, ext: _ }) => on_output(&data),
+                    Some(ChannelMsg::ExitStatus { exit_status }) => {
+                        exit = RawExit::Status(exit_status)
+                    }
+                    Some(ChannelMsg::ExitSignal {
+                        signal_name,
+                        core_dumped: _,
+                        error_message: _,
+                        lang_tag: _,
+                    }) => exit = RawExit::Signal(signal_name_of(&signal_name)),
+                    Some(_) => {}
+                },
+                _ = interrupt.cancelled(), if !interrupted => {
+                    interrupted = true;
+                    let _ = channel.data(INTERRUPT).await;
+                    hang_up.as_mut().reset(tokio::time::Instant::now() + grace);
+                }
+                _ = &mut hang_up, if interrupted => {
+                    let _ = channel.close().await;
+                    break;
+                }
+            }
+        }
+        Ok(exit)
     }
 
     #[cfg(feature = "windows")]
@@ -890,4 +951,12 @@ async fn fetch_next_chunk(channel: &mut Channel<russh::client::Msg>) -> Result<B
     Err(RegentError::FailedToGetFile(
         "Unexpected end of SSH channel stream".to_string(),
     ))
+}
+
+/// A signal's name without `SIG`, as SSH sends it.
+fn signal_name_of(signal: &russh::Sig) -> String {
+    match signal {
+        russh::Sig::Custom(name) => name.clone(),
+        named => format!("{named:?}"),
+    }
 }

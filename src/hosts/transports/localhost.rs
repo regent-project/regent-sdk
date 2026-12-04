@@ -10,10 +10,16 @@ use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
+#[cfg(unix)]
+use crate::hosts::raw::{PtySize, RawExit};
 use crate::hosts::transports::Transport;
 use crate::secrets::SecretProvider;
 use std::process::Stdio;
+#[cfg(unix)]
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+#[cfg(unix)]
+use tokio_util::sync::CancellationToken;
 
 use crate::hosts::transports::shell_quote;
 use serde::{Deserialize, Serialize};
@@ -178,6 +184,23 @@ impl Transport for LocalTransport {
             },
             Err(e) => Err(RegentError::FailureToRunCommand(format!("{}", e))),
         }
+    }
+
+    /// The line runs as the process's own user, through its login shell
+    /// (`$SHELL`, else `/bin/sh`), in a new session whose controlling
+    /// terminal is a local pseudo-terminal.
+    #[cfg(unix)]
+    async fn run_raw(
+        &mut self,
+        line: &str,
+        pty: PtySize,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+        interrupt: &CancellationToken,
+        grace: Duration,
+    ) -> Result<RawExit, RegentError> {
+        local_pty::run(line, pty, on_output, interrupt, grace)
+            .await
+            .map_err(|e| RegentError::FailureToRunCommand(format!("raw command: {e}")))
     }
 
     #[cfg(feature = "windows")]
@@ -377,4 +400,206 @@ async fn run_with_sudo(
     }
 
     collect_output(child, on_output).await
+}
+
+#[cfg(unix)]
+mod local_pty {
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    use tokio::io::Interest;
+    use tokio::io::unix::AsyncFd;
+    use tokio::process::Command;
+    use tokio::time::Instant;
+    use tokio_util::sync::CancellationToken;
+
+    use crate::hosts::raw::{INTERRUPT, PtySize, RawExit, TERM};
+
+    /// Output still read after the shell exits (its background children may
+    /// keep the terminal open).
+    const DRAIN: Duration = Duration::from_millis(200);
+
+    fn open(size: PtySize) -> io::Result<(OwnedFd, OwnedFd)> {
+        let (mut master, mut slave) = (-1, -1);
+        let winsize = libc::winsize {
+            ws_row: size.rows,
+            ws_col: size.cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: valid out-pointers; name and termios may be null.
+        let done = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                &winsize,
+            )
+        };
+        if done != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: openpty returned two fresh descriptors that nothing else owns.
+        let (master, slave) =
+            unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        // SAFETY: fcntl on a descriptor we own.
+        unsafe {
+            let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+            if flags < 0
+                || libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) < 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok((master, slave))
+    }
+
+    fn read(master: &AsyncFd<OwnedFd>, buffer: &mut [u8]) -> io::Result<usize> {
+        // SAFETY: the buffer is valid for its length.
+        let n = unsafe {
+            libc::read(
+                master.get_ref().as_raw_fd(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if n < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(n as usize)
+        }
+    }
+
+    fn signal_group(pid: Option<u32>, signal: libc::c_int) {
+        if let Some(pid) = pid {
+            // SAFETY: the child leads its own session (setsid), so its group id
+            // is its pid.
+            unsafe {
+                libc::killpg(pid as libc::pid_t, signal);
+            }
+        }
+    }
+
+    pub(super) fn signal_name(signal: i32) -> String {
+        let name = match signal {
+            libc::SIGHUP => "HUP",
+            libc::SIGINT => "INT",
+            libc::SIGQUIT => "QUIT",
+            libc::SIGILL => "ILL",
+            libc::SIGABRT => "ABRT",
+            libc::SIGFPE => "FPE",
+            libc::SIGKILL => "KILL",
+            libc::SIGSEGV => "SEGV",
+            libc::SIGPIPE => "PIPE",
+            libc::SIGALRM => "ALRM",
+            libc::SIGTERM => "TERM",
+            libc::SIGUSR1 => "USR1",
+            libc::SIGUSR2 => "USR2",
+            other => return other.to_string(),
+        };
+        name.to_string()
+    }
+
+    pub(super) async fn run(
+        line: &str,
+        size: PtySize,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+        interrupt: &CancellationToken,
+        grace: Duration,
+    ) -> io::Result<RawExit> {
+        let (master, slave) = open(size)?;
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|shell| !shell.is_empty())
+            .unwrap_or_else(|| "/bin/sh".to_string());
+        let mut command = Command::new(shell);
+        command
+            .arg("-c")
+            .arg(line)
+            .env("TERM", TERM)
+            .stdin(Stdio::from(slave.try_clone()?))
+            .stdout(Stdio::from(slave.try_clone()?))
+            .stderr(Stdio::from(slave))
+            .kill_on_drop(true);
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
+        // The command holds the terminal's other end: without dropping it, reads
+        // would never see the end of the output.
+        drop(command);
+        let pid = child.id();
+        // SAFETY: an `OwnedFd` stays open and keeps its descriptor until dropped.
+        let master = unsafe { AsyncFd::register_with_interest(master, Interest::READABLE) }
+            .map_err(io::Error::from)?;
+
+        let mut buffer = vec![0u8; 8192];
+        let mut status = None;
+        let mut interrupted = false;
+        let hang_up = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(hang_up);
+        let drain = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(drain);
+        loop {
+            tokio::select! {
+                ready = master.readable() => {
+                    let mut ready = ready?;
+                    match ready.try_io(|_| read(&master, &mut buffer)) {
+                        Ok(Ok(0)) => break,
+                        Ok(Ok(n)) => on_output(&buffer[..n]),
+                        // EIO: every process closed the terminal
+                        Ok(Err(e)) if e.raw_os_error() == Some(libc::EIO) => break,
+                        Ok(Err(e)) => return Err(e),
+                        Err(_would_block) => {}
+                    }
+                }
+                exited = child.wait(), if status.is_none() => {
+                    status = Some(exited?);
+                    drain.as_mut().reset(Instant::now() + DRAIN);
+                }
+                _ = &mut drain, if status.is_some() => break,
+                _ = interrupt.cancelled(), if !interrupted => {
+                    interrupted = true;
+                    // SAFETY: writing one byte from a valid buffer.
+                    unsafe {
+                        libc::write(master.get_ref().as_raw_fd(), INTERRUPT.as_ptr().cast(), INTERRUPT.len());
+                    }
+                    hang_up.as_mut().reset(Instant::now() + grace);
+                }
+                _ = &mut hang_up, if interrupted => {
+                    signal_group(pid, libc::SIGHUP);
+                    break;
+                }
+            }
+        }
+        let status = match status {
+            Some(status) => status,
+            None if interrupted => match tokio::time::timeout(grace, child.wait()).await {
+                Ok(status) => status?,
+                Err(_) => {
+                    signal_group(pid, libc::SIGKILL);
+                    child.wait().await?
+                }
+            },
+            None => child.wait().await?,
+        };
+        Ok(match (status.code(), status.signal()) {
+            (Some(code), _) => RawExit::Status(code as u32),
+            (None, Some(signal)) => RawExit::Signal(signal_name(signal)),
+            (None, None) => RawExit::Closed,
+        })
+    }
 }

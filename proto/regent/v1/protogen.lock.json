@@ -1797,6 +1797,36 @@
       },
       "retired": {}
     },
+    "RawExit": {
+      "repr": "oneof",
+      "fields": {
+        "closed": 3,
+        "signal": 2,
+        "status": 1
+      },
+      "retired": {}
+    },
+    "RawResult": {
+      "repr": "message",
+      "fields": {
+        "finished_at": 3,
+        "host_id": 1,
+        "outcome_err": 5,
+        "outcome_ok": 4,
+        "output_bytes": 7,
+        "started_at": 2,
+        "stopped": 6
+      },
+      "retired": {}
+    },
+    "RawStop": {
+      "repr": "oneof",
+      "fields": {
+        "cancelled": 1,
+        "timed_out": 2
+      },
+      "retired": {}
+    },
     "RedHatFlavoredPackageManager": {
       "repr": "oneof",
       "fields": {

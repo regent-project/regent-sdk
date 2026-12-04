@@ -150,6 +150,88 @@ impl AnsibleState {
     }
 }
 
+/// One Ansible module call, as `ansible <host> -m <module> -a <args>` or a line
+/// of ansible-console: no repository, the modules of the controller's
+/// collections only. Run as a one-task play (same facts, callback, strategy,
+/// lock and cancellation as roles).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "PascalCase")]
+#[serde(deny_unknown_fields)]
+pub struct AnsibleModuleCall {
+    /// Fully qualified module name, e.g. `ansible.builtin.apt`.
+    pub module: String,
+    /// The module's arguments: a map, or a string (`name=htop state=present`,
+    /// or the free-form command of `shell` / `command`); `null` for none.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub args: Value,
+    /// Ansible's `become` (privilege escalation with its default method).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub r#become: bool,
+}
+
+impl AnsibleModuleCall {
+    /// Parse an ansible-console line: `<module> [args]`. A module name without
+    /// a dot gets `ansible.builtin.`; the rest of the line is passed on as
+    /// Ansible's own `k=v` / free-form argument string.
+    pub fn from_line(line: &str, r#become: bool) -> Result<Self, String> {
+        let line = line.trim();
+        let (module, args) = match line.split_once(char::is_whitespace) {
+            Some((module, args)) => (module, args.trim()),
+            None => (line, ""),
+        };
+        if module.is_empty() {
+            return Err("no module given".to_string());
+        }
+        let valid = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+        if !module.chars().all(valid) || module.starts_with('.') || module.ends_with('.') {
+            return Err(format!("`{module}` is not a module name"));
+        }
+        let module = if module.contains('.') {
+            module.to_string()
+        } else {
+            format!("ansible.builtin.{module}")
+        };
+        let args = if args.is_empty() {
+            Value::Null
+        } else {
+            Value::String(args.to_string())
+        };
+        let call = AnsibleModuleCall {
+            module,
+            args,
+            r#become,
+        };
+        call.check()?;
+        Ok(call)
+    }
+
+    /// The arguments are a map, a string or nothing (what a task accepts).
+    pub fn check(&self) -> Result<(), String> {
+        match &self.args {
+            Value::Null | Value::String(_) | Value::Object(_) => Ok(()),
+            other => Err(format!(
+                "the arguments of `{}` must be a map or a string, not {other}",
+                self.module
+            )),
+        }
+    }
+
+    /// The play's single task.
+    pub fn task(&self) -> Value {
+        let mut task = Map::new();
+        let shown = match &self.args {
+            Value::String(args) => format!("{} {args}", self.module),
+            _ => self.module.clone(),
+        };
+        task.insert("name".to_string(), Value::String(shown));
+        task.insert(self.module.clone(), self.args.clone());
+        if self.r#become {
+            task.insert("become".to_string(), Value::Bool(true));
+        }
+        Value::Object(task)
+    }
+}
+
 /// One Ansible task that changed (or would change) the host, or failed: a
 /// [`Remediation::Ansible`](crate::state::attribute::Remediation::Ansible) of a
 /// report.
@@ -309,6 +391,45 @@ mod tests {
         assert_eq!(settings.cancel_grace, Duration::from_secs(5));
         assert_eq!(settings.cache_revisions, 32);
         assert!(!settings.galaxy_policy.require_https);
+    }
+
+    #[test]
+    fn module_lines_as_in_ansible_console() {
+        let call = AnsibleModuleCall::from_line("apt name=htop state=present", true).unwrap();
+        assert_eq!(call.module, "ansible.builtin.apt");
+        assert_eq!(call.args, json!("name=htop state=present"));
+        assert_eq!(
+            call.task(),
+            json!({
+                "name": "ansible.builtin.apt name=htop state=present",
+                "ansible.builtin.apt": "name=htop state=present",
+                "become": true,
+            })
+        );
+        let call =
+            AnsibleModuleCall::from_line("  community.general.ufw  rule=allow port=22 ", false)
+                .unwrap();
+        assert_eq!(call.module, "community.general.ufw");
+        assert_eq!(call.args, json!("rule=allow port=22"));
+        assert!(call.task().get("become").is_none());
+        let call = AnsibleModuleCall::from_line("ping", false).unwrap();
+        assert_eq!(call.args, Value::Null);
+        assert_eq!(call.task()["ansible.builtin.ping"], Value::Null);
+        assert!(AnsibleModuleCall::from_line("", false).is_err());
+        assert!(AnsibleModuleCall::from_line("apt; reboot", false).is_err());
+    }
+
+    #[test]
+    fn module_calls_in_yaml() {
+        let call: AnsibleModuleCall = yaml_serde::from_str(
+            "Module: ansible.builtin.copy\nArgs:\n  dest: /etc/motd\n  content: hi\nBecome: true\n",
+        )
+        .unwrap();
+        assert_eq!(call.args, json!({ "dest": "/etc/motd", "content": "hi" }));
+        assert!(call.r#become);
+        let wrong: AnsibleModuleCall =
+            yaml_serde::from_str("Module: ansible.builtin.copy\nArgs: [1, 2]\n").unwrap();
+        assert!(wrong.check().is_err());
     }
 }
 

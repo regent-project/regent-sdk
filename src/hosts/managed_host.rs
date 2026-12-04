@@ -27,6 +27,7 @@ use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
+use crate::hosts::raw::{RawOptions, RawResult, RawStop};
 use crate::hosts::transports::Connection;
 use crate::hosts::transports::Handler;
 use crate::hosts::transports::TargetUserKind;
@@ -901,6 +902,75 @@ impl ManagedHost {
             self.connection_state = ConnectionState::Unknown;
         }
         result
+    }
+
+    /// Run a raw command line on the host, as typed in an SSH session (see
+    /// [`crate::hosts::raw`]): in a pseudo-terminal, outside any engine, with no
+    /// host lock and no facts. Its output bytes go to `on_output` as they come,
+    /// untouched. Connects first if needed.
+    ///
+    /// Cancelling `cancel`, or reaching `options.timeout`, interrupts the
+    /// command (Ctrl+C), then closes its session after
+    /// `options.interrupt_grace`. Always returns a result: failures to run the
+    /// command are in [`RawResult::outcome`].
+    pub async fn run_raw(
+        &mut self,
+        line: &str,
+        options: &RawOptions,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+        cancel: CancellationToken,
+    ) -> RawResult {
+        let started_at = chrono::Utc::now();
+        let mut output_bytes = 0u64;
+        let mut stopped = None;
+        let outcome = if cancel.is_cancelled() {
+            stopped = Some(RawStop::Cancelled);
+            Err(RegentError::FailureToRunCommand(
+                "cancelled before it started".to_string(),
+            ))
+        } else {
+            match self.connect().await {
+                Err(error) => Err(error),
+                Ok(()) => {
+                    let interrupt = CancellationToken::new();
+                    let mut counting = |bytes: &[u8]| {
+                        output_bytes += bytes.len() as u64;
+                        on_output(bytes)
+                    };
+                    let run = self.handler.run_raw(
+                        line,
+                        options.pty,
+                        &mut counting,
+                        &interrupt,
+                        options.interrupt_grace,
+                    );
+                    tokio::pin!(run);
+                    let deadline = tokio::time::sleep(options.timeout);
+                    tokio::pin!(deadline);
+                    loop {
+                        tokio::select! {
+                            outcome = &mut run => break outcome,
+                            _ = cancel.cancelled(), if stopped.is_none() => {
+                                stopped = Some(RawStop::Cancelled);
+                                interrupt.cancel();
+                            }
+                            _ = &mut deadline, if stopped.is_none() => {
+                                stopped = Some(RawStop::TimedOut);
+                                interrupt.cancel();
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        RawResult {
+            host_id: self.id.clone(),
+            started_at,
+            finished_at: chrono::Utc::now(),
+            outcome,
+            stopped,
+            output_bytes,
+        }
     }
 
     /// Assess compliance of the host with the desired state.

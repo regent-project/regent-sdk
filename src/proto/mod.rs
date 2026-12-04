@@ -122,6 +122,11 @@ proto_root!(
 );
 proto_root!(crate::hosts::live::LiveUpdate, LiveUpdate, "a live update");
 proto_root!(crate::hosts::live::RunLog, RunLog, "a run log");
+proto_root!(
+    crate::hosts::raw::RawResult,
+    RawResult,
+    "a raw command result"
+);
 
 #[cfg(test)]
 mod tests {

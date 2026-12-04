@@ -14,7 +14,7 @@ use tracing::warn;
 
 use super::callback::{self, Event, Outcome, Step};
 use super::content::{self, Prepared};
-use super::{AnsibleSettings, AnsibleState};
+use super::{AnsibleModuleCall, AnsibleSettings, AnsibleState};
 use crate::engine::{AutomationEngine, EngineInfo, EngineKind, EngineSettings, RunContext};
 use crate::error::RegentError;
 use crate::hosts::live::{LiveContext, LiveEvent, OutputStream};
@@ -136,20 +136,56 @@ impl AutomationEngine for Ansible {
             _ = ctx.cancel.cancelled() => return Ok(ManagedHostStatus::cancelled(Vec::new())),
             prepared = content::prepare(settings, &state.source, ctx.host.secret_providers()) => prepared?,
         };
-
-        let dir = RunDir::create()?;
-        let (inventory, secrets) = inventory(ctx, &dir).await?;
-        let redaction = ctx.host.redactor().snapshot().await.with_values(secrets);
-        let live = ctx
-            .host
-            .live_context(ctx.run_id, mode, &ctx.host.redactor());
-        if let Some(live) = &live {
-            live.redaction().await;
-        }
-        write_run_files(&dir, settings, &prepared, state, &inventory)?;
-
-        execute(ctx, &dir, settings, mode, &redaction, live.as_ref()).await
+        let (roles, vars) = state.merged();
+        let roles = roles.iter().map(|role| json!({ "role": role })).collect();
+        run_play(ctx, Some(&prepared), Play::Roles { roles, vars }, mode).await
     }
+}
+
+impl Ansible {
+    /// One module call: a one-task play, without repository content.
+    pub(crate) async fn run_module(
+        ctx: &mut RunContext<'_>,
+        call: &AnsibleModuleCall,
+        mode: Mode,
+    ) -> Result<ManagedHostStatus, RegentError> {
+        call.check().map_err(RegentError::FailedInitialization)?;
+        ctx.host.enable_secret_caching();
+        if ctx.cancel.is_cancelled() {
+            return Ok(ManagedHostStatus::cancelled(Vec::new()));
+        }
+        run_play(ctx, None, Play::Task(call.task()), mode).await
+    }
+}
+
+/// What the generated play runs.
+enum Play {
+    Roles {
+        roles: Vec<Value>,
+        vars: Map<String, Value>,
+    },
+    Task(Value),
+}
+
+async fn run_play(
+    ctx: &mut RunContext<'_>,
+    prepared: Option<&Prepared>,
+    play: Play,
+    mode: Mode,
+) -> Result<ManagedHostStatus, RegentError> {
+    let settings = &ctx.settings.ansible;
+    let dir = RunDir::create()?;
+    let (inventory, secrets) = inventory(ctx, &dir).await?;
+    let redaction = ctx.host.redactor().snapshot().await.with_values(secrets);
+    let live = ctx
+        .host
+        .live_context(ctx.run_id, mode, &ctx.host.redactor());
+    if let Some(live) = &live {
+        live.redaction().await;
+    }
+    write_run_files(&dir, settings, prepared, play, &inventory)?;
+
+    execute(ctx, &dir, settings, mode, &redaction, live.as_ref()).await
 }
 
 /// The run's temporary directory (0700), removed on drop.
@@ -329,8 +365,8 @@ fn known_hosts_command(accepted: &[String]) -> Option<String> {
 fn write_run_files(
     dir: &RunDir,
     settings: &AnsibleSettings,
-    prepared: &Prepared,
-    state: &AnsibleState,
+    prepared: Option<&Prepared>,
+    play: Play,
     host_vars: &Map<String, Value>,
 ) -> Result<(), RegentError> {
     let join = |paths: Vec<PathBuf>| {
@@ -340,7 +376,9 @@ fn write_run_files(
             .collect::<Vec<_>>()
             .join(":")
     };
-    let mut collections = prepared.collections_paths();
+    let mut collections = prepared
+        .map(Prepared::collections_paths)
+        .unwrap_or_default();
     collections.push(PathBuf::from("~/.ansible/collections"));
     collections.push(PathBuf::from("/usr/share/ansible/collections"));
     let plugins = dir.path("callback_plugins");
@@ -370,7 +408,11 @@ fn write_run_files(
          ssh_args = -o ControlMaster=auto -o ControlPersist=30s\n",
         plugins = plugins.display(),
         strategies = strategies.display(),
-        roles = join(prepared.roles_paths()),
+        roles = match prepared {
+            Some(prepared) => join(prepared.roles_paths()),
+            // Ansible's defaults (a module call has no repository)
+            None => "~/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles".to_string(),
+        },
         collections = join(collections),
         tmp = dir.path("tmp").display(),
         cp = dir.path("cp").display(),
@@ -386,21 +428,25 @@ fn write_run_files(
     )
     .map_err(io_error("inventory"))?;
 
-    let (roles, vars) = state.merged();
-    write_private(
-        &dir.path("vars.json"),
-        Value::Object(vars).to_string().as_bytes(),
-    )
-    .map_err(io_error("vars"))?;
-    let roles: Vec<Value> = roles.iter().map(|role| json!({ "role": role })).collect();
-    let playbook = json!([{
+    let mut play_body = json!({
         "name": "regent",
         "hosts": "all",
         "strategy": "regent",
         "gather_facts": true,
-        "vars_files": [dir.path("vars.json").display().to_string()],
-        "roles": roles,
-    }]);
+    });
+    match play {
+        Play::Roles { roles, vars } => {
+            write_private(
+                &dir.path("vars.json"),
+                Value::Object(vars).to_string().as_bytes(),
+            )
+            .map_err(io_error("vars"))?;
+            play_body["vars_files"] = json!([dir.path("vars.json").display().to_string()]);
+            play_body["roles"] = Value::Array(roles);
+        }
+        Play::Task(task) => play_body["tasks"] = json!([task]),
+    }
+    let playbook = json!([play_body]);
     write_private(&dir.path("play.yml"), playbook.to_string().as_bytes())
         .map_err(io_error("playbook"))?;
     Ok(())
@@ -631,14 +677,17 @@ mod tests {
     fn known_hosts_lines(script: &str, offered_fingerprint: &str) -> String {
         static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "regent-known-hosts-{}-{n}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("regent-known-hosts-{}-{n}", std::process::id()));
         std::fs::write(&path, script).unwrap();
         let output = std::process::Command::new("/bin/sh")
             .arg(&path)
-            .args(["[web-01]:2222", "ssh-ed25519", "AAAAC3Nza", offered_fingerprint])
+            .args([
+                "[web-01]:2222",
+                "ssh-ed25519",
+                "AAAAC3Nza",
+                offered_fingerprint,
+            ])
             .output()
             .unwrap();
         std::fs::remove_file(&path).unwrap();

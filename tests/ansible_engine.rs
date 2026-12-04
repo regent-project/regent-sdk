@@ -268,3 +268,65 @@ async fn assess_apply_assess_on_localhost() {
 
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// One module call (`EngineState::AnsibleModule`): no repository, Check then Run.
+#[tokio::test]
+#[ignore = "needs ansible-playbook"]
+async fn module_call_on_localhost() {
+    use regent_sdk::engine::ansible::AnsibleModuleCall;
+
+    let root = std::env::temp_dir().join(format!("regent-ansible-module-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let dest = root.join("motd");
+    let call: AnsibleModuleCall = serde_json::from_value(serde_json::json!({
+        "Module": "ansible.builtin.copy",
+        "Args": { "dest": dest.display().to_string(), "content": "hello\n" },
+    }))
+    .unwrap();
+    let settings = EngineSettings {
+        ansible: AnsibleSettings {
+            program_dir: std::env::var_os("REGENT_TEST_ANSIBLE_DIR").map(PathBuf::from),
+            cache_dir: root.join("cache"),
+            ..AnsibleSettings::default()
+        },
+    };
+    let builder = ManagedHostBuilder::new(
+        "localhost-test",
+        "localhost",
+        Some(Connection::Localhost(TargetUser::current_user())),
+    );
+    let run = |call: &AnsibleModuleCall, mode| {
+        let mut task = RegentTask::from(builder.clone(), call.clone(), mode);
+        task.set_engine_settings(settings.clone());
+        task
+    };
+
+    let report = run(&call, Mode::Assess).run(None).await;
+    let status = report
+        .host_status()
+        .unwrap_or_else(|| panic!("{:?}", report.error()));
+    assert_eq!(report.engine().unwrap().kind, EngineKind::Ansible);
+    assert!(status.is_non_compliant(), "{status:?}");
+    assert!(!dest.exists(), "check mode changed the host");
+
+    let report = run(&call, Mode::Apply).run(None).await;
+    let status = report
+        .host_status()
+        .unwrap_or_else(|| panic!("{:?}", report.error()));
+    assert!(status.is_remediated(), "{status:?}");
+    assert_eq!(std::fs::read_to_string(&dest).unwrap(), "hello\n");
+
+    let report = run(&call, Mode::Assess).run(None).await;
+    assert!(report.host_status().unwrap().is_compliant());
+
+    // ansible-console's line form, free-form args
+    let line = AnsibleModuleCall::from_line(&format!("shell echo hi > {}/line", root.display()), false)
+        .unwrap();
+    let report = run(&line, Mode::Apply).run(None).await;
+    assert!(
+        report.host_status().unwrap_or_else(|| panic!("{:?}", report.error())).is_remediated()
+    );
+    assert_eq!(std::fs::read_to_string(root.join("line")).unwrap(), "hi\n");
+
+    std::fs::remove_dir_all(&root).unwrap();
+}

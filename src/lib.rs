@@ -135,6 +135,7 @@ pub use hosts::live::{LiveEvent, LiveSink, LiveUpdate, RunLog};
 pub use hosts::lock::{HostLock, HostLockMode, HostLockSettings};
 pub use hosts::managed_host::{ManagedHost, ManagedHostBuilder};
 pub use hosts::privilege::Become;
+pub use hosts::raw::{PtySize, RawExit, RawOptions, RawResult, RawStop};
 pub use hosts::transports::localhost::{LocalTransport, WhichUser};
 pub use hosts::transports::ssh2::{Ssh2AuthMethod, Ssh2Transport};
 pub use hosts::transports::sshoq::{SshoqAuthMethod, SshoqTlsConfig, SshoqTransport};

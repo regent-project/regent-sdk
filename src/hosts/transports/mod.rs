@@ -10,6 +10,9 @@ pub mod sshoq;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
 
 use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
@@ -17,6 +20,7 @@ use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
+use crate::hosts::raw::{PtySize, RawExit};
 use crate::hosts::transports::localhost::WhichUser;
 use crate::hosts::transports::ssh2::Ssh2Auth;
 use crate::hosts::transports::sshoq::SshoqAuth;
@@ -201,6 +205,23 @@ pub trait Transport: Sized {
         on_output(OutputStream::Stdout, result.stdout.as_bytes());
         on_output(OutputStream::Stderr, result.stderr.as_bytes());
         Ok(result)
+    }
+
+    /// Run `line` as typed, in a pseudo-terminal of size `pty` (see
+    /// [`crate::hosts::raw`]), giving its output bytes to `on_output` as they
+    /// come. When `interrupt` is cancelled, Ctrl+C is written to the terminal;
+    /// if the command has not ended `grace` later, the session is closed.
+    async fn run_raw(
+        &mut self,
+        _line: &str,
+        _pty: PtySize,
+        _on_output: &mut (dyn FnMut(&[u8]) + Send),
+        _interrupt: &CancellationToken,
+        _grace: Duration,
+    ) -> Result<RawExit, RegentError> {
+        Err(RegentError::FailureToRunCommand(
+            "raw commands are not supported by this transport".to_string(),
+        ))
     }
 
     /// Execute a Windows command on the host.
@@ -401,6 +422,33 @@ impl Transport for Handler {
             Handler::Sshoq(handler) => {
                 handler
                     .run_command_observed(command, r#become, on_output)
+                    .await
+            }
+        }
+    }
+
+    async fn run_raw(
+        &mut self,
+        line: &str,
+        pty: PtySize,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+        interrupt: &CancellationToken,
+        grace: Duration,
+    ) -> Result<RawExit, RegentError> {
+        match self {
+            Handler::LocalHost(handler) => {
+                handler
+                    .run_raw(line, pty, on_output, interrupt, grace)
+                    .await
+            }
+            Handler::Ssh2(handler) => {
+                handler
+                    .run_raw(line, pty, on_output, interrupt, grace)
+                    .await
+            }
+            Handler::Sshoq(handler) => {
+                handler
+                    .run_raw(line, pty, on_output, interrupt, grace)
                     .await
             }
         }

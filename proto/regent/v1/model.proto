@@ -1487,6 +1487,36 @@ message PullPolicy {
   }
 }
 
+// crate::hosts::raw::RawExit
+message RawExit {
+  oneof variant_kind {
+    uint32 status = 1;
+    string signal = 2;
+    Unit closed = 3;
+  }
+}
+
+// crate::hosts::raw::RawResult
+message RawResult {
+  string host_id = 1;
+  Timestamp started_at = 2;
+  Timestamp finished_at = 3;
+  oneof outcome {
+    RawExit outcome_ok = 4;
+    RegentError outcome_err = 5;
+  }
+  RawStop stopped = 6;
+  uint64 output_bytes = 7;
+}
+
+// crate::hosts::raw::RawStop
+message RawStop {
+  oneof variant_kind {
+    Unit cancelled = 1;
+    Unit timed_out = 2;
+  }
+}
+
 // crate::state::attribute::package::yumdnf::RedHatFlavoredPackageManager
 message RedHatFlavoredPackageManager {
   oneof variant_kind {

@@ -64,7 +64,7 @@ use crate::state::DesiredState;
 use crate::state::compliance::ManagedHostStatus;
 use crate::task::{CancellationToken, Mode};
 
-use ansible::{AnsibleSettings, AnsibleState};
+use ansible::{AnsibleModuleCall, AnsibleSettings, AnsibleState};
 
 /// The automation engines the SDK knows.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,27 +108,29 @@ impl std::fmt::Display for EngineKind {
 pub enum EngineState {
     Embedded(DesiredState),
     Ansible(AnsibleState),
+    /// One Ansible module call (ad hoc, no repository).
+    AnsibleModule(AnsibleModuleCall),
 }
 
 impl EngineState {
     pub fn kind(&self) -> EngineKind {
         match self {
             EngineState::Embedded(_) => EngineKind::Embedded,
-            EngineState::Ansible(_) => EngineKind::Ansible,
+            EngineState::Ansible(_) | EngineState::AnsibleModule(_) => EngineKind::Ansible,
         }
     }
 
     pub fn as_embedded(&self) -> Option<&DesiredState> {
         match self {
             EngineState::Embedded(state) => Some(state),
-            EngineState::Ansible(_) => None,
+            EngineState::Ansible(_) | EngineState::AnsibleModule(_) => None,
         }
     }
 
     pub fn as_ansible(&self) -> Option<&AnsibleState> {
         match self {
             EngineState::Ansible(state) => Some(state),
-            EngineState::Embedded(_) => None,
+            EngineState::Embedded(_) | EngineState::AnsibleModule(_) => None,
         }
     }
 }
@@ -145,18 +147,25 @@ impl From<AnsibleState> for EngineState {
     }
 }
 
+impl From<AnsibleModuleCall> for EngineState {
+    fn from(call: AnsibleModuleCall) -> Self {
+        EngineState::AnsibleModule(call)
+    }
+}
+
 // Externally tagged (`{"Ansible": {..}}`, `!Ansible`), plus a plain
 // `DesiredState` (`{"Attributes": [..]}`) read as `Embedded`.
 impl<'de> Deserialize<'de> for EngineState {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::{self, EnumAccess, MapAccess, VariantAccess};
 
-        const VARIANTS: &[&str] = &["Embedded", "Ansible"];
+        const VARIANTS: &[&str] = &["Embedded", "Ansible", "AnsibleModule"];
 
         #[derive(Deserialize)]
         enum Tag {
             Embedded,
             Ansible,
+            AnsibleModule,
         }
 
         struct StateVisitor;
@@ -165,7 +174,9 @@ impl<'de> Deserialize<'de> for EngineState {
             type Value = EngineState;
 
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("an engine state (`Embedded`, `Ansible`) or a desired state")
+                f.write_str(
+                    "an engine state (`Embedded`, `Ansible`, `AnsibleModule`) or a desired state",
+                )
             }
 
             fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<EngineState, A::Error> {
@@ -173,6 +184,7 @@ impl<'de> Deserialize<'de> for EngineState {
                 Ok(match tag {
                     Tag::Embedded => EngineState::Embedded(variant.newtype_variant()?),
                     Tag::Ansible => EngineState::Ansible(variant.newtype_variant()?),
+                    Tag::AnsibleModule => EngineState::AnsibleModule(variant.newtype_variant()?),
                 })
             }
 
@@ -183,6 +195,7 @@ impl<'de> Deserialize<'de> for EngineState {
                 let state = match key.as_str() {
                     "Embedded" => EngineState::Embedded(map.next_value()?),
                     "Ansible" => EngineState::Ansible(map.next_value()?),
+                    "AnsibleModule" => EngineState::AnsibleModule(map.next_value()?),
                     "Attributes" => EngineState::Embedded(DesiredState {
                         attributes: map.next_value()?,
                     }),
@@ -336,6 +349,8 @@ pub(crate) async fn run(
         EngineState::Embedded(state) => embedded::Embedded::run(ctx, state, mode).await,
         #[cfg(all(feature = "ansible", unix))]
         EngineState::Ansible(state) => ansible::Ansible::run(ctx, state, mode).await,
+        #[cfg(all(feature = "ansible", unix))]
+        EngineState::AnsibleModule(call) => ansible::Ansible::run_module(ctx, call, mode).await,
         #[allow(unreachable_patterns)]
         other => {
             let _ = (ctx, mode);
@@ -394,6 +409,19 @@ Stack:
 
     #[test]
     fn unknown_engines_and_extra_keys_are_refused() {
+        let state: EngineState =
+            yaml_serde::from_str("!AnsibleModule\nModule: ansible.builtin.ping\n").unwrap();
+        assert_eq!(state.kind(), EngineKind::Ansible);
+        assert!(state.as_ansible().is_none());
+        let json = serde_json::to_string(&state).unwrap();
+        assert_eq!(
+            json,
+            r#"{"AnsibleModule":{"Module":"ansible.builtin.ping"}}"#
+        );
+        assert!(matches!(
+            serde_json::from_str::<EngineState>(&json).unwrap(),
+            EngineState::AnsibleModule(_)
+        ));
         assert!(serde_json::from_str::<EngineState>(r#"{"Puppet": {}}"#).is_err());
         assert!(serde_json::from_str::<EngineState>(r#"{"Attributes": [], "Extra": 1}"#).is_err());
     }

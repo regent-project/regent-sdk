@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::time::{Duration, timeout};
+use tokio_util::sync::CancellationToken;
 #[allow(unused)]
 use tracing::{debug, error, info, trace, warn};
 
@@ -32,6 +33,7 @@ use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
+use crate::hosts::raw::{INTERRUPT, PtySize, RawExit, TERM};
 use crate::hosts::transports::Transport;
 use crate::hosts::transports::final_command;
 use crate::hosts::transports::localhost::WhichUser;
@@ -471,6 +473,67 @@ impl Transport for SshoqTransport {
                 }
             }
         }
+    }
+
+    async fn run_raw(
+        &mut self,
+        line: &str,
+        pty: PtySize,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+        interrupt: &CancellationToken,
+        grace: Duration,
+    ) -> Result<RawExit, RegentError> {
+        let SshoqTransport::Connected(_, client) = self else {
+            return Err(RegentError::NotConnectedToHost);
+        };
+        let session = client
+            .open_session()
+            .await
+            .map_err(|e| RegentError::FailureToEstablishConnection(format!("{e:?}")))?;
+        let size = sshoq::WindowSize {
+            char_width: pty.cols.into(),
+            char_height: pty.rows.into(),
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        session
+            .request_pty(TERM, size)
+            .await
+            .map_err(|e| RegentError::FailureToRunCommand(format!("pty request: {e:?}")))?;
+        session
+            .exec(line)
+            .await
+            .map_err(|e| RegentError::FailureToRunCommand(format!("{e:?}")))?;
+
+        let mut exit = RawExit::Closed;
+        let hang_up = tokio::time::sleep(Duration::MAX);
+        tokio::pin!(hang_up);
+        let mut interrupted = false;
+        loop {
+            tokio::select! {
+                event = session.next_event() => match event {
+                    Ok(None) => break,
+                    Ok(Some(SessionEvent::Data(data) | SessionEvent::Stderr(data))) => on_output(&data),
+                    Ok(Some(SessionEvent::ExitStatus(status))) => exit = RawExit::Status(status.status_code),
+                    Ok(Some(SessionEvent::ExitSignal(signal))) => exit = RawExit::Signal(signal.signal),
+                    Ok(Some(SessionEvent::Request(_))) => {}
+                    Err(e) => {
+                        debug!("SSHOQ raw session ended: {e:?}");
+                        break;
+                    }
+                },
+                _ = interrupt.cancelled(), if !interrupted => {
+                    interrupted = true;
+                    let _ = session.write_stdin(INTERRUPT).await;
+                    hang_up.as_mut().reset(tokio::time::Instant::now() + grace);
+                }
+                _ = &mut hang_up, if interrupted => {
+                    session.channel().close();
+                    break;
+                }
+            }
+        }
+        Ok(exit)
     }
 
     #[cfg(feature = "windows")]

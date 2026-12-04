@@ -5,6 +5,7 @@ pub mod live;
 pub mod lock;
 pub mod managed_host;
 pub mod privilege;
+pub mod raw;
 pub mod transports;
 #[cfg(feature = "windows")]
 pub mod windows;
