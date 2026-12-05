@@ -1507,6 +1507,7 @@ message RawResult {
   }
   RawStop stopped = 6;
   uint64 output_bytes = 7;
+  bool terminal_refused = 8;
 }
 
 // crate::hosts::raw::RawStop

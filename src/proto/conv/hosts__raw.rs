@@ -29,6 +29,7 @@ impl crate::proto::convert::IntoProtoValue for RawResult {
             m.set_stopped(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
         }
         m.set_output_bytes(*(&self.output_bytes));
+        m.set_terminal_refused(*(&self.terminal_refused));
         m
     }
 }
@@ -66,6 +67,7 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for RawResult {
                 ::std::option::Option::None => ::std::option::Option::None,
             },
             output_bytes: (p.output_bytes()),
+            terminal_refused: (p.terminal_refused()),
         })
     }
 }
@@ -80,7 +82,8 @@ impl crate::proto::convert::ProtoSample for RawResult {
                 finished_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 outcome: ::std::result::Result::Ok(crate::proto::convert::first_sample()),
                 stopped: ::std::option::Option::Some(crate::proto::convert::first_sample()),
-                output_bytes: 7
+                output_bytes: 7,
+                terminal_refused: true
             },
             Self {
                 host_id: ::std::string::String::from("sample"),
@@ -88,7 +91,8 @@ impl crate::proto::convert::ProtoSample for RawResult {
                 finished_at: ::chrono::DateTime::from_timestamp(1_700_000_000, 5).unwrap(),
                 outcome: ::std::result::Result::Err(crate::proto::convert::first_sample()),
                 stopped: ::std::option::Option::None,
-                output_bytes: 7
+                output_bytes: 7,
+                terminal_refused: true
             }
         ]
     }

@@ -923,6 +923,7 @@ impl ManagedHost {
         let started_at = chrono::Utc::now();
         let mut output_bytes = 0u64;
         let mut stopped = None;
+        let mut terminal_refused = false;
         let outcome = if cancel.is_cancelled() {
             stopped = Some(RawStop::Cancelled);
             Err(RegentError::FailureToRunCommand(
@@ -947,7 +948,7 @@ impl ManagedHost {
                     tokio::pin!(run);
                     let deadline = tokio::time::sleep(options.timeout);
                     tokio::pin!(deadline);
-                    loop {
+                    let ended = loop {
                         tokio::select! {
                             outcome = &mut run => break outcome,
                             _ = cancel.cancelled(), if stopped.is_none() => {
@@ -959,7 +960,11 @@ impl ManagedHost {
                                 interrupt.cancel();
                             }
                         }
-                    }
+                    };
+                    ended.map(|end| {
+                        terminal_refused = end.terminal_refused;
+                        end.exit
+                    })
                 }
             }
         };
@@ -970,6 +975,7 @@ impl ManagedHost {
             outcome,
             stopped,
             output_bytes,
+            terminal_refused,
         }
     }
 

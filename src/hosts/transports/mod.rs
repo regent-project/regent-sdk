@@ -20,7 +20,7 @@ use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
-use crate::hosts::raw::{PtySize, RawExit};
+use crate::hosts::raw::{PtySize, RawEnd};
 use crate::hosts::transports::localhost::WhichUser;
 use crate::hosts::transports::ssh2::Ssh2Auth;
 use crate::hosts::transports::sshoq::SshoqAuth;
@@ -218,7 +218,7 @@ pub trait Transport: Sized {
         _on_output: &mut (dyn FnMut(&[u8]) + Send),
         _interrupt: &CancellationToken,
         _grace: Duration,
-    ) -> Result<RawExit, RegentError> {
+    ) -> Result<RawEnd, RegentError> {
         Err(RegentError::FailureToRunCommand(
             "raw commands are not supported by this transport".to_string(),
         ))
@@ -434,7 +434,7 @@ impl Transport for Handler {
         on_output: &mut (dyn FnMut(&[u8]) + Send),
         interrupt: &CancellationToken,
         grace: Duration,
-    ) -> Result<RawExit, RegentError> {
+    ) -> Result<RawEnd, RegentError> {
         match self {
             Handler::LocalHost(handler) => {
                 handler

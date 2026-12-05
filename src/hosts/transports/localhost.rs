@@ -11,7 +11,7 @@ use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 #[cfg(unix)]
-use crate::hosts::raw::{PtySize, RawExit};
+use crate::hosts::raw::{PtySize, RawEnd};
 use crate::hosts::transports::Transport;
 use crate::secrets::SecretProvider;
 use std::process::Stdio;
@@ -197,9 +197,10 @@ impl Transport for LocalTransport {
         on_output: &mut (dyn FnMut(&[u8]) + Send),
         interrupt: &CancellationToken,
         grace: Duration,
-    ) -> Result<RawExit, RegentError> {
+    ) -> Result<RawEnd, RegentError> {
         local_pty::run(line, pty, on_output, interrupt, grace)
             .await
+            .map(RawEnd::with_terminal)
             .map_err(|e| RegentError::FailureToRunCommand(format!("raw command: {e}")))
     }
 

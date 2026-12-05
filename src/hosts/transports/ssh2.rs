@@ -24,7 +24,7 @@ use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
-use crate::hosts::raw::{INTERRUPT, PtySize, RawExit, TERM};
+use crate::hosts::raw::{INTERRUPT, PtySize, RawEnd, RawExit, TERM};
 use crate::hosts::transports::Transport;
 use crate::hosts::transports::final_command;
 use crate::hosts::transports::localhost::WhichUser;
@@ -443,7 +443,7 @@ impl Transport for Ssh2Transport {
         on_output: &mut (dyn FnMut(&[u8]) + Send),
         interrupt: &CancellationToken,
         grace: Duration,
-    ) -> Result<RawExit, RegentError> {
+    ) -> Result<RawEnd, RegentError> {
         let Ssh2Transport::Connected(_, _, session_handle) = self else {
             return Err(RegentError::NotConnectedToHost);
         };
@@ -455,6 +455,25 @@ impl Transport for Ssh2Transport {
             .request_pty(true, TERM, pty.cols.into(), pty.rows.into(), 0, 0, &[])
             .await
             .map_err(|e| RegentError::FailureToRunCommand(format!("pty request: {e}")))?;
+        // the server's answer: a refusal (e.g. a key with `no-pty`) still runs
+        // the command, without a terminal, as `ssh -t` does
+        let terminal_refused = loop {
+            match timeout(Duration::from_secs(30), channel.wait()).await {
+                Ok(Some(ChannelMsg::Success)) => break false,
+                Ok(Some(ChannelMsg::Failure)) => break true,
+                Ok(Some(_)) => continue,
+                Ok(None) => {
+                    return Err(RegentError::FailureToRunCommand(
+                        "the session closed after the pty request".to_string(),
+                    ));
+                }
+                Err(_) => {
+                    return Err(RegentError::FailureToRunCommand(
+                        "no answer to the pty request".to_string(),
+                    ));
+                }
+            }
+        };
         channel
             .exec(true, line)
             .await
@@ -492,7 +511,10 @@ impl Transport for Ssh2Transport {
                 }
             }
         }
-        Ok(exit)
+        Ok(RawEnd {
+            exit,
+            terminal_refused,
+        })
     }
 
     #[cfg(feature = "windows")]

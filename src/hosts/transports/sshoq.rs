@@ -33,7 +33,7 @@ use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
-use crate::hosts::raw::{INTERRUPT, PtySize, RawExit, TERM};
+use crate::hosts::raw::{INTERRUPT, PtySize, RawEnd, RawExit, TERM};
 use crate::hosts::transports::Transport;
 use crate::hosts::transports::final_command;
 use crate::hosts::transports::localhost::WhichUser;
@@ -482,7 +482,7 @@ impl Transport for SshoqTransport {
         on_output: &mut (dyn FnMut(&[u8]) + Send),
         interrupt: &CancellationToken,
         grace: Duration,
-    ) -> Result<RawExit, RegentError> {
+    ) -> Result<RawEnd, RegentError> {
         let SshoqTransport::Connected(_, client) = self else {
             return Err(RegentError::NotConnectedToHost);
         };
@@ -533,7 +533,8 @@ impl Transport for SshoqTransport {
                 }
             }
         }
-        Ok(exit)
+        // SSH3 servers do not answer the pty request: a refusal is unknown
+        Ok(RawEnd::with_terminal(exit))
     }
 
     #[cfg(feature = "windows")]

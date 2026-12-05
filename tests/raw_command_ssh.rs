@@ -8,7 +8,7 @@ use std::time::Duration;
 use regent_sdk::hosts::privilege::Credentials;
 use regent_sdk::hosts::transports::Transport;
 use regent_sdk::hosts::transports::ssh2::{Ssh2AuthMethod, Ssh2Transport};
-use regent_sdk::{CancellationToken, PtySize, RawExit};
+use regent_sdk::{CancellationToken, PtySize, RawEnd, RawExit};
 use russh::keys::PrivateKey;
 use russh::server::{Auth, ChannelOpenHandle, Msg, Server as _, Session};
 use russh::{Channel, ChannelId, Pty, Sig};
@@ -23,6 +23,8 @@ struct Seen {
 #[derive(Clone)]
 struct Fake {
     seen: Arc<Mutex<Seen>>,
+    /// Refuse pseudo-terminals, as for a key with `no-pty`.
+    no_pty: bool,
 }
 
 impl russh::server::Server for Fake {
@@ -60,6 +62,9 @@ impl russh::server::Handler for Fake {
         _: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if self.no_pty {
+            return session.channel_failure(channel);
+        }
         self.seen.lock().unwrap().pty = Some((term.to_string(), cols, rows));
         session.channel_success(channel)
     }
@@ -104,6 +109,10 @@ impl russh::server::Handler for Fake {
 }
 
 async fn connected() -> (Ssh2Transport, Arc<Mutex<Seen>>) {
+    connected_to(false).await
+}
+
+async fn connected_to(no_pty: bool) -> (Ssh2Transport, Arc<Mutex<Seen>>) {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let mut config = russh::server::Config::default();
     config.keys.push(PrivateKey::from(
@@ -112,7 +121,10 @@ async fn connected() -> (Ssh2Transport, Arc<Mutex<Seen>>) {
     let config = Arc::new(config);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let mut fake = Fake { seen: seen.clone() };
+    let mut fake = Fake {
+        seen: seen.clone(),
+        no_pty,
+    };
     tokio::spawn(async move {
         let _ = fake.run_on_socket(config, &listener).await;
     });
@@ -144,7 +156,13 @@ async fn pty_line_and_bytes_cross_untouched() {
         )
         .await
         .unwrap();
-    assert_eq!(exit, RawExit::Status(7));
+    assert_eq!(
+        exit,
+        RawEnd {
+            exit: RawExit::Status(7),
+            terminal_refused: false
+        }
+    );
     assert_eq!(output, b"x\xffy\x1b[1mbold\r\n");
     let seen = seen.lock().unwrap();
     assert_eq!(seen.pty, Some(("xterm-256color".to_string(), 100, 30)));
@@ -172,7 +190,7 @@ async fn interrupt_writes_ctrl_c_to_the_terminal() {
         )
         .await
         .unwrap();
-    assert_eq!(exit, RawExit::Signal("INT".to_string()));
+    assert_eq!(exit.exit, RawExit::Signal("INT".to_string()));
     assert_eq!(output, b"^C");
     assert_eq!(seen.lock().unwrap().input, b"\x03");
 }
@@ -193,6 +211,31 @@ async fn a_deaf_command_is_hung_up_after_the_grace() {
         )
         .await
         .unwrap();
-    assert_eq!(exit, RawExit::Closed);
+    assert_eq!(exit.exit, RawExit::Closed);
     assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn a_refused_terminal_still_runs_the_command_and_says_so() {
+    let (mut transport, seen) = connected_to(true).await;
+    let mut output = Vec::new();
+    let end = transport
+        .run_raw(
+            "print",
+            PtySize::default(),
+            &mut |bytes| output.extend_from_slice(bytes),
+            &CancellationToken::new(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        end,
+        RawEnd {
+            exit: RawExit::Status(7),
+            terminal_refused: true
+        }
+    );
+    assert_eq!(output, b"x\xffy\x1b[1mbold\r\n");
+    assert!(seen.lock().unwrap().pty.is_none());
 }

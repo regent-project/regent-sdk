@@ -1815,7 +1815,8 @@
         "outcome_ok": 4,
         "output_bytes": 7,
         "started_at": 2,
-        "stopped": 6
+        "stopped": 6,
+        "terminal_refused": 8
       },
       "retired": {}
     },

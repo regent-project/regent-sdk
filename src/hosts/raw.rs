@@ -98,12 +98,35 @@ pub struct RawResult {
     pub host_id: String,
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
-    /// `Err`: the command could not be run (connection, PTY refused…).
+    /// `Err`: the command could not be run (connection lost…).
     pub outcome: Result<RawExit, RegentError>,
     /// Set when the command was interrupted.
     pub stopped: Option<RawStop>,
     /// Bytes of output received.
     pub output_bytes: u64,
+    /// The host refused the pseudo-terminal (e.g. an SSH key with `no-pty`):
+    /// the command ran anyway, without one, as `ssh -t` does (stdout and
+    /// stderr then arrive as two streams, both given to the output). Only
+    /// known over SSH: SSHOQ servers do not answer the request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub terminal_refused: bool,
+}
+
+/// How a raw command ended on a transport ([`crate::hosts::transports::Transport::run_raw`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawEnd {
+    pub exit: RawExit,
+    /// See [`RawResult::terminal_refused`].
+    pub terminal_refused: bool,
+}
+
+impl RawEnd {
+    pub fn with_terminal(exit: RawExit) -> Self {
+        Self {
+            exit,
+            terminal_refused: false,
+        }
+    }
 }
 
 impl RawResult {
@@ -146,6 +169,7 @@ mod tests {
             outcome: Ok(RawExit::Status(0)),
             stopped: None,
             output_bytes: 0,
+            terminal_refused: false,
         };
         assert!(result.succeeded());
         result.outcome = Ok(RawExit::Signal("INT".to_string()));
