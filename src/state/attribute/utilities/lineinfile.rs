@@ -1058,6 +1058,13 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for LineInFileOperation {
             }
         };
 
+        let before = match &self.operation {
+            LineInFileInternalOperation::DeleteLines { line_numbers: _ } => {
+                read_file_content(transport, &self.file_path, &self.r#become).await
+            }
+            _ => None,
+        };
+
         let result = transport
             .run_command(cmd.as_str(), &self.r#become)
             .await
@@ -1065,9 +1072,14 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for LineInFileOperation {
 
         if result.return_code == 0 {
             // Post-application verification: verify the change was actually applied
-            let verification_result =
-                verify_file_state(transport, &self.file_path, &self.operation, &self.r#become)
-                    .await;
+            let verification_result = verify_file_state(
+                transport,
+                &self.file_path,
+                &self.operation,
+                &self.r#become,
+                before.as_deref(),
+            )
+            .await;
 
             if verification_result {
                 Ok(InternalOperationOutcome::Success(None))
@@ -1092,6 +1104,7 @@ async fn verify_file_state<Handler: Transport>(
     file_path: &str,
     operation: &LineInFileInternalOperation,
     r#become: &Become,
+    before: Option<&str>,
 ) -> bool {
     match operation {
         LineInFileInternalOperation::InsertTop { line_content } => {
@@ -1184,21 +1197,15 @@ async fn verify_file_state<Handler: Transport>(
                 false
             }
         }
-        LineInFileInternalOperation::DeleteLines { line_numbers } => {
-            // Verify the lines were actually deleted
-            if let Some(content) = read_file_content(transport, file_path, r#become).await {
-                let lines: Vec<&str> = content.lines().collect();
-                // Check that none of the deleted line numbers exist
-                for &n in line_numbers {
-                    let pos = n as usize;
-                    if pos > 0 && pos <= lines.len() {
-                        return false; // Line still exists
-                    }
-                }
-                true
-            } else {
-                false
-            }
+        LineInFileInternalOperation::DeleteLines { line_numbers: _ } => {
+            // the lines after `sed` are those before it, less the deleted ones
+            let Some(before) = before else { return false };
+            let Ok(expected) = apply_edit(Some(file_lines(before)), operation) else {
+                return false;
+            };
+            read_file_content(transport, file_path, r#become)
+                .await
+                .is_some_and(|after| file_lines(&after) == expected)
         }
         LineInFileInternalOperation::DeleteByRegexp { regexp } => {
             // Verify no lines matching the pattern exist
@@ -1310,8 +1317,11 @@ fn rust_replacement(sed: &str) -> String {
     out
 }
 
+fn file_lines(content: &str) -> Vec<String> {
+    content.lines().map(str::to_string).collect()
+}
+
 /// The edit of an API call applied to a file's lines (`None` = no file).
-#[cfg_attr(not(feature = "windows"), allow(dead_code))]
 fn apply_edit(
     lines: Option<Vec<String>>,
     operation: &LineInFileInternalOperation,
@@ -1613,6 +1623,39 @@ mod tests {
         assert_eq!(
             grep_lines(&mut handler, "'it'", path, true, &Access::Shell).await,
             [3]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // a line deleted from the middle of a file leaves a line at its number:
+    // the fix is checked against the file before it, not the line numbers
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn deleting_a_middle_line_is_verified() {
+        use crate::hosts::transports::localhost::{LocalTransport, WhichUser};
+        let dir = std::env::temp_dir().join(format!("regent-delete-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sshd_config");
+        std::fs::write(
+            &file,
+            "Port 22\nPasswordAuthentication no\nPermitRootLogin yes\nClientAliveInterval 30\nMaxStartups 100:30:200\n",
+        )
+        .unwrap();
+        let path = file.to_str().unwrap().to_string();
+        let mut handler = LocalTransport::from(WhichUser::CurrentUser);
+        let operation = LineInFileOperation {
+            file_path: path.clone(),
+            line: Line::Raw(Parameter::Clear("PermitRootLogin yes".to_string())),
+            operation: LineInFileInternalOperation::DeleteLines {
+                line_numbers: vec![3],
+            },
+            r#become: Become::None,
+        };
+        let outcome = operation.call(&mut handler, &None, &None).await.unwrap();
+        assert_matches!(outcome, InternalOperationOutcome::Success(_));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "Port 22\nPasswordAuthentication no\nClientAliveInterval 30\nMaxStartups 100:30:200\n"
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
