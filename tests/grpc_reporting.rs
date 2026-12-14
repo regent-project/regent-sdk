@@ -1,7 +1,9 @@
 //! End-to-end test of the `Reporting` gRPC service (feature `grpc`): an
-//! in-process server and client exchange a RegentTaskReport and a live view.
+//! in-process server and client exchange a RegentTaskReport and a live view,
+//! a desired state stream, and work on the agent channel.
 #![cfg(feature = "grpc")]
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
@@ -16,7 +18,12 @@ use regent_sdk::task::{Mode, RegentTaskReport};
 struct Collector {
     received: Arc<Mutex<Vec<proto::ReportRunRequest>>>,
     live: Arc<Mutex<Vec<proto::LiveUpdate>>>,
+    answers: Arc<Mutex<Vec<proto::AgentMessage>>>,
 }
+
+type Stream<T> = Pin<Box<dyn tokio_stream::Stream<Item = Result<T, Status>> + Send>>;
+
+const REVISION: &str = "rev-1";
 
 #[tonic::async_trait]
 impl Reporting for Collector {
@@ -58,6 +65,72 @@ impl Reporting for Collector {
         _request: Request<proto::RenewCertificateRequest>,
     ) -> Result<Response<proto::RenewCertificateResponse>, Status> {
         Err(Status::unimplemented("no built-in CA in this test"))
+    }
+
+    type WatchDesiredStateStream = Stream<proto::DesiredStateUpdate>;
+
+    async fn watch_desired_state(
+        &self,
+        request: Request<proto::WatchDesiredStateRequest>,
+    ) -> Result<Response<Self::WatchDesiredStateStream>, Status> {
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        if request.get_ref().effective_revision() != REVISION {
+            let mut assignment = proto::AssignmentState::new();
+            assignment.set_assignment("git/web");
+            assignment.set_revision("a1");
+            assignment.set_engine_state_json(r#"{"Embedded":{"Attributes":[]}}"#);
+            let mut update = proto::DesiredStateUpdate::new();
+            update.set_effective_revision(REVISION);
+            update.assignments_mut().push(assignment);
+            update.set_run_log_max_bytes(1024);
+            tx.send(Ok(update)).await.unwrap();
+        }
+        // The stream stays open while the sender lives
+        tokio::spawn(async move {
+            tx.closed().await;
+        });
+        Ok(Response::new(Box::pin(
+            tokio_stream::wrappers::ReceiverStream::new(rx),
+        )))
+    }
+
+    type ChannelStream = Stream<proto::GatewayMessage>;
+
+    async fn channel(
+        &self,
+        request: Request<tonic::Streaming<proto::AgentMessage>>,
+    ) -> Result<Response<Self::ChannelStream>, Status> {
+        let mut incoming = request.into_inner();
+        let hello = incoming
+            .message()
+            .await?
+            .filter(|message| message.has_hello())
+            .ok_or_else(|| Status::invalid_argument("the first message must be a Hello"))?;
+        if !hello.hello().accepts_tasks() {
+            return Err(Status::failed_precondition("tasks not accepted"));
+        }
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let mut task = proto::RunTask::new();
+        task.set_key("run:c1:web-01:git/web");
+        task.set_mode("Apply");
+        task.set_assignment("git/web");
+        let mut message = proto::GatewayMessage::new();
+        message.set_run_task(task);
+        tx.send(Ok(message)).await.unwrap();
+        let answers = self.answers.clone();
+        tokio::spawn(async move {
+            while let Ok(Some(message)) = incoming.message().await {
+                let done = message.has_done();
+                answers.lock().unwrap().push(message);
+                if done {
+                    break;
+                }
+            }
+            drop(tx);
+        });
+        Ok(Response::new(Box::pin(
+            tokio_stream::wrappers::ReceiverStream::new(rx),
+        )))
     }
 }
 
@@ -177,4 +250,83 @@ async fn report_live_streams_batches_and_run_log_travels_with_the_outcome() {
     let received = collector.received.lock().unwrap();
     let back = RunLog::from_proto(&received[0].run_log().to_owned()).unwrap();
     assert_eq!(back.updates().len(), 1);
+}
+
+#[tokio::test]
+async fn the_desired_state_stream_resumes_from_a_revision() {
+    let (_collector, address) = serve().await;
+    let mut client = ReportingClient::connect(format!("http://{address}"))
+        .await
+        .unwrap();
+
+    let mut stream = client
+        .watch_desired_state(proto::WatchDesiredStateRequest::new())
+        .await
+        .unwrap()
+        .into_inner();
+    let update = stream.message().await.unwrap().unwrap();
+    assert_eq!(update.effective_revision(), REVISION);
+    assert_eq!(update.assignments().len(), 1);
+    let assignment = update.assignments().get(0).unwrap();
+    assert_eq!(assignment.assignment(), "git/web");
+    let state: regent_sdk::EngineState =
+        serde_json::from_str(&assignment.engine_state_json().to_string()).unwrap();
+    assert!(matches!(state, regent_sdk::EngineState::Embedded(_)));
+    assert!(!update.has_pause());
+
+    // Up to date: nothing comes
+    let mut request = proto::WatchDesiredStateRequest::new();
+    request.set_effective_revision(REVISION);
+    let mut stream = client
+        .watch_desired_state(request)
+        .await
+        .unwrap()
+        .into_inner();
+    let nothing =
+        tokio::time::timeout(std::time::Duration::from_millis(200), stream.message()).await;
+    assert!(nothing.is_err(), "an update came for the current revision");
+}
+
+#[tokio::test]
+async fn the_channel_carries_tasks_and_answers() {
+    let (collector, address) = serve().await;
+    let mut client = ReportingClient::connect(format!("http://{address}"))
+        .await
+        .unwrap();
+
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let mut hello = proto::Hello::new();
+    hello.set_accepts_tasks(true);
+    hello.set_concurrency(4);
+    let mut message = proto::AgentMessage::new();
+    message.set_hello(hello);
+    tx.send(message).await.unwrap();
+    let mut incoming = client
+        .channel(tokio_stream::wrappers::ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let work = incoming.message().await.unwrap().unwrap();
+    assert!(work.has_run_task());
+    let key = work.run_task().key().to_string();
+    assert_eq!(work.run_task().mode(), "Apply");
+
+    let mut accepted = proto::Accepted::new();
+    accepted.set_key(&key);
+    let mut message = proto::AgentMessage::new();
+    message.set_accepted(accepted);
+    tx.send(message).await.unwrap();
+    let mut done = proto::Done::new();
+    done.set_key(&key);
+    let mut message = proto::AgentMessage::new();
+    message.set_done(done);
+    tx.send(message).await.unwrap();
+
+    // The collector ends its side once the work is done
+    assert!(incoming.message().await.unwrap().is_none());
+    let answers = collector.answers.lock().unwrap();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers[0].accepted().key().to_string(), key);
+    assert_eq!(answers[1].done().key().to_string(), key);
 }

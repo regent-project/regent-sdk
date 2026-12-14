@@ -1,7 +1,8 @@
-//! Shell command execution attribute
+//! Shell commands, run as [actions](crate::state::action)
 //!
-//! This module provides the `CommandDesiredState` type for executing arbitrary
-//! shell commands on managed hosts.
+//! A command has no check, so it is an action (`Action: !Command`), run on a
+//! change of earlier attributes or at every Apply. For a command guarded by a
+//! check, use the [`Exec`](super::exec) attribute.
 //!
 //! **Compatible OS:**
 //! - All POSIX systems (Linux, macOS, FreeBSD) - uses `run_command`
@@ -13,13 +14,10 @@
 //!
 //! ```no_run
 //! use regent_sdk::state::attribute::shell::command::CommandDesiredState;
-//! use regent_sdk::{Attribute, DesiredState, Become};
-//!
-//! // Execute a simple command
-//! let echo = CommandDesiredState::new("echo 'Hello, World!'");
+//! use regent_sdk::{Action, Become, DesiredState};
 //!
 //! let desired_state = DesiredState::new()
-//!     .with_attribute(Attribute::command(echo, Become::None, None))
+//!     .with_action(Action::command(CommandDesiredState::new("systemctl reload nginx"), Become::Sudo, None))
 //!     .build();
 //! ```
 //!
@@ -27,31 +25,25 @@
 //!
 //! ```yaml
 //! Attributes:
-//!   - Name: Hello world must be printed
-//!     Become: !None
-//!     Detail: !Command
-//!       Cmd: "echo 'Hello, World!'"
+//!   - Name: reload nginx
+//!     Become: !Sudo
+//!     Action: !Command
+//!       Cmd: systemctl reload nginx
 //! ```
 
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, Timeout};
 use crate::secrets::{SecretProvidersPool, SecretReference};
 use crate::state::Check;
 use crate::state::attribute::Become;
-use crate::state::attribute::Remediation;
-use crate::state::attribute::RemediationsList;
 use crate::state::attribute::Transport;
-use crate::state::compliance::AttributeComplianceAssessment;
 use crate::state::desired_state::Parameter;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
-/// Configuration for a shell command to execute
-///
-/// The command will be executed each time compliance is assessed. Use this for
-/// idempotent commands or one-time setup tasks.
+/// A shell command, the detail of a `Command` action.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[serde(rename_all = "PascalCase")]
@@ -79,6 +71,10 @@ impl CommandDesiredState {
             cmd: Parameter::Secret(sec_ref),
         }
     }
+
+    pub fn cmd(&self) -> &Parameter<String> {
+        &self.cmd
+    }
 }
 
 impl Check for CommandDesiredState {
@@ -92,52 +88,6 @@ impl Check for CommandDesiredState {
     }
 }
 
-impl<Handler: Transport> AssessCompliance<Handler> for CommandDesiredState {
-    async fn assess_compliance(
-        &self,
-        _transport: &mut Handler,
-        host_facts: &Option<HostFacts>,
-        r#become: &Become,
-        _optional_secret_provider: &Option<SecretProvidersPool>,
-    ) -> Result<AttributeComplianceAssessment, RegentError> {
-        if let Some(props) = host_facts {
-            self.check_host_compatibility(props)?;
-        }
-
-        // Determine the effective OS kind - assume Linux if HostFacts is None
-        let os_kind = host_facts
-            .as_ref()
-            .map(|props| props.os_kind())
-            .unwrap_or(&OsKind::Linux(LinuxSpecifics {
-                linux_flavor: LinuxFlavor::Debian,
-                init_system: InitSystem::Systemd,
-            }));
-
-        // Match on OS kind - commands are supported on all platforms
-        match os_kind {
-            #[cfg(feature = "windows")]
-            OsKind::Windows(_) => {}
-            OsKind::Linux(_) => {}
-            OsKind::FreeBsd(_) => {}
-            OsKind::MacOs(_) => {}
-            OsKind::Unknown => {}
-        }
-
-        let mut remediations: Vec<Remediation> = Vec::new();
-
-        let r#become = r#become.clone();
-
-        remediations.push(Remediation::Command(CommandOperation {
-            cmd: self.cmd.clone(),
-            r#become,
-        }));
-
-        Ok(AttributeComplianceAssessment::NonCompliant(
-            RemediationsList::from(remediations)?,
-        ))
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CommandOperation {
     pub cmd: Parameter<String>,
@@ -145,6 +95,10 @@ pub struct CommandOperation {
 }
 
 impl CommandOperation {
+    pub fn new(cmd: Parameter<String>, r#become: Become) -> Self {
+        Self { cmd, r#become }
+    }
+
     pub fn display(&self) -> String {
         format!("Run command : {}", self.cmd)
     }

@@ -45,6 +45,10 @@ use thiserror::Error;
 /// - `EngineUnsupported`: The engine cannot handle this host (e.g. Ansible over SSHOQ)
 /// - `ContentUnavailable`: The engine's content could not be prepared (Git checkout,
 ///   Ansible collections, Galaxy rules)
+/// - `StateNotUnderstood`: A desired state sent to an agent that its regent-sdk
+///   cannot decode (newer attribute); the message names the agent's version
+/// - `HostUnreachable`: No way to reach the host now (e.g. an agent-based host
+///   not connected to its gateway)
 ///
 #[derive(Debug, Error, Clone, Serialize, Deserialize)]
 pub enum RegentError {
@@ -138,6 +142,12 @@ pub enum RegentError {
 
     #[error("Content unavailable: '{0}'")]
     ContentUnavailable(String),
+
+    #[error("Desired state not understood: '{0}'")]
+    StateNotUnderstood(String),
+
+    #[error("Host unreachable: '{0}'")]
+    HostUnreachable(String),
 }
 
 #[cfg(feature = "proto")]

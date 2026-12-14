@@ -80,6 +80,10 @@ impl crate::proto::convert::IntoProtoValue for RegentError {
             Self::ContentUnavailable(a0) => {
                 m.set_content_unavailable(::std::clone::Clone::clone(a0))
             }
+            Self::StateNotUnderstood(a0) => {
+                m.set_state_not_understood(::std::clone::Clone::clone(a0))
+            }
+            Self::HostUnreachable(a0) => m.set_host_unreachable(::std::clone::Clone::clone(a0)),
         }
         m
     }
@@ -236,6 +240,16 @@ impl RegentError {
                 crate::proto::convert::string_from(x)?,
             ));
         }
+        if let ::std::option::Option::Some(x) = p.state_not_understood_opt() {
+            return ::std::result::Result::Ok(Self::StateNotUnderstood(
+                crate::proto::convert::string_from(x)?,
+            ));
+        }
+        if let ::std::option::Option::Some(x) = p.host_unreachable_opt() {
+            return ::std::result::Result::Ok(Self::HostUnreachable(
+                crate::proto::convert::string_from(x)?,
+            ));
+        }
         ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("RegentError"))
     }
 }
@@ -332,6 +346,10 @@ impl crate::proto::convert::ProtoSample for RegentError {
         out.push(Self::ContentUnavailable(::std::string::String::from(
             "sample",
         )));
+        out.push(Self::StateNotUnderstood(::std::string::String::from(
+            "sample",
+        )));
+        out.push(Self::HostUnreachable(::std::string::String::from("sample")));
         out
     }
 }

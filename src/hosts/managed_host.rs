@@ -37,6 +37,7 @@ use crate::hosts::transports::sshoq::{SshoqAuthReference, SshoqConnectionParams,
 use crate::secrets::SecretProvidersPool;
 use crate::secrets::redact::Redactor;
 use crate::state::DesiredState;
+use crate::state::action::{Action, ActionOutcome, ActionReport, Step, triggered_by};
 use crate::state::attribute::Remediation;
 use crate::state::compliance::AttributeComplianceAssessment;
 use crate::state::compliance::Change;
@@ -1038,6 +1039,86 @@ impl ManagedHost {
             .await
     }
 
+    // Run one triggered action; its failure never stops the run.
+    async fn run_action(
+        &mut self,
+        index: usize,
+        action: &Action,
+        triggered_by: Vec<String>,
+        live: Option<&LiveContext>,
+        redactor: &Redactor,
+    ) -> ActionReport {
+        let name = action.name();
+        let ignore_errors = action.ignores_errors();
+        let report = |operation, outcome| {
+            let outcome = ActionOutcome::Ran {
+                triggered_by,
+                outcome,
+            };
+            if let Some(live) = live {
+                live.emit(LiveEvent::ActionFinished {
+                    index,
+                    outcome: outcome.clone(),
+                });
+            }
+            ActionReport {
+                index,
+                name: name.clone(),
+                operation,
+                ignore_errors,
+                outcome,
+            }
+        };
+        let action = match action.consider_context(&self.context) {
+            Ok(action) => action,
+            Err(details) => {
+                let redaction = redactor.snapshot().await;
+                let details = match &details {
+                    RegentError::FailureToConsiderContext(content) => redaction.apply(content),
+                    _ => redaction.debug(&details),
+                };
+                warn!(target: "run", action = name.as_str(), details, "Action not run");
+                return report(
+                    action.operation(),
+                    InternalOperationOutcome::Failure(details),
+                );
+            }
+        };
+        let operation = action.operation();
+        if let Some(live) = live {
+            live.emit(LiveEvent::ActionStarted {
+                index,
+                name: name.clone(),
+                operation: operation.clone(),
+            });
+        }
+        let mut handler = LiveHandler::new(&mut self.handler, live);
+        let result = operation
+            .apply_desired_state(
+                &mut handler,
+                &self.host_facts,
+                &self.secret_providers,
+                action.timeout(),
+            )
+            .await;
+        let redaction = redactor.snapshot().await;
+        let outcome = match result {
+            Ok(outcome) => redaction.outcome(outcome),
+            Err(details) => {
+                InternalOperationOutcome::Failure(redaction.apply(&details.to_string()))
+            }
+        };
+        match &outcome {
+            InternalOperationOutcome::Failure(details) => {
+                warn!(target: "run", action = name.as_str(), details, "Action failed")
+            }
+            InternalOperationOutcome::Success(_) | InternalOperationOutcome::AllowedFailure(_) => {
+                info!(target: "run", action = name.as_str(), "Action ran")
+            }
+        }
+        report(operation, outcome)
+    }
+
     /// The assessment of run `run_id` (the caller provides the `run` span).
     pub(crate) async fn assess_in_run(
         &mut self,
@@ -1083,7 +1164,48 @@ impl ManagedHost {
             }
         };
 
-        for (index, attribute) in desired_state.attributes.clone().iter_mut().enumerate() {
+        let mut would_change: Vec<(Option<String>, String)> = Vec::new();
+        let mut actions: Vec<ActionReport> = Vec::new();
+
+        for (index, step) in desired_state.steps.iter().enumerate() {
+            let attribute = match step {
+                Step::Attribute(attribute) => attribute,
+                Step::Action(action) => {
+                    if cancel.is_cancelled() {
+                        info!(target: "run", "Assessment cancelled");
+                        emit(LiveEvent::Cancelled);
+                        actions.extend(skipped_actions(
+                            desired_state,
+                            index,
+                            ActionOutcome::Cancelled,
+                            live,
+                        ));
+                        return Ok(ManagedHostStatus::cancelled(
+                            final_remediations_list
+                                .into_iter()
+                                .map(|remediation| Change::from(remediation, None))
+                                .collect(),
+                        )
+                        .with_actions(actions));
+                    }
+                    let because = triggered_by(&action.trigger(), &would_change);
+                    let report = match because {
+                        Some(because) if action.runs_on_assess() => {
+                            self.run_action(index, action, because, live, &redactor)
+                                .await
+                        }
+                        because => {
+                            let outcome = match because {
+                                Some(because) => ActionOutcome::WouldRun { because },
+                                None => ActionOutcome::NotTriggered,
+                            };
+                            skipped_action(index, action, outcome, live)
+                        }
+                    };
+                    actions.push(report);
+                    continue;
+                }
+            };
             let attribute_span = span!(Level::INFO, "attribute", attr_name = attribute.name());
 
             // We execute the entire loop iteration inside an instrumented async block for tracing consistency
@@ -1179,12 +1301,19 @@ impl ManagedHost {
             let Some(iteration_result) = iteration_result else {
                 info!(target: "run", "Assessment cancelled");
                 emit(LiveEvent::Cancelled);
+                actions.extend(skipped_actions(
+                    desired_state,
+                    index,
+                    ActionOutcome::Cancelled,
+                    live,
+                ));
                 return Ok(ManagedHostStatus::cancelled(
                     final_remediations_list
                         .into_iter()
                         .map(|remediation| Change::from(remediation, None))
                         .collect(),
-                ));
+                )
+                .with_actions(actions));
             };
 
             // Process the control-flow state safely outside the span tracking lifecycle
@@ -1193,10 +1322,12 @@ impl ManagedHost {
                     if !remediations.is_empty() {
                         compliant = false;
                         final_remediations_list.extend(remediations);
+                        would_change.push((attribute.name.clone(), attribute.name()));
                     }
                 }
                 Ok(None) => {
                     compliant = false;
+                    would_change.push((attribute.name.clone(), attribute.name()));
                 }
                 Err(details) => {
                     return Err(details);
@@ -1205,9 +1336,9 @@ impl ManagedHost {
         }
 
         if compliant {
-            Ok(ManagedHostStatus::compliant())
+            Ok(ManagedHostStatus::compliant().with_actions(actions))
         } else {
-            Ok(ManagedHostStatus::non_compliant(final_remediations_list))
+            Ok(ManagedHostStatus::non_compliant(final_remediations_list).with_actions(actions))
         }
     }
 
@@ -1316,11 +1447,37 @@ impl ManagedHost {
             }
         };
 
-        for (index, attribute) in desired_state.attributes.iter().enumerate() {
+        let mut changed: Vec<(Option<String>, String)> = Vec::new();
+        let mut actions: Vec<ActionReport> = Vec::new();
+        // After a failed attribute: later attributes are skipped, later
+        // actions still run when already triggered
+        let mut stopped = false;
+        let mut next = desired_state.steps.len();
+
+        for (index, step) in desired_state.steps.iter().enumerate() {
             if cancel.is_cancelled() {
                 cancelled = true;
+                next = index;
                 break;
             }
+            let attribute = match step {
+                Step::Attribute(_) if stopped => continue,
+                Step::Attribute(attribute) => attribute,
+                Step::Action(action) => {
+                    let report = match triggered_by(&action.trigger(), &changed) {
+                        Some(because) => {
+                            self.run_action(index, action, because, live, &redactor)
+                                .await
+                        }
+                        None if stopped => {
+                            skipped_action(index, action, ActionOutcome::NotReached, live)
+                        }
+                        None => skipped_action(index, action, ActionOutcome::NotTriggered, live),
+                    };
+                    actions.push(report);
+                    continue;
+                }
+            };
 
             let attribute_span = span!(Level::INFO, "attribute", attr_name = attribute.name());
 
@@ -1483,20 +1640,30 @@ impl ManagedHost {
             // Process loop control and state changes outside of the tracing block context
             match iteration_result {
                 Ok(LoopControl::Continue) => {}
-                Ok(LoopControl::Cancelled { actions }) => {
-                    changes.extend(actions);
+                Ok(LoopControl::Cancelled { actions: done }) => {
+                    if succeeded(&done) {
+                        changed.push((attribute.name.clone(), attribute.name()));
+                    }
+                    changes.extend(done);
                     cancelled = true;
+                    next = index + 1;
                     break;
                 }
                 Ok(LoopControl::Fatal) => {
                     final_host_status = HostStatus::Failed;
                 }
-                Ok(LoopControl::Remediated { failed, actions }) => {
-                    changes.extend(actions);
+                Ok(LoopControl::Remediated {
+                    failed,
+                    actions: done,
+                }) => {
+                    if succeeded(&done) {
+                        changed.push((attribute.name.clone(), attribute.name()));
+                    }
+                    changes.extend(done);
                     if failed {
                         final_host_status = HostStatus::Failed;
-                        break; // Stop processing further attributes due to failure
-                    } else {
+                        stopped = true;
+                    } else if !matches!(final_host_status, HostStatus::Failed) {
                         final_host_status = HostStatus::Remediated;
                     }
                 }
@@ -1509,14 +1676,21 @@ impl ManagedHost {
         if cancelled {
             info!(target: "run", "Remediation cancelled");
             emit(LiveEvent::Cancelled);
-            return Ok(ManagedHostStatus::cancelled(changes));
+            actions.extend(skipped_actions(
+                desired_state,
+                next,
+                ActionOutcome::Cancelled,
+                live,
+            ));
+            return Ok(ManagedHostStatus::cancelled(changes).with_actions(actions));
         }
 
-        match final_host_status {
-            HostStatus::Compliant => Ok(ManagedHostStatus::compliant()),
-            HostStatus::Failed => Ok(ManagedHostStatus::failed(changes)),
-            _ => Ok(ManagedHostStatus::remediated(changes)),
-        }
+        let status = match final_host_status {
+            HostStatus::Compliant => ManagedHostStatus::compliant(),
+            HostStatus::Failed => ManagedHostStatus::failed(changes),
+            _ => ManagedHostStatus::remediated(changes),
+        };
+        Ok(status.with_actions(actions))
     }
 }
 
@@ -1622,6 +1796,54 @@ pub enum InternalOperationOutcome {
     ///
     /// This allows for "best effort" compliance where some failures are acceptable.
     AllowedFailure(String),
+}
+
+// An action that does not run, reported as such
+fn skipped_action(
+    index: usize,
+    action: &Action,
+    outcome: ActionOutcome,
+    live: Option<&LiveContext>,
+) -> ActionReport {
+    if let Some(live) = live {
+        live.emit(LiveEvent::ActionFinished {
+            index,
+            outcome: outcome.clone(),
+        });
+    }
+    ActionReport {
+        index,
+        name: action.name(),
+        operation: action.operation(),
+        ignore_errors: action.ignores_errors(),
+        outcome,
+    }
+}
+
+// The actions from step `from` on, none of which runs
+fn skipped_actions(
+    desired_state: &DesiredState,
+    from: usize,
+    outcome: ActionOutcome,
+    live: Option<&LiveContext>,
+) -> Vec<ActionReport> {
+    desired_state
+        .steps
+        .iter()
+        .enumerate()
+        .skip(from)
+        .filter_map(|(index, step)| match step {
+            Step::Action(action) => Some(skipped_action(index, action, outcome.clone(), live)),
+            Step::Attribute(_) => None,
+        })
+        .collect()
+}
+
+// The attribute changed something on the host
+fn succeeded(changes: &[Change]) -> bool {
+    changes
+        .iter()
+        .any(|change| matches!(change.result(), Some(InternalOperationOutcome::Success(_))))
 }
 
 // Internal state tracking helper for out-of-span control flow

@@ -73,6 +73,22 @@ fn grpc() {
             "RenewCertificateRequest",
             "RenewCertificateResponse",
         ))
+        .method(
+            builder(
+                "watch_desired_state",
+                "WatchDesiredState",
+                "WatchDesiredStateRequest",
+                "DesiredStateUpdate",
+            )
+            .server_streaming()
+            .build(),
+        )
+        .method(
+            builder("channel", "Channel", "AgentMessage", "GatewayMessage")
+                .client_streaming()
+                .server_streaming()
+                .build(),
+        )
         .build();
     Builder::new().compile(&[reporting]);
 }

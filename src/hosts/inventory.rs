@@ -442,8 +442,8 @@ impl ConnectedInventory {
             set.spawn(
                 async move {
                     info!(target: "run",
-                        "Starting to apply the desired state (described by {} attribute(s))",
-                        desired_state_clone.attributes.len()
+                        "Starting to apply the desired state (described by {} step(s))",
+                        desired_state_clone.steps.len()
                     );
                     match managed_host.apply_desired_state(&desired_state_clone).await {
                         Ok(managed_host_status) => {

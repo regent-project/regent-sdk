@@ -22,6 +22,7 @@
   - [Rust API](#rust-api)
   - [Live view and logs](#live-view-and-logs)
 - [Attribute Categories](#attribute-categories)
+- [Actions](#actions)
 - [Use Cases](#use-cases)
 - [Task Distribution](#task-distribution)
 - [Contributing](#contributing)
@@ -244,11 +245,39 @@ Available attribute modules for defining desired state:
 - **[`system`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/system/index.html)**: System resources (services, users, groups, cron, hostname)
 - **[`package`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/package/index.html)**: Package management (apt, yum/dnf, pacman, repositories)
 - **[`network`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/network/index.html)**: Network configuration (iptables)
-- **[`shell`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/shell/index.html)**: Shell commands
+- **[`shell`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/shell/index.html)**: Guarded commands (`Exec`, with `Unless` or `Creates`)
 - **[`utilities`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/utilities/index.html)**: Utilities (line in file, debug, ping)
 - **[`ai`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/ai/index.html)**: AI integration (Ollama)
 - **[`observability`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/observability/index.html)**: Telemetry agents (Fluent Bit, Prometheus Node Exporter, OpenTelemetry Collector, Grafana Alloy)
 
+
+## Actions
+
+Next to attributes, a desired state can hold
+[actions](https://docs.rs/regent-sdk/latest/regent_sdk/state/action/index.html):
+side effects without a check (reload, restart, cache flush), like Ansible's
+handlers. An action runs during an Apply when an attribute it names was
+changed in that run (`OnChange`), or at every Apply (`Always: true`); its
+outcome is reported but never changes the host's compliance.
+
+```yaml
+Attributes:
+  - Name: nginx config
+    Become: !Sudo
+    Detail: !LineInFile
+      FilePath: /etc/nginx/nginx.conf
+      Line: !Raw "worker_processes 4;"
+      State: !Present
+        Position: !InsertAfter EOF
+  - Name: reload nginx
+    Become: !Sudo
+    Action: !Service
+      Name: nginx
+      Do: Reload
+    OnChange: [nginx config]
+```
+
+See the `actions_yaml_api` / `actions_rust_api` examples.
 
 ## Use Cases
 

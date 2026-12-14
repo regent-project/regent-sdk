@@ -30,6 +30,10 @@ impl crate::proto::convert::IntoProtoValue for ManagedHostStatus {
         for x0 in (&self.unchecked).iter() {
             m.unchecked_mut().push(::std::clone::Clone::clone(x0));
         }
+        for x0 in (&self.actions).iter() {
+            m.actions_mut()
+                .push(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+        }
         m
     }
 }
@@ -61,6 +65,15 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for ManagedHostStatus {
                     ::std::result::Result::Ok(crate::proto::convert::string_from(x0)?)
                 })
                 .collect::<::std::result::Result<_, crate::proto::ProtoError>>()?,
+            actions: p
+                .actions()
+                .iter()
+                .map(|x0| -> ::std::result::Result<_, crate::proto::ProtoError> {
+                    ::std::result::Result::Ok(
+                        crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                    )
+                })
+                .collect::<::std::result::Result<_, crate::proto::ProtoError>>()?,
         })
     }
 }
@@ -74,12 +87,14 @@ impl crate::proto::convert::ProtoSample for ManagedHostStatus {
                 changes: ::std::option::Option::Some(::std::vec![
                     crate::proto::convert::first_sample()
                 ]),
-                unchecked: ::std::vec![::std::string::String::from("sample")]
+                unchecked: ::std::vec![::std::string::String::from("sample")],
+                actions: ::std::vec![crate::proto::convert::first_sample()]
             },
             Self {
                 state: crate::proto::convert::first_sample(),
                 changes: ::std::option::Option::None,
-                unchecked: ::std::vec::Vec::new()
+                unchecked: ::std::vec::Vec::new(),
+                actions: ::std::vec::Vec::new()
             }
         ]
     }

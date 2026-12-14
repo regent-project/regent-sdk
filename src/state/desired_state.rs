@@ -4,6 +4,7 @@
 //! for infrastructure definitions in Regent SDK.
 
 use crate::secrets::SecretProvidersPool;
+use crate::state::action::{Action, Step, Trigger};
 use crate::{RegentError, secrets::SecretReference, state::attribute::Attribute};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -58,20 +59,63 @@ use std::fmt::{Debug, Display};
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DesiredState {
-    /// List of attributes that define the desired state.
-    ///
-    /// Each attribute represents a resource or configuration that should exist
-    /// on the target system in a specific state.
-    pub attributes: Vec<Attribute>,
+    /// Attributes and [actions](crate::state::action), in order (YAML key
+    /// `Attributes`).
+    #[serde(rename = "Attributes")]
+    pub steps: Vec<Step>,
 }
 
 impl DesiredState {
     /// Create a new, empty desired state.
     ///
     pub fn new() -> DesiredState {
-        DesiredState {
-            attributes: Vec::new(),
+        DesiredState { steps: Vec::new() }
+    }
+
+    pub fn attributes(&self) -> impl Iterator<Item = &Attribute> {
+        self.steps.iter().filter_map(Step::as_attribute)
+    }
+
+    pub fn actions(&self) -> impl Iterator<Item = &Action> {
+        self.steps.iter().filter_map(Step::as_action)
+    }
+
+    /// Some action runs during an Assess (`RunOnAssess`).
+    pub fn runs_commands_on_assess(&self) -> bool {
+        self.actions().any(Action::runs_on_assess)
+    }
+
+    pub fn with_action(mut self, action: Action) -> Self {
+        self.steps.push(Step::Action(action));
+        self
+    }
+
+    /// Every step valid, and every `OnChange` naming an attribute placed
+    /// before its action.
+    pub fn check(&self) -> Result<(), RegentError> {
+        for (index, step) in self.steps.iter().enumerate() {
+            match step {
+                Step::Attribute(attribute) => attribute.check()?,
+                Step::Action(action) => {
+                    action.check()?;
+                    if let Trigger::OnChange(names) = action.trigger() {
+                        for name in names {
+                            let earlier = self.steps[..index].iter().any(|s| {
+                                s.as_attribute()
+                                    .is_some_and(|a| a.name.as_deref() == Some(name.as_str()))
+                            });
+                            if !earlier {
+                                return Err(RegentError::IncoherentDesiredState(format!(
+                                    "action {}: OnChange names {name}, which is no attribute placed before it",
+                                    action.name()
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
         }
+        Ok(())
     }
 
     /// Chainable method to add an attribute to the desired state.
@@ -89,7 +133,7 @@ impl DesiredState {
     /// ```
     ///
     pub fn with_attribute(mut self, attribute: Attribute) -> Self {
-        self.attributes.push(attribute);
+        self.steps.push(Step::Attribute(attribute));
         self
     }
 
@@ -112,11 +156,7 @@ impl DesiredState {
     pub fn from_raw_yaml(raw_yaml_content: &str) -> Result<Self, RegentError> {
         match yaml_serde::from_str::<DesiredState>(raw_yaml_content) {
             Ok(desired_state) => {
-                for attribute in &desired_state.attributes {
-                    if let Err(details) = attribute.check() {
-                        return Err(details);
-                    }
-                }
+                desired_state.check()?;
                 Ok(desired_state)
             }
             Err(detailss) => Err(RegentError::FailureToParseContent(format!("{}", detailss))),
@@ -127,7 +167,7 @@ impl DesiredState {
     ///
     pub fn build(&self) -> DesiredState {
         DesiredState {
-            attributes: self.attributes.clone(),
+            steps: self.steps.clone(),
         }
     }
 }

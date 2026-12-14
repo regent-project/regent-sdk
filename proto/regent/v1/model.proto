@@ -23,6 +23,37 @@ message RustDuration {
   uint32 nanos = 2;
 }
 
+// crate::state::action::ActionOutcome
+message ActionOutcome {
+  oneof variant_kind {
+    ActionOutcome_Ran ran = 1;
+    ActionOutcome_WouldRun would_run = 2;
+    Unit not_triggered = 3;
+    Unit not_reached = 4;
+    Unit cancelled = 5;
+  }
+}
+
+// crate::state::action::ActionOutcome::Ran
+message ActionOutcome_Ran {
+  repeated string triggered_by = 1;
+  InternalOperationOutcome outcome = 2;
+}
+
+// crate::state::action::ActionOutcome::WouldRun
+message ActionOutcome_WouldRun {
+  repeated string because = 1;
+}
+
+// crate::state::action::ActionReport
+message ActionReport {
+  uint64 index = 1;
+  string name = 2;
+  Remediation operation = 3;
+  bool ignore_errors = 4;
+  ActionOutcome outcome = 5;
+}
+
 // crate::state::attribute::observability::AgentRepository
 message AgentRepository {
   oneof variant_kind {
@@ -980,6 +1011,8 @@ message LiveEvent {
     LiveEvent_CommandFinished command_finished = 7;
     LiveEvent_StepStarted step_started = 10;
     LiveEvent_StepFinished step_finished = 11;
+    LiveEvent_ActionStarted action_started = 12;
+    LiveEvent_ActionFinished action_finished = 13;
     Unit cancelled = 8;
     LiveEvent_Dropped dropped = 9;
   }
@@ -1042,6 +1075,19 @@ message LiveEvent_StepFinished {
   InternalOperationOutcome outcome = 4;
 }
 
+// crate::hosts::live::LiveEvent::ActionStarted
+message LiveEvent_ActionStarted {
+  uint64 index = 1;
+  string name = 2;
+  Remediation operation = 3;
+}
+
+// crate::hosts::live::LiveEvent::ActionFinished
+message LiveEvent_ActionFinished {
+  uint64 index = 1;
+  ActionOutcome outcome = 2;
+}
+
 // crate::hosts::live::LiveEvent::Dropped
 message LiveEvent_Dropped {
   uint64 updates = 1;
@@ -1062,6 +1108,7 @@ message ManagedHostStatus {
   HostStatus state = 1;
   ListOf_Change changes = 2;
   repeated string unchecked = 3;
+  repeated ActionReport actions = 4;
 }
 
 // crate::state::attribute::container::container_spec::MemorySize
@@ -1560,6 +1607,8 @@ message RegentError {
     string engine_unavailable = 29;
     string engine_unsupported = 30;
     string content_unavailable = 31;
+    string state_not_understood = 32;
+    string host_unreachable = 33;
   }
 }
 

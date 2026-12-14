@@ -104,6 +104,7 @@ use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::privilege::Become;
 use crate::hosts::transports::Transport;
 use crate::secrets::redact::{Redaction, Redactor};
+use crate::state::action::ActionOutcome;
 use crate::state::attribute::Remediation;
 use crate::task::Mode;
 
@@ -232,6 +233,20 @@ pub enum LiveEvent {
         change: Option<Remediation>,
         /// Its outcome (apply; details redacted).
         outcome: Option<InternalOperationOutcome>,
+    },
+    /// An action of the desired state starts (it was triggered).
+    ActionStarted {
+        /// Position of the action in the desired state.
+        index: usize,
+        name: String,
+        /// What it runs (secrets redacted).
+        operation: Remediation,
+    },
+    /// What became of an action: also sent, without `ActionStarted`, for an
+    /// action that does not run (not triggered, would run, not reached).
+    ActionFinished {
+        index: usize,
+        outcome: ActionOutcome,
     },
     /// The run was cancelled (cancellation).
     Cancelled,
@@ -442,6 +457,12 @@ impl LiveUpdate {
             LiveEvent::CommandStarted { command, .. } => command.len(),
             LiveEvent::Output { line, .. } => line.len(),
             LiveEvent::StepStarted { index: _, name } => name.len(),
+            LiveEvent::ActionStarted {
+                index: _,
+                name,
+                operation,
+            } => name.len() + format!("{operation:?}").len(),
+            LiveEvent::ActionFinished { index: _, outcome } => format!("{outcome:?}").len(),
             LiveEvent::StepFinished {
                 index: _,
                 status: _,
@@ -521,6 +542,15 @@ impl LiveContext {
     pub(crate) fn emit(&self, event: LiveEvent) {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         if let LiveEvent::AttributeStarted { index, name } = &event {
+            *self.attribute.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((*index, name.clone()));
+        }
+        if let LiveEvent::ActionStarted {
+            index,
+            name,
+            operation: _,
+        } = &event
+        {
             *self.attribute.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((*index, name.clone()));
         }
@@ -745,6 +775,79 @@ impl LiveContext {
                         status = status.as_str(),
                         remediation = change.as_deref(),
                         details = details.as_deref()
+                    ),
+                }
+            }
+            LiveEvent::ActionStarted {
+                index: _,
+                name: _,
+                operation,
+            } => {
+                let operation = self
+                    .redaction
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .debug(operation);
+                live!(
+                    info,
+                    "regent_sdk::live",
+                    "action_started",
+                    "action started",
+                    remediation = operation.as_str()
+                )
+            }
+            LiveEvent::ActionFinished { index, outcome } => {
+                let index = *index as u64;
+                let status = outcome.as_str();
+                match outcome {
+                    ActionOutcome::Ran {
+                        triggered_by: _,
+                        outcome,
+                    } => {
+                        let (failed, details) = match outcome {
+                            InternalOperationOutcome::Success(details) => (false, details.clone()),
+                            InternalOperationOutcome::AllowedFailure(details) => {
+                                (false, Some(details.clone()))
+                            }
+                            InternalOperationOutcome::Failure(details) => {
+                                (true, Some(details.clone()))
+                            }
+                        };
+                        let details = details.map(|details| {
+                            self.redaction
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .apply(&details)
+                        });
+                        if failed {
+                            live!(
+                                warn,
+                                "regent_sdk::live",
+                                "action_finished",
+                                "action finished",
+                                action_index = index,
+                                status,
+                                details = details.as_deref()
+                            )
+                        } else {
+                            live!(
+                                info,
+                                "regent_sdk::live",
+                                "action_finished",
+                                "action finished",
+                                action_index = index,
+                                status,
+                                details = details.as_deref()
+                            )
+                        }
+                    }
+                    _ => live!(
+                        info,
+                        "regent_sdk::live",
+                        "action_finished",
+                        "action finished",
+                        action_index = index,
+                        status
                     ),
                 }
             }

@@ -6,6 +6,43 @@
       "fields": {},
       "retired": {}
     },
+    "ActionOutcome": {
+      "repr": "oneof",
+      "fields": {
+        "cancelled": 5,
+        "not_reached": 4,
+        "not_triggered": 3,
+        "ran": 1,
+        "would_run": 2
+      },
+      "retired": {}
+    },
+    "ActionOutcome_Ran": {
+      "repr": "message",
+      "fields": {
+        "outcome": 2,
+        "triggered_by": 1
+      },
+      "retired": {}
+    },
+    "ActionOutcome_WouldRun": {
+      "repr": "message",
+      "fields": {
+        "because": 1
+      },
+      "retired": {}
+    },
+    "ActionReport": {
+      "repr": "message",
+      "fields": {
+        "ignore_errors": 4,
+        "index": 1,
+        "name": 2,
+        "operation": 3,
+        "outcome": 5
+      },
+      "retired": {}
+    },
     "AgentRepository": {
       "repr": "oneof",
       "fields": {
@@ -1171,6 +1208,8 @@
     "LiveEvent": {
       "repr": "oneof",
       "fields": {
+        "action_finished": 13,
+        "action_started": 12,
         "attribute_assessed": 2,
         "attribute_started": 1,
         "cancelled": 8,
@@ -1182,6 +1221,23 @@
         "remediation_started": 3,
         "step_finished": 11,
         "step_started": 10
+      },
+      "retired": {}
+    },
+    "LiveEvent_ActionFinished": {
+      "repr": "message",
+      "fields": {
+        "index": 1,
+        "outcome": 2
+      },
+      "retired": {}
+    },
+    "LiveEvent_ActionStarted": {
+      "repr": "message",
+      "fields": {
+        "index": 1,
+        "name": 2,
+        "operation": 3
       },
       "retired": {}
     },
@@ -1282,6 +1338,7 @@
     "ManagedHostStatus": {
       "repr": "message",
       "fields": {
+        "actions": 4,
         "changes": 2,
         "state": 1,
         "unchecked": 3
@@ -1859,6 +1916,7 @@
         "group_not_found": 13,
         "host_busy": 27,
         "host_lock_unavailable": 28,
+        "host_unreachable": 33,
         "incoherent_desired_state": 18,
         "incompatible_host": 26,
         "internal_logic_error": 19,
@@ -1867,6 +1925,7 @@
         "not_connected_to_host": 20,
         "problem_with_host_connection": 21,
         "secrets_issue": 22,
+        "state_not_understood": 32,
         "time_out_reached": 24,
         "work_flow_not_followed": 15,
         "wrong_initialization": 16

@@ -398,37 +398,7 @@ impl Transport for Ssh2Transport {
                             return Err(RegentError::FailureToRunCommand(format!("{:?}", details)));
                         }
 
-                        let mut return_code = 1;
-                        let mut command_output = String::new();
-
-                        loop {
-                            // There's an event available on the session channel
-                            let Some(msg) = channel.wait().await else {
-                                break;
-                            };
-                            match msg {
-                                // Write data to the buffer
-                                ChannelMsg::Data { ref data } => {
-                                    on_output(OutputStream::Stdout, data);
-                                    command_output.push_str(&String::from_utf8_lossy(data));
-                                }
-                                // stderr (rare: Unix commands get `2>&1`), live view only
-                                ChannelMsg::ExtendedData { ref data, ext: 1 } => {
-                                    on_output(OutputStream::Stderr, data);
-                                }
-                                ChannelMsg::ExitStatus { exit_status } => {
-                                    return_code = exit_status;
-                                    // cannot leave the loop immediately, there might still be more data to receive
-                                }
-                                _ => {}
-                            }
-                        }
-
-                        Ok(CommandResult {
-                            return_code: return_code.into(),
-                            stdout: command_output,
-                            stderr: String::new(),
-                        })
+                        command_outcome(&mut channel, on_output).await
                     }
                     Err(e) => Err(RegentError::FailureToEstablishConnection(e.to_string())),
                 }
@@ -542,37 +512,7 @@ impl Transport for Ssh2Transport {
                             return Err(RegentError::FailureToRunCommand(format!("{:?}", details)));
                         }
 
-                        let mut return_code = 1;
-                        let mut command_output = String::new();
-
-                        loop {
-                            // There's an event available on the session channel
-                            let Some(msg) = channel.wait().await else {
-                                break;
-                            };
-                            match msg {
-                                // Write data to the buffer
-                                ChannelMsg::Data { ref data } => {
-                                    on_output(OutputStream::Stdout, data);
-                                    command_output.push_str(&String::from_utf8_lossy(data));
-                                }
-                                // stderr (rare: Unix commands get `2>&1`), live view only
-                                ChannelMsg::ExtendedData { ref data, ext: 1 } => {
-                                    on_output(OutputStream::Stderr, data);
-                                }
-                                ChannelMsg::ExitStatus { exit_status } => {
-                                    return_code = exit_status;
-                                    // cannot leave the loop immediately, there might still be more data to receive
-                                }
-                                _ => {}
-                            }
-                        }
-
-                        Ok(CommandResult {
-                            return_code: return_code.into(),
-                            stdout: command_output,
-                            stderr: String::new(),
-                        })
+                        command_outcome(&mut channel, on_output).await
                     }
 
                     Err(e) => Err(RegentError::FailureToEstablishConnection(e.to_string())),
@@ -973,6 +913,52 @@ async fn fetch_next_chunk(channel: &mut Channel<russh::client::Msg>) -> Result<B
     Err(RegentError::FailedToGetFile(
         "Unexpected end of SSH channel stream".to_string(),
     ))
+}
+
+/// The end of a command run on `channel`. Without an exit status, the
+/// command's outcome is unknown: a lost connection or a signal is an error,
+/// never a return code.
+async fn command_outcome(
+    channel: &mut Channel<russh::client::Msg>,
+    on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
+) -> Result<CommandResult, RegentError> {
+    let mut return_code = None;
+    let mut signal = None;
+    let mut command_output = String::new();
+    // the exit status may come before the last output: read until the end
+    while let Some(msg) = channel.wait().await {
+        match msg {
+            ChannelMsg::Data { ref data } => {
+                on_output(OutputStream::Stdout, data);
+                command_output.push_str(&String::from_utf8_lossy(data));
+            }
+            // stderr (rare: Unix commands get `2>&1`), live view only
+            ChannelMsg::ExtendedData { ref data, ext: 1 } => {
+                on_output(OutputStream::Stderr, data);
+            }
+            ChannelMsg::ExitStatus { exit_status } => return_code = Some(exit_status),
+            ChannelMsg::ExitSignal {
+                signal_name,
+                core_dumped: _,
+                error_message: _,
+                lang_tag: _,
+            } => signal = Some(signal_name_of(&signal_name)),
+            _ => {}
+        }
+    }
+    match (return_code, signal) {
+        (Some(return_code), _) => Ok(CommandResult {
+            return_code: return_code.into(),
+            stdout: command_output,
+            stderr: String::new(),
+        }),
+        (None, Some(signal)) => Err(RegentError::FailureToRunCommand(format!(
+            "the command was killed by signal {signal}"
+        ))),
+        (None, None) => Err(RegentError::ProblemWithHostConnection(
+            "the connection ended before the command exited".to_string(),
+        )),
+    }
 }
 
 /// A signal's name without `SIG`, as SSH sends it.

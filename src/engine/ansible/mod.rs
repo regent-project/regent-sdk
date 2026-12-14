@@ -1,7 +1,7 @@
 //! The Ansible engine
 //!
 //! An Ansible desired state ([`AnsibleState`]) is a stack of roles with their
-//! vars, taken from a Git repository at a given revision. A run is one
+//! vars, or a playbook, taken from a Git repository at a given revision. A run is one
 //! `ansible-playbook` process **on the machine running the task** (the
 //! controller), against a generated one-host inventory and playbook:
 //!
@@ -44,6 +44,26 @@
 //!    merged shallow, last wins (as Ansible's `hash_behaviour = replace`), above
 //!    the host's vars. Secrets are written to `0600` files of a temporary
 //!    directory removed afterwards.
+//!
+//! # Existing repositories
+//!
+//! A team's repository runs as it is:
+//!
+//! - **Inventory, groups, `group_vars`, `host_vars`:** with
+//!   [`AnsibleSource::inventory`], the repository's inventory comes first
+//!   (`-i`), then the generated one-host inventory (the task's connection
+//!   wins), limited to the task's host: its groups and their vars apply. The
+//!   inventory hostname is the host's id. `group_vars` / `host_vars` next to
+//!   the inventory and next to the playbook (for a role stack: in
+//!   [`AnsibleSource::path`]) are read by Ansible itself, with its own
+//!   precedence: below the stack's vars (play vars) and a playbook's `Vars`
+//!   (extra vars).
+//! - **Playbooks:** [`AnsibleState::playbook`] runs one of the repository's
+//!   playbooks, limited to the task's host.
+//! - **Vault:** [`AnsibleSettings::vault_password`]. Without it, a run
+//!   reaching an encrypted file fails as `ansible-playbook` would.
+//! - The repository's `ansible.cfg` is not read (the run uses its own:
+//!   callback, strategy, roles and collections paths).
 //!
 //! The host lock ([`crate::hosts::lock`]) is taken through the SDK's own
 //! connection to the host, as for every engine, and held for the whole run; if
@@ -88,7 +108,9 @@ use std::time::Duration;
 use super::StepStatus;
 use crate::secrets::SecretReference;
 
-/// An Ansible desired state: roles from a repository, in order, with their vars.
+/// An Ansible desired state from a repository: a stack of roles with their
+/// vars, or one of the repository's playbooks (exactly one of `stack` and
+/// `playbook`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "PascalCase")]
 #[serde(deny_unknown_fields)]
@@ -96,7 +118,17 @@ pub struct AnsibleState {
     pub source: AnsibleSource,
     /// The roles, base first: they run in this order, and later vars override
     /// earlier ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stack: Vec<AnsibleLayer>,
+    /// A playbook of the repository (relative to [`AnsibleSource::path`]),
+    /// run as it is against the task's host only. Its plays keep their own
+    /// `hosts:`, `gather_facts` and `strategy` (cancellation between tasks
+    /// needs the default strategy, which the run sets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playbook: Option<String>,
+    /// The playbook's extra vars (`-e`; above every other var, as in Ansible).
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub vars: Map<String, Value>,
 }
 
 /// The repository holding the Ansible content.
@@ -114,6 +146,14 @@ pub struct AnsibleSource {
     /// Access token for an `https` repository (references only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials: Option<SecretReference>,
+    /// The repository's Ansible inventory (file or folder, relative to
+    /// `path`). When set, the task's host takes part in it as in a plain
+    /// `ansible-playbook -i <inventory> --limit <host>` run: its groups, and
+    /// the `group_vars` / `host_vars` next to the inventory, apply. The host
+    /// is matched by its id (the inventory hostname); the connection
+    /// settings of the task win over the inventory's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory: Option<String>,
 }
 
 /// One role and its vars.
@@ -129,6 +169,33 @@ pub struct AnsibleLayer {
 }
 
 impl AnsibleState {
+    /// A stack of roles, or a playbook (a safe relative path, with `vars`
+    /// only then); the inventory path is relative and safe too.
+    pub fn check(&self) -> Result<(), String> {
+        match (&self.playbook, self.stack.is_empty()) {
+            (Some(_), false) => {
+                return Err("an Ansible state has a `Stack` or a `Playbook`, not both".to_string());
+            }
+            (None, true) => {
+                return Err("an Ansible state needs a `Stack` of roles or a `Playbook`".to_string());
+            }
+            (None, false) if !self.vars.is_empty() => {
+                return Err(
+                    "`Vars` of an Ansible state go with a `Playbook`; a stack has them per role"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+        if let Some(playbook) = &self.playbook {
+            relative_path("Playbook", playbook)?;
+        }
+        if let Some(inventory) = &self.source.inventory {
+            relative_path("Inventory", inventory)?;
+        }
+        Ok(())
+    }
+
     /// The finite desired state of a run: the roles in stack order (a role listed
     /// twice runs once, at its first place, as Ansible does in a play), and the
     /// vars merged shallow, last wins (a top-level key replaces the earlier one
@@ -148,6 +215,24 @@ impl AnsibleState {
         }
         (roles, vars)
     }
+}
+
+/// A path inside the repository: relative, without `..`.
+fn relative_path(what: &str, path: &str) -> Result<(), String> {
+    let path = std::path::Path::new(path);
+    let inside = path.components().all(|component| {
+        matches!(
+            component,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    });
+    if path.as_os_str().is_empty() || !inside {
+        return Err(format!(
+            "`{what}` must be a path inside the repository, not `{}`",
+            path.display()
+        ));
+    }
+    Ok(())
 }
 
 /// One Ansible module call, as `ansible <host> -m <module> -a <args>` or a line
@@ -289,6 +374,12 @@ pub struct AnsibleSettings {
     /// Size limit of a task's diff in a report (bytes).
     #[serde(default = "default_diff_max_bytes")]
     pub diff_max_bytes: usize,
+    /// Ansible Vault password of the repositories' encrypted files and
+    /// strings (references only). Handed to `ansible-playbook` through its
+    /// environment (`--vault-password-file` is a script printing it): never
+    /// in a file, the command line, a task or a report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_password: Option<SecretReference>,
 }
 
 fn default_cache_dir() -> PathBuf {
@@ -317,6 +408,7 @@ impl Default for AnsibleSettings {
             galaxy_policy: GalaxyPolicy::default(),
             cancel_grace: default_cancel_grace(),
             diff_max_bytes: default_diff_max_bytes(),
+            vault_password: None,
         }
     }
 }
@@ -383,6 +475,43 @@ mod tests {
         // replaced whole, not deep-merged
         assert_eq!(vars["users"], json!({"carol": 3}));
         assert_eq!(vars["port"], json!(80));
+    }
+
+    #[test]
+    fn a_state_is_a_stack_or_a_playbook() {
+        let state = |extra: Value| -> AnsibleState {
+            let mut state = json!({
+                "Source": {"Repo": "https://example.com/a.git", "Revision": "abc"},
+            });
+            for (key, value) in extra.as_object().unwrap() {
+                state[key] = value.clone();
+            }
+            serde_json::from_value(state).unwrap()
+        };
+        assert!(state(json!({"Stack": [{"Role": "web"}]})).check().is_ok());
+        assert!(
+            state(json!({"Playbook": "site.yml", "Vars": {"port": 80}}))
+                .check()
+                .is_ok()
+        );
+        assert!(state(json!({})).check().is_err());
+        assert!(
+            state(json!({"Stack": [{"Role": "web"}], "Playbook": "site.yml"}))
+                .check()
+                .is_err()
+        );
+        assert!(
+            state(json!({"Stack": [{"Role": "web"}], "Vars": {"port": 80}}))
+                .check()
+                .is_err()
+        );
+        assert!(state(json!({"Playbook": "../site.yml"})).check().is_err());
+        assert!(state(json!({"Playbook": "/etc/site.yml"})).check().is_err());
+        let mut inventory = state(json!({"Playbook": "playbooks/site.yml"}));
+        inventory.source.inventory = Some("inventories/prod/hosts.yml".to_string());
+        assert!(inventory.check().is_ok());
+        inventory.source.inventory = Some("../hosts".to_string());
+        assert!(inventory.check().is_err());
     }
 
     #[test]

@@ -85,6 +85,7 @@ async fn assess_apply_assess_on_localhost() {
             revision: commit,
             path: Some("ansible".to_string()),
             credentials: None,
+            inventory: None,
         },
         stack: vec![
             AnsibleLayer {
@@ -101,6 +102,8 @@ async fn assess_apply_assess_on_localhost() {
                     .unwrap(),
             },
         ],
+        playbook: None,
+        vars: serde_json::Map::new(),
     };
     let settings = EngineSettings {
         ansible: AnsibleSettings {
@@ -210,6 +213,8 @@ async fn assess_apply_assess_on_localhost() {
             )
             .unwrap(),
         }],
+        playbook: None,
+        vars: serde_json::Map::new(),
     };
     let (sink, mut updates) = LiveSink::channel(1024);
     let mut task = RegentTask::from(builder.clone(), slow, Mode::Apply);
@@ -269,6 +274,160 @@ async fn assess_apply_assess_on_localhost() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A team's repository as it is (D48): its inventory and groups, `group_vars`
+/// and `host_vars`, a vault-encrypted var, a playbook and a role stack.
+#[tokio::test]
+#[ignore = "needs ansible-core and git"]
+async fn existing_repository_on_localhost() {
+    use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder, SecretReference};
+
+    const VAULT_PASSWORD: &str = "vault-pa55word";
+    let root = std::env::temp_dir().join(format!("regent-ansible-repo-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    for dir in ["inventory/group_vars", "host_vars", "roles/show/tasks"] {
+        std::fs::create_dir_all(repo.join(dir)).unwrap();
+    }
+    std::fs::write(
+        repo.join("inventory/hosts.yml"),
+        "all:\n  children:\n    webservers:\n      hosts:\n        localhost-test:\n          ansible_host: 192.0.2.1\n        other-host:\n          ansible_host: 192.0.2.2\n",
+    )
+    .unwrap();
+
+    // `secret_text`, encrypted with the vault password
+    let password_file = root.join("vault-password");
+    std::fs::write(&password_file, VAULT_PASSWORD).unwrap();
+    let ansible_vault = match std::env::var_os("REGENT_TEST_ANSIBLE_DIR") {
+        Some(dir) => PathBuf::from(dir).join("ansible-vault"),
+        None => PathBuf::from("ansible-vault"),
+    };
+    let encrypted = Command::new(ansible_vault)
+        .args(["encrypt_string", "--vault-password-file"])
+        .arg(&password_file)
+        .args(["from-vault", "--name", "secret_text"])
+        .output()
+        .expect("ansible-vault");
+    assert!(encrypted.status.success(), "{encrypted:?}");
+    std::fs::remove_file(&password_file).unwrap();
+    let mut group_vars = String::from("group_text: from-group\n");
+    group_vars.push_str(&String::from_utf8(encrypted.stdout).unwrap());
+    std::fs::write(repo.join("inventory/group_vars/webservers.yml"), group_vars).unwrap();
+    std::fs::write(
+        repo.join("host_vars/localhost-test.yml"),
+        "host_text: from-host\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("site.yml"),
+        "- hosts: webservers\n  gather_facts: false\n  tasks:\n    - name: write\n      ansible.builtin.copy:\n        dest: \"{{ out }}\"\n        content: \"{{ group_text }} {{ host_text }} {{ secret_text }} {{ inventory_hostname }}\\n\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("roles/show/tasks/main.yml"),
+        "- name: write\n  ansible.builtin.copy:\n    dest: \"{{ out }}\"\n    content: \"{{ group_text }} {{ host_text }} {{ group_names | join(',') }}\\n\"\n",
+    )
+    .unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "team repository"]);
+    let commit = git(&repo, &["rev-parse", "HEAD"]);
+
+    // SAFETY: set once, before any thread of this test reads it
+    unsafe { std::env::set_var("REGENT_ANSIBLE_TEST_VAULT", VAULT_PASSWORD) };
+    let env = SecretProvider::env_var("env");
+    let pool = SecretProvidersPoolBuilder::new()
+        .with_default_provider(&env)
+        .build()
+        .unwrap();
+    let settings = EngineSettings {
+        ansible: AnsibleSettings {
+            program_dir: std::env::var_os("REGENT_TEST_ANSIBLE_DIR").map(PathBuf::from),
+            cache_dir: root.join("cache"),
+            vault_password: Some(SecretReference::from_provider(
+                "REGENT_ANSIBLE_TEST_VAULT",
+                &env,
+            )),
+            ..AnsibleSettings::default()
+        },
+    };
+    let builder = ManagedHostBuilder::new(
+        "localhost-test",
+        "localhost",
+        Some(Connection::Localhost(TargetUser::current_user())),
+    );
+    let source = AnsibleSource {
+        repo: repo.display().to_string(),
+        revision: commit,
+        path: None,
+        credentials: None,
+        inventory: Some("inventory/hosts.yml".to_string()),
+    };
+    let run = |state: &AnsibleState| {
+        let mut task = RegentTask::from(builder.clone(), state.clone(), Mode::Apply);
+        task.set_engine_settings(settings.clone());
+        task
+    };
+
+    // The playbook: limited to this host, which the inventory puts in
+    // `webservers`; the vault password never shows
+    let out = root.join("playbook.txt");
+    let playbook = AnsibleState {
+        source: source.clone(),
+        stack: Vec::new(),
+        playbook: Some("site.yml".to_string()),
+        vars: serde_json::from_value(serde_json::json!({ "out": out.display().to_string() }))
+            .unwrap(),
+    };
+    let report = run(&playbook).run(Some(pool.clone())).await;
+    let status = report
+        .host_status()
+        .unwrap_or_else(|| panic!("{:?}", report.error()));
+    assert!(status.is_remediated(), "{status:?}");
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        "from-group from-host from-vault localhost-test\n"
+    );
+    assert!(!format!("{report:?}").contains(VAULT_PASSWORD));
+
+    // A role stack: same groups and vars (`host_vars` of the content folder)
+    let out = root.join("roles.txt");
+    let roles = AnsibleState {
+        source: source.clone(),
+        stack: vec![AnsibleLayer {
+            role: "show".to_string(),
+            vars: serde_json::from_value(serde_json::json!({ "out": out.display().to_string() }))
+                .unwrap(),
+        }],
+        playbook: None,
+        vars: serde_json::Map::new(),
+    };
+    let report = run(&roles).run(Some(pool.clone())).await;
+    assert!(
+        report
+            .host_status()
+            .unwrap_or_else(|| panic!("{:?}", report.error()))
+            .is_remediated()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&out).unwrap(),
+        "from-group from-host webservers\n"
+    );
+
+    // Without the vault password, the encrypted var fails the run
+    let mut no_vault = settings.clone();
+    no_vault.ansible.vault_password = None;
+    let mut task = RegentTask::from(builder.clone(), playbook.clone(), Mode::Apply);
+    task.set_engine_settings(no_vault);
+    let report = task.run(Some(pool)).await;
+    assert!(
+        report.host_status().is_none_or(|status| status.is_failed()),
+        "{:?}",
+        report.outcome()
+    );
+
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// One module call (`EngineState::AnsibleModule`): no repository, Check then Run.
 #[tokio::test]
 #[ignore = "needs ansible-playbook"]
@@ -320,11 +479,15 @@ async fn module_call_on_localhost() {
     assert!(report.host_status().unwrap().is_compliant());
 
     // ansible-console's line form, free-form args
-    let line = AnsibleModuleCall::from_line(&format!("shell echo hi > {}/line", root.display()), false)
-        .unwrap();
+    let line =
+        AnsibleModuleCall::from_line(&format!("shell echo hi > {}/line", root.display()), false)
+            .unwrap();
     let report = run(&line, Mode::Apply).run(None).await;
     assert!(
-        report.host_status().unwrap_or_else(|| panic!("{:?}", report.error())).is_remediated()
+        report
+            .host_status()
+            .unwrap_or_else(|| panic!("{:?}", report.error()))
+            .is_remediated()
     );
     assert_eq!(std::fs::read_to_string(root.join("line")).unwrap(), "hi\n");
 

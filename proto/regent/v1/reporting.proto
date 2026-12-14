@@ -40,6 +40,19 @@ service Reporting {
   // Built-in CA mode: renew the client certificate before it expires. Called
   // over mTLS with the current certificate; the new one has the same identity.
   rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
+
+  // The host's desired state, pulled by the agent (over mTLS): sent at once,
+  // then on every change, while the call lasts. Nothing is sent while it
+  // matches the request's `effective_revision` (resume after a reconnect).
+  // Keepalive: HTTP/2 pings; the agent reconnects with backoff and jitter.
+  rpc WatchDesiredState(WatchDesiredStateRequest) returns (stream DesiredStateUpdate);
+
+  // Work pushed to the host (over mTLS), on a call the agent opens and keeps
+  // open: tasks, raw commands and cancellations from the collector, answers
+  // and raw output from the agent. The agent's first message is a `Hello`.
+  // Every key the agent sends must be one the collector sent it. Reports
+  // still travel through ReportRun.
+  rpc Channel(stream AgentMessage) returns (stream GatewayMessage);
 }
 
 // Who produced a report.
@@ -63,6 +76,10 @@ message ReporterInfo {
   // The desired state that was applied (`DesiredState`, serde JSON);
   // empty if not sent.
   string desired_state_json = 9;
+  // The assignment the pass checked ("{source_id}/{name}") and its revision,
+  // when the state came from WatchDesiredState; empty otherwise.
+  string assignment = 10;
+  string assignment_revision = 11;
 }
 
 message ReportRunRequest {
@@ -106,4 +123,147 @@ message RenewCertificateRequest {
 message RenewCertificateResponse {
   // Issued certificate followed by its chain, PEM.
   string certificate_chain_pem = 1;
+}
+
+message WatchDesiredStateRequest {
+  // The effective revision the agent already has; empty if none.
+  string effective_revision = 1;
+  // Agent and versions (sdk_version decides what the agent can decode).
+  ReporterInfo reporter = 2;
+}
+
+message DesiredStateUpdate {
+  // Hash of every assignment's revision.
+  string effective_revision = 1;
+  repeated AssignmentState assignments = 2;
+  // Unset: not paused.
+  Pause pause = 3;
+  // Size limit of a pass's run log sent with its report (0: no log).
+  uint64 run_log_max_bytes = 4;
+}
+
+message AssignmentState {
+  // "{source_id}/{name}"
+  string assignment = 1;
+  string revision = 2;
+  // The assignment's final state (`EngineState`, serde JSON of the
+  // collector's regent-sdk; the agent refuses a state it cannot decode with
+  // the error StateNotUnderstood).
+  string engine_state_json = 3;
+}
+
+// Apply paused on the host: Apply passes run as Assess, until `until`.
+message Pause {
+  string reason = 1;
+  // Unix seconds; 0 = until resumed.
+  int64 until = 2;
+  string by = 3;
+}
+
+message AgentMessage {
+  oneof kind {
+    Hello hello = 1;
+    Accepted accepted = 2;
+    Refused refused = 3;
+    Done done = 4;
+    RawOutput raw_output = 5;
+  }
+}
+
+// First message of a Channel call.
+message Hello {
+  ReporterInfo reporter = 1;
+  bool accepts_tasks = 2;
+  bool accepts_raw = 3;
+  // How many tasks the agent runs at once.
+  uint32 concurrency = 4;
+  // Keys still running (after a reconnect).
+  repeated string in_flight = 5;
+  // Keys done in the last 24 h (a key sent again is answered `already_done`).
+  repeated string recently_done = 6;
+}
+
+message Accepted {
+  string key = 1;
+  // Done before (duplicate): its report was already sent.
+  bool already_done = 2;
+}
+
+message Refused {
+  enum Reason {
+    REASON_UNSPECIFIED = 0;
+    // The agent's configuration does not accept this kind of work.
+    NOT_ALLOWED = 1;
+    // No free slot.
+    BUSY = 2;
+    // The state cannot be decoded by the agent's regent-sdk.
+    NOT_UNDERSTOOD = 3;
+    // Invalid message (e.g. unknown mode).
+    INVALID = 4;
+  }
+  string key = 1;
+  Reason reason = 2;
+  string message = 3;
+}
+
+// The work's report is confirmed by the collector (sent through ReportRun).
+message Done {
+  string key = 1;
+}
+
+// Output of a raw command, in order.
+message RawOutput {
+  string key = 1;
+  // From 1.
+  uint64 seq = 2;
+  bytes data = 3;
+}
+
+message GatewayMessage {
+  oneof kind {
+    RunTask run_task = 1;
+    RunRaw run_raw = 2;
+    Cancel cancel = 3;
+  }
+}
+
+// Run a task: the agent builds its own RegentTask (localhost) from these.
+message RunTask {
+  // Idempotency key (= job id).
+  string key = 1;
+  // "Assess" or "Apply".
+  string mode = 2;
+  // Empty for an ad hoc run.
+  string assignment = 3;
+  string revision = 4;
+  // `EngineState`, serde JSON (see AssignmentState).
+  string engine_state_json = 5;
+  // Job creation time, Unix milliseconds.
+  int64 created_at = 6;
+  // Ad hoc run: never a host's colour.
+  bool ad_hoc = 7;
+  // A REPL task (kept apart from regular jobs).
+  bool repl = 8;
+  // Send the live view (ReportLive).
+  bool live = 9;
+  // Size limit of the run log sent with the report (0: no log).
+  uint64 run_log_max_bytes = 10;
+}
+
+// Run a raw command (ManagedHost::run_raw: a PTY, no host lock).
+message RunRaw {
+  string key = 1;
+  string command = 2;
+  // Working directory; empty = the login directory.
+  string cwd = 3;
+  uint64 timeout_ms = 4;
+  // Output kept in the result beyond which it is cut.
+  uint64 output_max_bytes = 5;
+  uint32 rows = 6;
+  uint32 cols = 7;
+}
+
+// Cancel a task (between attributes, D7) or interrupt a raw command.
+message Cancel {
+  string key = 1;
 }

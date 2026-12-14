@@ -128,6 +128,7 @@ impl AutomationEngine for Ansible {
         mode: Mode,
     ) -> Result<ManagedHostStatus, RegentError> {
         let settings = &ctx.settings.ansible;
+        state.check().map_err(RegentError::FailedInitialization)?;
         ctx.host.enable_secret_caching();
 
         // Content (cached per revision); nothing touched the host yet
@@ -136,9 +137,23 @@ impl AutomationEngine for Ansible {
             _ = ctx.cancel.cancelled() => return Ok(ManagedHostStatus::cancelled(Vec::new())),
             prepared = content::prepare(settings, &state.source, ctx.host.secret_providers()) => prepared?,
         };
-        let (roles, vars) = state.merged();
-        let roles = roles.iter().map(|role| json!({ "role": role })).collect();
-        run_play(ctx, Some(&prepared), Play::Roles { roles, vars }, mode).await
+        let play = match &state.playbook {
+            Some(playbook) => Play::Playbook {
+                path: prepared.content.join(playbook),
+                vars: state.vars.clone(),
+            },
+            None => {
+                let (roles, vars) = state.merged();
+                let roles = roles.iter().map(|role| json!({ "role": role })).collect();
+                Play::Roles { roles, vars }
+            }
+        };
+        let inventory = state
+            .source
+            .inventory
+            .as_ref()
+            .map(|inventory| prepared.content.join(inventory));
+        run_play(ctx, Some(&prepared), play, inventory, mode).await
     }
 }
 
@@ -154,28 +169,74 @@ impl Ansible {
         if ctx.cancel.is_cancelled() {
             return Ok(ManagedHostStatus::cancelled(Vec::new()));
         }
-        run_play(ctx, None, Play::Task(call.task()), mode).await
+        run_play(ctx, None, Play::Task(call.task()), None, mode).await
     }
 }
 
-/// What the generated play runs.
+/// What the run plays: a generated play (roles, one task) or a playbook of
+/// the repository.
 enum Play {
     Roles {
         roles: Vec<Value>,
         vars: Map<String, Value>,
     },
     Task(Value),
+    Playbook {
+        path: PathBuf,
+        vars: Map<String, Value>,
+    },
 }
+
+/// The `ansible-playbook` command line, besides the common options.
+struct Invocation {
+    /// The repository's inventory, before the generated one.
+    inventory: Option<PathBuf>,
+    playbook: PathBuf,
+    /// A playbook's extra vars file.
+    extra_vars: Option<PathBuf>,
+    /// The repository's own playbook (not the generated play).
+    repository_playbook: bool,
+    vault_password: Option<String>,
+}
+
+/// Prints the vault password from the environment of `ansible-playbook`.
+const VAULT_SCRIPT: &str = "#!/bin/sh\nprintf '%s\\n' \"$REGENT_VAULT_PASSWORD\"\n";
 
 async fn run_play(
     ctx: &mut RunContext<'_>,
     prepared: Option<&Prepared>,
     play: Play,
+    repository_inventory: Option<PathBuf>,
     mode: Mode,
 ) -> Result<ManagedHostStatus, RegentError> {
     let settings = &ctx.settings.ansible;
     let dir = RunDir::create()?;
-    let (inventory, secrets) = inventory(ctx, &dir).await?;
+    let host_id = ctx.builder.id.clone();
+    if repository_inventory.is_some() && !plain_host_name(&host_id) {
+        return Err(RegentError::EngineUnsupported(format!(
+            "ansible: host id `{host_id}` cannot be used as a `--limit` pattern \
+             (characters `*?[]!&:,~@` or spaces) with the repository's inventory"
+        )));
+    }
+    let (inventory, mut secrets) = inventory(ctx, &dir).await?;
+    let vault_password = match &settings.vault_password {
+        None => None,
+        Some(reference) => {
+            let pool = ctx.host.secret_providers().ok_or_else(|| {
+                RegentError::FailedInitialization(
+                    "ansible: the vault password needs a secret provider".to_string(),
+                )
+            })?;
+            let password = pool
+                .get_secret_raw(reference)
+                .await?
+                .inner()
+                .trim_end_matches(['\r', '\n'])
+                .to_string();
+            secrets.push(password.clone());
+            Some(password)
+        }
+    };
     let redaction = ctx.host.redactor().snapshot().await.with_values(secrets);
     let live = ctx
         .host
@@ -183,9 +244,38 @@ async fn run_play(
     if let Some(live) = &live {
         live.redaction().await;
     }
-    write_run_files(&dir, settings, prepared, play, &inventory)?;
+    let mut invocation = write_run_files(&dir, settings, prepared, play, &host_id, &inventory)?;
+    invocation.inventory = repository_inventory;
+    invocation.vault_password = vault_password;
+    if invocation.vault_password.is_some() {
+        let script = dir.path("vault-password");
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o700)
+            .open(&script)
+            .and_then(|mut file| file.write_all(VAULT_SCRIPT.as_bytes()))
+            .map_err(io_error("vault password script"))?;
+    }
 
-    execute(ctx, &dir, settings, mode, &redaction, live.as_ref()).await
+    execute(
+        ctx,
+        &dir,
+        settings,
+        mode,
+        &invocation,
+        &redaction,
+        live.as_ref(),
+    )
+    .await
+}
+
+/// A host id `--limit` takes as itself (no pattern characters).
+fn plain_host_name(id: &str) -> bool {
+    !id.is_empty()
+        && !id
+            .chars()
+            .any(|c| c.is_whitespace() || "*?[]!&:,~@".contains(c))
 }
 
 /// The run's temporary directory (0700), removed on drop.
@@ -367,8 +457,9 @@ fn write_run_files(
     settings: &AnsibleSettings,
     prepared: Option<&Prepared>,
     play: Play,
+    host_id: &str,
     host_vars: &Map<String, Value>,
-) -> Result<(), RegentError> {
+) -> Result<Invocation, RegentError> {
     let join = |paths: Vec<PathBuf>| {
         paths
             .iter()
@@ -420,13 +511,48 @@ fn write_run_files(
     let _ = settings;
     write_private(&dir.path("ansible.cfg"), cfg.as_bytes()).map_err(io_error("ansible.cfg"))?;
 
-    // One host, always called `target`: no host pattern issue with any host id
-    let inventory = json!({ "all": { "hosts": { "target": host_vars } } });
+    // One host, named by its id (its `host_vars`, the repository inventory's
+    // entry); the generated play runs on `all`, so any id works
+    let inventory = json!({ "all": { "hosts": { host_id: host_vars } } });
     write_private(
         &dir.path("inventory.json"),
         inventory.to_string().as_bytes(),
     )
     .map_err(io_error("inventory"))?;
+    write_private(&dir.path("limit"), format!("{host_id}\n").as_bytes())
+        .map_err(io_error("limit"))?;
+
+    let mut invocation = Invocation {
+        inventory: None,
+        playbook: dir.path("play.yml"),
+        extra_vars: None,
+        repository_playbook: false,
+        vault_password: None,
+    };
+    if let Play::Playbook { path, vars } = play {
+        if !vars.is_empty() {
+            write_private(
+                &dir.path("extra_vars.json"),
+                Value::Object(vars).to_string().as_bytes(),
+            )
+            .map_err(io_error("extra vars"))?;
+            invocation.extra_vars = Some(dir.path("extra_vars.json"));
+        }
+        invocation.playbook = path;
+        invocation.repository_playbook = true;
+        return Ok(invocation);
+    }
+    // The generated play stands in for a playbook of the content folder: its
+    // `group_vars` / `host_vars` apply next to it
+    if let Some(prepared) = prepared {
+        for vars_dir in ["group_vars", "host_vars"] {
+            let found = prepared.content.join(vars_dir);
+            if found.is_dir() {
+                std::os::unix::fs::symlink(&found, dir.path(vars_dir))
+                    .map_err(io_error(vars_dir))?;
+            }
+        }
+    }
 
     let mut play_body = json!({
         "name": "regent",
@@ -445,11 +571,12 @@ fn write_run_files(
             play_body["roles"] = Value::Array(roles);
         }
         Play::Task(task) => play_body["tasks"] = json!([task]),
+        Play::Playbook { path: _, vars: _ } => unreachable!("returned above"),
     }
     let playbook = json!([play_body]);
     write_private(&dir.path("play.yml"), playbook.to_string().as_bytes())
         .map_err(io_error("playbook"))?;
-    Ok(())
+    Ok(invocation)
 }
 
 fn signal_group(pgid: i32, signal: i32) {
@@ -475,6 +602,7 @@ async fn execute(
     dir: &RunDir,
     settings: &AnsibleSettings,
     mode: Mode,
+    invocation: &Invocation,
     redaction: &Redaction,
     live: Option<&LiveContext>,
 ) -> Result<ManagedHostStatus, RegentError> {
@@ -485,13 +613,42 @@ async fn execute(
     };
     let playbook = program(settings, "ansible-playbook");
     let mut command = Command::new(&playbook);
+    let mut shown = String::from("ansible-playbook");
+    if let Some(inventory) = &invocation.inventory {
+        command.arg("-i").arg(inventory);
+        shown.push_str(&format!(" -i {}", inventory.display()));
+    }
     command
         .arg("-i")
         .arg(dir.path("inventory.json"))
-        .arg(dir.path("play.yml"))
+        .arg("--limit")
+        .arg(format!("@{}", dir.path("limit").display()))
+        .arg(&invocation.playbook)
         .arg("--diff");
+    shown.push_str(" -i inventory.json --limit <host>");
+    if let Some(extra_vars) = &invocation.extra_vars {
+        command.arg("-e").arg(format!("@{}", extra_vars.display()));
+    }
+    if invocation.repository_playbook {
+        shown.push_str(&format!(" {}", invocation.playbook.display()));
+        if invocation.extra_vars.is_some() {
+            shown.push_str(" -e @extra_vars.json");
+        }
+        command.env("ANSIBLE_STRATEGY", "regent");
+    } else {
+        shown.push_str(" play.yml");
+    }
+    shown.push_str(" --diff");
+    if let Some(password) = &invocation.vault_password {
+        command
+            .arg("--vault-password-file")
+            .arg(dir.path("vault-password"))
+            .env("REGENT_VAULT_PASSWORD", password);
+        shown.push_str(" --vault-password-file <script>");
+    }
     if mode == Mode::Assess {
         command.arg("--check");
+        shown.push_str(" --check");
     }
     command
         .current_dir(&dir.0)
@@ -507,10 +664,6 @@ async fn execute(
         .process_group(0)
         .kill_on_drop(true);
 
-    let shown = format!(
-        "ansible-playbook -i inventory.json play.yml --diff{}",
-        if mode == Mode::Assess { " --check" } else { "" }
-    );
     let exec_id = live.map(|live| live.next_exec_id()).unwrap_or(1);
     emit(LiveEvent::CommandStarted {
         exec_id,

@@ -15,14 +15,16 @@ const STATE: &str = r#"---
 Attributes:
   - Name: slow
     Become: !None
-    Detail: !Command
+    Detail: !Exec
       Cmd: "printf 'first\n'; sleep 1; printf 'second\n'"
+      Unless: "false"
   - Name: from a secret
     Become: !None
-    Detail: !Command
+    Detail: !Exec
       Cmd:
         SecRef: REGENT_LIVE_VIEW_TEST_CMD
         Provider: env
+      Unless: "false"
 "#;
 
 fn secrets() -> SecretProvidersPool {
@@ -86,29 +88,41 @@ async fn reach_streams_commands_while_they_run() {
 
     // Attribute and remediation steps, in order
     assert!(matches!(events[0], LiveEvent::AttributeStarted { index: 0, name } if name == "slow"));
+    // The `Unless` guard runs first (command 1)
     assert!(matches!(
         events[1],
+        LiveEvent::CommandStarted { exec_id: 1, command } if command == "false"
+    ));
+    assert!(matches!(
+        events[2],
+        LiveEvent::CommandFinished {
+            exec_id: 1,
+            return_code: Some(1)
+        }
+    ));
+    assert!(matches!(
+        events[3],
         LiveEvent::AttributeAssessed {
             index: 0,
             verdict: AttributeVerdict::NonCompliant { remediations: 1 }
         }
     ));
     assert!(matches!(
-        events[2],
+        events[4],
         LiveEvent::RemediationStarted { index: 0, .. }
     ));
 
     // The slow command: its lines come one second apart, i.e. while it runs
     assert!(matches!(
-        events[3],
-        LiveEvent::CommandStarted { exec_id: 1, command } if command.starts_with("printf 'first")
+        events[5],
+        LiveEvent::CommandStarted { exec_id: 2, command } if command.starts_with("printf 'first")
     ));
     let line_at = |wanted: &str| {
         received
             .iter()
             .find_map(|(at, update)| match &update.event {
                 LiveEvent::Output {
-                    exec_id: 1, line, ..
+                    exec_id: 2, line, ..
                 } if line == wanted => Some(*at),
                 _ => None,
             })
@@ -118,7 +132,7 @@ async fn reach_streams_commands_while_they_run() {
     assert!(events.iter().any(|event| matches!(
         event,
         LiveEvent::CommandFinished {
-            exec_id: 1,
+            exec_id: 2,
             return_code: Some(0)
         }
     )));
@@ -126,11 +140,11 @@ async fn reach_streams_commands_while_they_run() {
     // The secret is hidden in the command, its output and the outcome's details
     assert!(events.iter().any(|event| matches!(
         event,
-        LiveEvent::CommandStarted { exec_id: 2, command } if command == REDACTED
+        LiveEvent::CommandStarted { exec_id: 4, command } if command == REDACTED
     )));
     assert!(events.iter().any(|event| matches!(
         event,
-        LiveEvent::Output { exec_id: 2, line, .. } if line.trim() == format!("sh -c {REDACTED}")
+        LiveEvent::Output { exec_id: 4, line, .. } if line.trim() == format!("sh -c {REDACTED}")
     )));
     assert!(matches!(
         events.last().unwrap(),
@@ -253,7 +267,7 @@ mod logs {
             .collect();
         assert_eq!(output[0]["event"], "output");
         assert_eq!(output[0]["line"], "first");
-        assert_eq!(output[0]["exec_id"], 1);
+        assert_eq!(output[0]["exec_id"], 2, "after the `Unless` guard");
         assert_eq!(output[0]["stream"], "stdout");
         assert_eq!(output[0]["attribute_index"], 0);
         assert_eq!(output[0]["attribute"], "slow");

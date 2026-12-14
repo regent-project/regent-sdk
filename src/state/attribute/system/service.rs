@@ -644,6 +644,10 @@ impl ServiceOperation {
             r#become,
         }
     }
+
+    pub fn new(operation: ServiceInternalOperation, r#become: Become) -> ServiceOperation {
+        Self::from(operation, r#become)
+    }
 }
 
 impl Check for ServiceOperation {

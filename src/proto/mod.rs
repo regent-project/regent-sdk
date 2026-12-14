@@ -165,6 +165,79 @@ mod tests {
     }
 
     #[test]
+    fn action_reports_and_events_roundtrip_through_bytes() {
+        use crate::Become;
+        use crate::hosts::live::{LiveEvent, LiveUpdate};
+        use crate::hosts::managed_host::InternalOperationOutcome;
+        use crate::state::action::{Action, ActionOutcome, ActionReport, ServiceDo};
+        use crate::state::attribute::shell::command::CommandDesiredState;
+
+        let command = Action::command(CommandDesiredState::new("true"), Become::None, None);
+        let reload = Action::service("nginx", ServiceDo::Reload, Become::None, None);
+        let outcomes = [
+            ActionOutcome::Ran {
+                triggered_by: vec!["config".to_string()],
+                outcome: InternalOperationOutcome::Failure("exit 3".to_string()),
+            },
+            ActionOutcome::WouldRun {
+                because: Vec::new(),
+            },
+            ActionOutcome::NotTriggered,
+            ActionOutcome::NotReached,
+            ActionOutcome::Cancelled,
+        ];
+        let reports: Vec<ActionReport> = outcomes
+            .iter()
+            .enumerate()
+            .map(|(index, outcome)| ActionReport {
+                index,
+                name: format!("action {index}"),
+                operation: if index % 2 == 0 {
+                    command.operation()
+                } else {
+                    reload.operation()
+                },
+                ignore_errors: index == 1,
+                outcome: outcome.clone(),
+            })
+            .collect();
+        let result = sample(Ok(
+            ManagedHostStatus::remediated(Vec::new()).with_actions(reports)
+        ));
+        let back =
+            crate::task::RegentTaskReport::from_proto_bytes(&result.to_proto_bytes().unwrap())
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::to_value(&back).unwrap()
+        );
+
+        let events = [
+            LiveEvent::ActionStarted {
+                index: 1,
+                name: "reload".into(),
+                operation: reload.operation(),
+            },
+            LiveEvent::ActionFinished {
+                index: 1,
+                outcome: outcomes[0].clone(),
+            },
+        ];
+        for (seq, event) in events.into_iter().enumerate() {
+            let one = LiveUpdate {
+                run_id: "key-1".into(),
+                host_id: "web-01".into(),
+                mode: Mode::Apply,
+                seq: seq as u64 + 1,
+                at: Utc::now(),
+                event,
+            };
+            let back = LiveUpdate::from_proto_bytes(&one.to_proto_bytes().unwrap()).unwrap();
+            assert_eq!(format!("{one:?}"), format!("{back:?}"));
+        }
+    }
+
+    #[test]
     fn live_update_and_run_log_roundtrip_through_bytes() {
         use crate::hosts::live::{LiveEvent, LiveUpdate, OutputStream, RunLog};
         let update = |seq, event| LiveUpdate {

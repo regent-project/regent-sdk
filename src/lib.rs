@@ -142,6 +142,7 @@ pub use hosts::transports::sshoq::{SshoqAuthMethod, SshoqTlsConfig, SshoqTranspo
 pub use hosts::transports::{Connection, TargetUser};
 pub use secrets::{SecretProvider, SecretProvidersPoolBuilder};
 pub use state::DesiredState;
+pub use state::action::{Action, ActionOutcome, ActionReport, Step, Trigger};
 pub use state::attribute;
 pub use state::attribute::Attribute;
 pub use task::{CancellationToken, Mode, RegentTask};

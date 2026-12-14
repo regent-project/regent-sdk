@@ -10,6 +10,9 @@ pub struct ManagedHostStatus {
     /// Steps an assessment could not check (see [`HostStatus::PartiallyAssessed`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unchecked: Vec<String>,
+    /// What became of the desired state's actions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    actions: Vec<crate::state::action::ActionReport>,
 }
 
 impl ManagedHostStatus {
@@ -18,6 +21,7 @@ impl ManagedHostStatus {
             state: HostStatus::Compliant,
             changes: None,
             unchecked: Vec::new(),
+            actions: Vec::new(),
         }
     }
 
@@ -28,6 +32,7 @@ impl ManagedHostStatus {
             state: HostStatus::PartiallyAssessed,
             changes: None,
             unchecked,
+            actions: Vec::new(),
         }
     }
 
@@ -36,6 +41,22 @@ impl ManagedHostStatus {
     pub fn with_unchecked(mut self, unchecked: Vec<String>) -> Self {
         self.unchecked = unchecked;
         self
+    }
+
+    /// Add the reports of the desired state's actions.
+    pub fn with_actions(mut self, actions: Vec<crate::state::action::ActionReport>) -> Self {
+        self.actions = actions;
+        self
+    }
+
+    pub fn actions(&self) -> &[crate::state::action::ActionReport] {
+        &self.actions
+    }
+
+    /// Actions that ran and failed, their errors not ignored: the run
+    /// "completed with failed actions" (compliance unchanged).
+    pub fn failed_actions(&self) -> Vec<&crate::state::action::ActionReport> {
+        self.actions.iter().filter(|a| a.failed()).collect()
     }
 
     pub fn non_compliant(remediations: Vec<Remediation>) -> Self {
@@ -48,6 +69,7 @@ impl ManagedHostStatus {
                     .collect(),
             ),
             unchecked: Vec::new(),
+            actions: Vec::new(),
         }
     }
 
@@ -56,6 +78,7 @@ impl ManagedHostStatus {
             state: HostStatus::Remediated,
             changes: Some(actions),
             unchecked: Vec::new(),
+            actions: Vec::new(),
         }
     }
 
@@ -64,6 +87,7 @@ impl ManagedHostStatus {
             state: HostStatus::Failed,
             changes: Some(actions),
             unchecked: Vec::new(),
+            actions: Vec::new(),
         }
     }
 
@@ -78,6 +102,7 @@ impl ManagedHostStatus {
             state: HostStatus::Cancelled,
             changes: Some(actions),
             unchecked: Vec::new(),
+            actions: Vec::new(),
         }
     }
 

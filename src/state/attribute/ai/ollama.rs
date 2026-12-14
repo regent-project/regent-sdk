@@ -1302,7 +1302,7 @@ Attributes:
         match crate::state::DesiredState::from_raw_yaml(full) {
             Ok(value) => println!(
                 "full_desired_state: OK -> {} attributes",
-                value.attributes.len()
+                value.attributes().count()
             ),
             Err(error) => println!("full_desired_state: ERR -> {error}"),
         }
@@ -1413,7 +1413,7 @@ Attributes:
           State: Present
 ";
         let desired_state = crate::state::DesiredState::from_raw_yaml(raw).unwrap();
-        assert_eq!(desired_state.attributes.len(), 1);
+        assert_eq!(desired_state.attributes().count(), 1);
     }
 
     #[test]
@@ -1888,7 +1888,7 @@ Attributes:
           State: Present
 ";
         let desired_state = crate::state::DesiredState::from_raw_yaml(raw).unwrap();
-        assert_eq!(desired_state.attributes.len(), 1);
+        assert_eq!(desired_state.attributes().count(), 1);
     }
 }
 

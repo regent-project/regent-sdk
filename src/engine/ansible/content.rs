@@ -566,7 +566,10 @@ mod git {
             let remote = repo
                 .find_remote("origin")
                 .map_err(|e| e.to_string())?
-                .with_refspecs(["+refs/heads/*:refs/heads/*"], gix::remote::Direction::Fetch)
+                .with_refspecs(
+                    ["+refs/heads/*:refs/heads/*"],
+                    gix::remote::Direction::Fetch,
+                )
                 .map_err(|e| e.to_string())?;
             let mut connection = remote
                 .connect(gix::remote::Direction::Fetch)
@@ -712,7 +715,11 @@ roles:
 
     #[test]
     fn the_mirror_fetches_later_commits() {
-        if std::process::Command::new("git").arg("--version").output().is_err() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
             return;
         }
         let root = std::env::temp_dir().join(format!("regent-mirror-{}", std::process::id()));

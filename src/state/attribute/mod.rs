@@ -81,8 +81,8 @@ use crate::state::attribute::package::dnf_repo::DnfRepoDesiredState;
 use crate::state::attribute::package::dnf_repo::DnfRepoOperation;
 use crate::state::attribute::package::yumdnf::YumDnfDesiredState;
 use crate::state::attribute::package::yumdnf::YumDnfOperation;
-use crate::state::attribute::shell::command::CommandDesiredState;
 use crate::state::attribute::shell::command::CommandOperation;
+use crate::state::attribute::shell::exec::ExecDesiredState;
 use crate::state::attribute::system::cron::CronDesiredState;
 use crate::state::attribute::system::cron::CronOperation;
 use crate::state::attribute::system::group::GroupDesiredState;
@@ -152,7 +152,7 @@ impl Attribute {
                 AttributeDetail::Dhcp(_) => "Dhcp".to_string(),
                 AttributeDetail::Pacman(_) => "Pacman".to_string(),
                 AttributeDetail::Service(_) => "Service".to_string(),
-                AttributeDetail::Command(_) => "Command".to_string(),
+                AttributeDetail::Exec(_) => "Exec".to_string(),
                 AttributeDetail::LineInFile(_) => "LineInFile".to_string(),
                 AttributeDetail::Ping(_) => "Ping".to_string(),
                 AttributeDetail::Debug(_) => "Debug".to_string(),
@@ -296,12 +296,9 @@ impl Attribute {
         Attribute::from(AttributeDetail::YumDnf(details), r#become, name, None)
     }
 
-    pub fn command(
-        details: CommandDesiredState,
-        r#become: Become,
-        name: Option<String>,
-    ) -> Attribute {
-        Attribute::from(AttributeDetail::Command(details), r#become, name, None)
+    /// A guarded command (see [`ExecDesiredState`]).
+    pub fn exec(details: ExecDesiredState, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::Exec(details), r#become, name, None)
     }
 
     pub fn service(
@@ -512,7 +509,7 @@ pub enum AttributeDetail {
     Debug(DebugDesiredState),
     Ping(PingDesiredState),
     Service(ServiceDesiredState),
-    Command(CommandDesiredState),
+    Exec(ExecDesiredState),
     User(UserDesiredState),
     Group(GroupDesiredState),
     Cron(CronDesiredState),
@@ -549,7 +546,7 @@ impl AttributeDetail {
             AttributeDetail::Debug(details) => details.default_timeout(),
             AttributeDetail::Ping(details) => details.default_timeout(),
             AttributeDetail::Service(details) => details.default_timeout(),
-            AttributeDetail::Command(details) => details.default_timeout(),
+            AttributeDetail::Exec(details) => details.default_timeout(),
             AttributeDetail::User(details) => details.default_timeout(),
             AttributeDetail::Group(details) => details.default_timeout(),
             AttributeDetail::Cron(details) => details.default_timeout(),
@@ -661,7 +658,7 @@ impl AttributeDetail {
                     .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Command(desired_state_criteria) => {
+            AttributeDetail::Exec(desired_state_criteria) => {
                 desired_state_criteria
                     .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
@@ -1279,7 +1276,7 @@ impl AttributeDetail {
             AttributeDetail::Debug(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Ping(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Service(desired_state_block) => desired_state_block.check(),
-            AttributeDetail::Command(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::Exec(desired_state_block) => desired_state_block.check(),
             AttributeDetail::User(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Group(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Cron(desired_state_block) => desired_state_block.check(),

@@ -1,10 +1,13 @@
 //! Raw commands (`hosts::raw`) over SSH, against an in-process russh server:
 //! the PTY request and the line arrive as given, the bytes come back untouched,
-//! Ctrl+C is written to the terminal, a deaf command is hung up.
+//! Ctrl+C is written to the terminal, a deaf command is hung up. Also
+//! commands (`Transport::run_command`): only an exit status is a return code.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use regent_sdk::error::RegentError;
+use regent_sdk::hosts::privilege::Become;
 use regent_sdk::hosts::privilege::Credentials;
 use regent_sdk::hosts::transports::Transport;
 use regent_sdk::hosts::transports::ssh2::{Ssh2AuthMethod, Ssh2Transport};
@@ -80,6 +83,19 @@ impl russh::server::Handler for Fake {
         if line == b"print" {
             session.data(channel, b"x\xffy\x1b[1mbold\r\n".to_vec())?;
             session.exit_status_request(channel, 7)?;
+            session.eof(channel)?;
+            session.close(channel)?;
+        }
+        let has = |word: &[u8]| line.windows(word.len()).any(|w| w == word);
+        if has(b"exits-3") {
+            session.data(channel, b"out\n".to_vec())?;
+            session.exit_status_request(channel, 3)?;
+        } else if has(b"vanishes") {
+            session.data(channel, b"half\n".to_vec())?;
+        } else if has(b"is-killed") {
+            session.exit_signal_request(channel, Sig::KILL, false, "", "")?;
+        }
+        if has(b"exits-3") || has(b"vanishes") || has(b"is-killed") {
             session.eof(channel)?;
             session.close(channel)?;
         }
@@ -238,4 +254,29 @@ async fn a_refused_terminal_still_runs_the_command_and_says_so() {
     );
     assert_eq!(output, b"x\xffy\x1b[1mbold\r\n");
     assert!(seen.lock().unwrap().pty.is_none());
+}
+
+#[tokio::test]
+async fn only_an_exit_status_is_a_return_code() {
+    let (mut transport, _) = connected().await;
+    let result = transport
+        .run_command("exits-3", &Become::None)
+        .await
+        .unwrap();
+    assert_eq!(result.return_code, 3);
+    assert_eq!(result.stdout, "out\n");
+
+    let (mut transport, _) = connected().await;
+    match transport.run_command("vanishes", &Become::None).await {
+        Err(RegentError::ProblemWithHostConnection(_)) => {}
+        other => panic!("a channel closed without exit status: {other:?}"),
+    }
+
+    let (mut transport, _) = connected().await;
+    match transport.run_command("is-killed", &Become::None).await {
+        Err(RegentError::FailureToRunCommand(message)) => {
+            assert!(message.contains("KILL"), "{message}")
+        }
+        other => panic!("a command killed by a signal: {other:?}"),
+    }
 }
