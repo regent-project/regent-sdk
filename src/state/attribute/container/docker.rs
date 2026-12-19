@@ -1262,8 +1262,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for DockerDesiredState {
 
         let command_available = transport
             .is_this_command_available("docker", r#become)
-            .await
-            .unwrap_or(false);
+            .await?;
         if !command_available {
             return Err(RegentError::FailedDryRunEvaluation(
                 "Docker CLI (docker) is not available on this host".to_string(),

@@ -277,10 +277,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for ServiceDesiredState {
         match os_kind {
             #[cfg(feature = "windows")]
             OsKind::Windows(_) => {
-                let command_available = transport
-                    .is_this_command_available("sc", r#become)
-                    .await
-                    .unwrap_or(false);
+                let command_available = transport.is_this_command_available("sc", r#become).await?;
 
                 if !command_available {
                     return Err(RegentError::FailedDryRunEvaluation(
@@ -292,8 +289,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for ServiceDesiredState {
             OsKind::Linux(_) => {
                 let command_available = transport
                     .is_this_command_available("systemctl", r#become)
-                    .await
-                    .unwrap_or(false);
+                    .await?;
 
                 if !command_available {
                     return Err(RegentError::FailedDryRunEvaluation(

@@ -204,15 +204,16 @@ impl<Handler: Transport> AssessCompliance<Handler> for AptDesiredState {
                 // `apt-get -s -u upgrade` simulates an upgrade: every line
                 // starting with "Inst" is a package that would be installed.
                 match transport
-                    .run_command("apt-get update -y && apt-get -s -u upgrade", &Become::None)
+                    .run_command("apt-get update -y && apt-get -s -u upgrade", r#become)
                     .await
                 {
                     Ok(r) if r.return_code == 0 => {
-                        if r.stdout.lines().any(|l| l.starts_with("Inst")) {
-                            remediations.push(Remediation::Apt(AptOperation::from(
-                                AptInternalOperation::Upgrade,
-                                r#become.clone(),
-                            )));
+                        let packages = pending_upgrades(&r.stdout);
+                        if !packages.is_empty() {
+                            let mut operation =
+                                AptOperation::from(AptInternalOperation::Upgrade, r#become.clone());
+                            operation.packages = packages;
+                            remediations.push(Remediation::Apt(operation));
                         }
                     }
                     Ok(r) => {
@@ -268,6 +269,10 @@ impl<Handler: Transport> AssessCompliance<Handler> for AptDesiredState {
 pub struct AptOperation {
     pub operation: AptInternalOperation,
     r#become: Become,
+    /// `Upgrade`: the packages the assessment found upgradable (empty in
+    /// reports of regent-sdk 0.31.1 and older)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    packages: Vec<String>,
 }
 
 impl Check for AptOperation {
@@ -298,9 +303,41 @@ impl AptOperation {
             AptInternalOperation::Remove(package_name) => {
                 format!("Remove - {}", package_name)
             }
-            AptInternalOperation::Upgrade => String::from("Upgrade"),
+            AptInternalOperation::Upgrade => upgrade_display(&self.packages),
         }
     }
+
+    /// `Upgrade`: the packages the assessment found upgradable
+    pub fn packages(&self) -> &[String] {
+        &self.packages
+    }
+}
+
+const DISPLAYED_PACKAGES: usize = 20;
+
+fn upgrade_display(packages: &[String]) -> String {
+    match packages.len() {
+        0 => String::from("Upgrade"),
+        count if count <= DISPLAYED_PACKAGES => {
+            format!("Upgrade {count} package(s): {}", packages.join(", "))
+        }
+        count => format!(
+            "Upgrade {count} package(s): {} and {} more",
+            packages[..DISPLAYED_PACKAGES].join(", "),
+            count - DISPLAYED_PACKAGES
+        ),
+    }
+}
+
+/// Packages of `apt-get -s upgrade`'s output: one `Inst <package> [<current>] (<new> …)`
+/// line per package it would upgrade
+fn pending_upgrades(simulation: &str) -> Vec<String> {
+    simulation
+        .lines()
+        .filter_map(|line| line.strip_prefix("Inst "))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .map(str::to_string)
+        .collect()
 }
 
 impl<Handler: Transport> ApplyDesiredState<Handler> for AptOperation {
@@ -380,6 +417,7 @@ impl AptOperation {
         AptOperation {
             operation,
             r#become,
+            packages: Vec::new(),
         }
     }
 }
@@ -429,6 +467,36 @@ mod tests {
                 state: PackageState::Absent
             }
         );
+    }
+
+    #[test]
+    fn the_simulation_gives_the_upgradable_packages() {
+        let simulation = "NOTE: This is only a simulation!
+Reading package lists...
+Calculating upgrade...
+The following packages will be upgraded:
+  libssl3t64 openssl
+2 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.
+Inst libssl3t64 [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates [amd64])
+Inst openssl [3.0.13-0ubuntu3.4] (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates [amd64])
+Conf libssl3t64 (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates [amd64])
+Conf openssl (3.0.13-0ubuntu3.5 Ubuntu:24.04/noble-updates [amd64])
+";
+        assert_eq!(pending_upgrades(simulation), ["libssl3t64", "openssl"]);
+        assert!(pending_upgrades("0 upgraded, 0 newly installed, 0 to remove\n").is_empty());
+    }
+
+    #[test]
+    fn a_long_upgrade_list_is_cut_in_its_display() {
+        let packages: Vec<String> = (1..=25).map(|n| format!("p{n}")).collect();
+        let shown = upgrade_display(&packages);
+        assert!(shown.starts_with("Upgrade 25 package(s): p1, p2,"));
+        assert!(shown.ends_with("p20 and 5 more"));
+        assert_eq!(
+            upgrade_display(&packages[..2]),
+            "Upgrade 2 package(s): p1, p2"
+        );
+        assert_eq!(upgrade_display(&[]), "Upgrade");
     }
 
     #[test]

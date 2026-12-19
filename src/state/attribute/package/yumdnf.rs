@@ -168,14 +168,12 @@ impl<Handler: Transport> AssessCompliance<Handler> for YumDnfDesiredState {
 
         let package_manager: RedHatFlavoredPackageManager = if transport
             .is_this_command_available("dnf", &Become::None)
-            .await
-            .unwrap()
+            .await?
         {
             RedHatFlavoredPackageManager::Dnf
         } else if transport
             .is_this_command_available("yum", &Become::None)
-            .await
-            .unwrap()
+            .await?
         {
             RedHatFlavoredPackageManager::Yum
         } else {

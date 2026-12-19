@@ -375,8 +375,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for DhcpDesiredState {
         for required_command in ["dhclient", "ip", "timeout", "mktemp"] {
             let command_available = transport
                 .is_this_command_available(required_command, r#become)
-                .await
-                .unwrap_or(false);
+                .await?;
 
             if !command_available {
                 return Err(RegentError::FailedDryRunEvaluation(format!(

@@ -52,13 +52,14 @@
 //!       State: Present
 //!       Format:
 //!         Repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu jammy stable"
-//!       UpdateCache: true
+//!       CacheUpToDate: true
 //! ```
 
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -107,7 +108,7 @@ pub struct AptRepoDesiredState {
     /// Filename (without extension) for the repository file in /etc/apt/sources.list.d/
     filename: String,
     state: RepoState,
-    /// Whether to run apt-get update after adding/removing repositories
+    /// Whether to run apt-get update after the repository file is written or removed
     #[serde(default)]
     cache_up_to_date: bool,
     #[serde(default)]
@@ -265,6 +266,28 @@ impl AptRepoDesiredState {
 
 impl Check for AptRepoDesiredState {
     fn check(&self) -> Result<(), RegentError> {
+        let name = self.filename.as_str();
+        // apt silently ignores files of sources.list.d whose name has other characters
+        let valid = !name.is_empty()
+            && !name.starts_with('.')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if !valid {
+            return Err(RegentError::IncoherentDesiredState(format!(
+                "AptRepo Filename {name:?}: only letters, digits, '_', '-' and '.' are allowed, not starting with '.' (apt ignores other files)"
+            )));
+        }
+        if name.ends_with(".list") || name.ends_with(".sources") {
+            return Err(RegentError::IncoherentDesiredState(format!(
+                "AptRepo Filename {name:?}: give the name without extension, it is added from the format (.list or .sources)"
+            )));
+        }
+        if self.state == RepoState::Present && self.format.is_none() {
+            return Err(RegentError::IncoherentDesiredState(format!(
+                "AptRepo {name:?}: State Present needs a Format (Repo, or deb822 fields)"
+            )));
+        }
         Ok(())
     }
 
@@ -294,29 +317,18 @@ impl<Handler: Transport> AssessCompliance<Handler> for AptRepoDesiredState {
             self.check_host_compatibility(props)?;
         }
 
+        self.check()?;
+        let remove = |path: String| {
+            Remediation::AptRepo(AptRepoOperation::from(
+                AptRepoInternalOperation::RemoveFile { path },
+                r#become.clone(),
+            ))
+        };
         let mut remediations: Vec<Remediation> = Vec::new();
 
-        let current_content = match read_file(transport, &self.filename).await {
-            Ok(c) => c,
-            Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
-        };
-
-        match self.state {
-            RepoState::Absent => {
-                if current_content.is_some() {
-                    remediations.push(Remediation::AptRepo(AptRepoOperation::from(
-                        AptRepoInternalOperation::RemoveFile {
-                            path: self.filename.clone(),
-                        },
-                        r#become.clone(),
-                    )));
-                }
-            }
-            RepoState::Present => {
-                let format = self
-                    .format
-                    .as_ref()
-                    .expect("Format must be provided for Present state");
+        match (&self.state, &self.format) {
+            (RepoState::Present, Some(format)) => {
+                let is_legacy = matches!(format, AptRepoFormat::Legacy { repo: _ });
                 let expected_content = match format {
                     AptRepoFormat::Legacy { repo } => build_legacy_content(repo),
                     AptRepoFormat::Deb822 {
@@ -329,32 +341,37 @@ impl<Handler: Transport> AssessCompliance<Handler> for AptRepoDesiredState {
                         architectures: _,
                     } => build_deb822_content(format),
                 };
-
-                if current_content.is_some() {
-                    if let Some(current) = current_content
-                        && current.trim() != expected_content.trim()
-                    {
-                        remediations.push(Remediation::AptRepo(AptRepoOperation::from(
-                            AptRepoInternalOperation::WriteFile {
-                                path: self.filename.clone(),
-                                content: expected_content,
-                            },
-                            r#become.clone(),
-                        )));
-                    }
-                } else {
+                let path = apt_repo_file_path(&self.filename, is_legacy);
+                let current = read_file(transport, &path, r#become)
+                    .await
+                    .map_err(RegentError::FailedDryRunEvaluation)?;
+                if current.as_deref().map(str::trim) != Some(expected_content.trim()) {
                     remediations.push(Remediation::AptRepo(AptRepoOperation::from(
                         AptRepoInternalOperation::WriteFile {
-                            path: self.filename.clone(),
+                            path,
                             content: expected_content,
                         },
                         r#become.clone(),
                     )));
                 }
+                // the same repository in the other format: apt would read both
+                let other = apt_repo_file_path(&self.filename, !is_legacy);
+                if file_exists(transport, &other, r#become).await? {
+                    remediations.push(remove(other));
+                }
+            }
+            (RepoState::Present, None) => unreachable!("refused by check()"),
+            (RepoState::Absent, _) => {
+                for is_legacy in [true, false] {
+                    let path = apt_repo_file_path(&self.filename, is_legacy);
+                    if file_exists(transport, &path, r#become).await? {
+                        remediations.push(remove(path));
+                    }
+                }
             }
         }
 
-        if self.cache_up_to_date {
+        if self.cache_up_to_date && !remediations.is_empty() {
             remediations.push(Remediation::AptRepo(AptRepoOperation::from(
                 AptRepoInternalOperation::UpdateCache,
                 r#become.clone(),
@@ -452,11 +469,15 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for AptRepoOperation {
 
         let (cmd, r#become) = match &self.operation {
             AptRepoInternalOperation::WriteFile { path, content } => (
-                format!("printf '{}' > {}", escape_for_printf(content), path),
+                format!(
+                    "printf '%s' {} > {}",
+                    shell_quote(content),
+                    shell_quote(path)
+                ),
                 &self.r#become,
             ),
             AptRepoInternalOperation::RemoveFile { path } => {
-                (format!("rm -f {}", path), &self.r#become)
+                (format!("rm -f {}", shell_quote(path)), &self.r#become)
             }
             AptRepoInternalOperation::UpdateCache => ("apt-get update".to_string(), &self.r#become),
         };
@@ -474,8 +495,6 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for AptRepoOperation {
     }
 }
 
-// Not wired into the assessment yet
-#[allow(dead_code)]
 fn apt_repo_file_path(filename: &str, is_legacy: bool) -> String {
     let ext = if is_legacy { "list" } else { "sources" };
     format!("/etc/apt/sources.list.d/{}.{}", filename, ext)
@@ -534,13 +553,6 @@ fn build_deb822_content(format: &AptRepoFormat) -> String {
     lines.join("\n") + "\n"
 }
 
-fn escape_for_printf(content: &str) -> String {
-    content
-        .replace('\\', "\\\\")
-        .replace('%', "%%")
-        .replace('\n', "\\n")
-}
-
 // Not wired into the assessment yet
 #[allow(dead_code)]
 /// Ensures that repository URLs are explicitly checked during assessment.
@@ -562,9 +574,10 @@ fn extract_uris_from_deb822(content: &str) -> Option<Vec<String>> {
 async fn read_file<Handler: Transport>(
     transport: &mut Handler,
     path: &str,
+    r#become: &Become,
 ) -> Result<Option<String>, String> {
     match transport
-        .run_command(&format!("cat {}", path), &Become::None)
+        .run_command(&format!("cat {}", shell_quote(path)), r#become)
         .await
     {
         Ok(result) => {
@@ -576,6 +589,18 @@ async fn read_file<Handler: Transport>(
         }
         Err(e) => Err(format!("Failed to read {}: {:?}", path, e)),
     }
+}
+
+async fn file_exists<Handler: Transport>(
+    transport: &mut Handler,
+    path: &str,
+    r#become: &Become,
+) -> Result<bool, RegentError> {
+    let result = transport
+        .run_command(&format!("test -e {}", shell_quote(path)), r#become)
+        .await
+        .map_err(|e| RegentError::FailedDryRunEvaluation(format!("{:?}", e)))?;
+    Ok(result.return_code == 0)
 }
 
 #[cfg(test)]
@@ -622,9 +647,45 @@ mod tests {
     }
 
     #[test]
-    fn escape_for_printf_handles_special_chars() {
-        let escaped = escape_for_printf("a\nb%c\\d");
-        assert_eq!(escaped, "a\\nb%%c\\\\d");
+    fn files_go_to_sources_list_d_with_the_format_extension() {
+        assert_eq!(
+            apt_repo_file_path("docker", true),
+            "/etc/apt/sources.list.d/docker.list"
+        );
+        assert_eq!(
+            apt_repo_file_path("docker", false),
+            "/etc/apt/sources.list.d/docker.sources"
+        );
+    }
+
+    #[test]
+    fn filenames_apt_would_ignore_are_refused() {
+        for name in [
+            "",
+            ".hidden",
+            "my repo",
+            "a/b",
+            "docker.list",
+            "docker.sources",
+        ] {
+            assert!(
+                AptRepoDesiredState::absent(name, false).check().is_err(),
+                "{name:?} accepted"
+            );
+        }
+        for name in ["docker", "pgdg-17", "vendor_x.stable"] {
+            assert!(
+                AptRepoDesiredState::absent(name, false).check().is_ok(),
+                "{name:?} refused"
+            );
+        }
+    }
+
+    #[test]
+    fn present_needs_a_format() {
+        let present: AptRepoDesiredState =
+            yaml_serde::from_str("Filename: docker\nState: Present\n").unwrap();
+        assert!(present.check().is_err());
     }
 
     #[test]

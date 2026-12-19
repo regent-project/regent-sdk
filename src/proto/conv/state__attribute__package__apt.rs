@@ -20,6 +20,9 @@ impl crate::proto::convert::IntoProtoValue for AptOperation {
         m.set_become_(crate::proto::convert::IntoProtoValue::into_proto_value(
             &self.r#become,
         ));
+        for x0 in (&self.packages).iter() {
+            m.packages_mut().push(::std::clone::Clone::clone(x0));
+        }
         m
     }
 }
@@ -34,6 +37,13 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for AptOperation {
             r#become: crate::proto::convert::FromProtoValue::from_proto_value(
                 crate::proto::convert::required(p.become__opt(), "AptOperation.become_")?,
             )?,
+            packages: p
+                .packages()
+                .iter()
+                .map(|x0| -> ::std::result::Result<_, crate::proto::ProtoError> {
+                    ::std::result::Result::Ok(crate::proto::convert::string_from(x0)?)
+                })
+                .collect::<::std::result::Result<_, crate::proto::ProtoError>>()?,
         })
     }
 }
@@ -44,11 +54,13 @@ impl crate::proto::convert::ProtoSample for AptOperation {
         ::std::vec![
             Self {
                 operation: crate::proto::convert::first_sample(),
-                r#become: crate::proto::convert::first_sample()
+                r#become: crate::proto::convert::first_sample(),
+                packages: ::std::vec![::std::string::String::from("sample")]
             },
             Self {
                 operation: crate::proto::convert::first_sample(),
-                r#become: crate::proto::convert::first_sample()
+                r#become: crate::proto::convert::first_sample(),
+                packages: ::std::vec::Vec::new()
             }
         ]
     }

@@ -278,7 +278,8 @@
       "repr": "message",
       "fields": {
         "become_": 2,
-        "operation": 1
+        "operation": 1,
+        "packages": 3
       },
       "retired": {}
     },

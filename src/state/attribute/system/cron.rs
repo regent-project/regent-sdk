@@ -350,8 +350,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for CronDesiredState {
             CronTarget::Crontab(_) => {
                 if !transport
                     .is_this_command_available("crontab", r#become)
-                    .await
-                    .unwrap()
+                    .await?
                 {
                     return Err(RegentError::FailedDryRunEvaluation(
                         "crontab not available on this host".to_string(),
@@ -363,7 +362,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for CronDesiredState {
             }
         }
 
-        let content = match get_cron_content(transport, &self.target).await {
+        let content = match get_cron_content(transport, &self.target, r#become).await {
             Ok(c) => c,
             Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
         };
@@ -666,6 +665,7 @@ async fn rewrite_user_crontab<Handler: Transport>(
 async fn get_cron_content<Handler: Transport>(
     transport: &mut Handler,
     target: &CronTarget,
+    r#become: &Become,
 ) -> Result<String, String> {
     match target {
         CronTarget::Crontab(potential_user) => {
@@ -674,7 +674,7 @@ async fn get_cron_content<Handler: Transport>(
                 None => "crontab -l".to_string(),
             };
             let result = transport
-                .run_command(&cmd, &Become::None)
+                .run_command(&cmd, r#become)
                 .await
                 .map_err(|e| format!("Failed to read crontab: {:?}", e))?;
             // rc=1 means "no crontab for user" — treat as empty
@@ -686,7 +686,7 @@ async fn get_cron_content<Handler: Transport>(
         }
         CronTarget::CronDFile(_user, filename) => {
             let result = transport
-                .run_command(&format!("cat /etc/cron.d/{}", filename), &Become::None)
+                .run_command(&format!("cat /etc/cron.d/{}", filename), r#become)
                 .await
                 .map_err(|e| format!("Failed to read cron file: {:?}", e))?;
             Ok(if result.return_code == 0 {

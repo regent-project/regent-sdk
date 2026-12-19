@@ -252,6 +252,7 @@ message AptInternalOperation {
 message AptOperation {
   AptInternalOperation operation = 1;
   Become become_ = 2;
+  repeated string packages = 3;
 }
 
 // crate::state::attribute::package::apt_repo::AptRepoInternalOperation

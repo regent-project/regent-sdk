@@ -422,6 +422,7 @@ impl OllamaDesiredState {
     async fn configuration_operations<Handler: Transport>(
         &self,
         transport: &mut Handler,
+        r#become: &Become,
     ) -> Result<Result<Vec<OllamaInternalOperation>, String>, RegentError> {
         let mut operations = Vec::new();
         // Models are listed before the remediations run: through the address
@@ -475,7 +476,7 @@ impl OllamaDesiredState {
             let current = query(
                 transport,
                 &quoted_command(&["cat", OVERRIDE_FILE]),
-                &Become::None,
+                r#become,
             )
             .await?;
             let current_content = if current.return_code == 0 {
@@ -598,7 +599,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for OllamaDesiredState {
                     version: _version,
                 },
                 Some(_),
-            ) => match self.configuration_operations(transport).await? {
+            ) => match self.configuration_operations(transport, r#become).await? {
                 Ok(operations) => operations,
                 Err(reason) => {
                     return Ok(AttributeComplianceAssessment::NonCompliantFatal(reason));

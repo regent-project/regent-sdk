@@ -13,6 +13,7 @@ use crate::hosts::privilege::Credentials;
 #[cfg(unix)]
 use crate::hosts::raw::{PtySize, RawEnd};
 use crate::hosts::transports::Transport;
+use crate::hosts::transports::command_availability;
 use crate::secrets::SecretProvider;
 use std::process::Stdio;
 #[cfg(unix)]
@@ -106,16 +107,8 @@ impl Transport for LocalTransport {
             .await;
 
         match check_cmd_result {
-            Ok(cmd_result) => {
-                if cmd_result.return_code == 0 {
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            }
-            Err(e) => {
-                return Err(RegentError::FailureToRunCommand(format!("{:?}", e)));
-            }
+            Ok(cmd_result) => command_availability(command, &cmd_result),
+            Err(e) => Err(RegentError::FailureToRunCommand(format!("{:?}", e))),
         }
     }
 

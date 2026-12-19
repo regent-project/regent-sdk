@@ -35,6 +35,7 @@ use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
 use crate::hosts::raw::{INTERRUPT, PtySize, RawEnd, RawExit, TERM};
 use crate::hosts::transports::Transport;
+use crate::hosts::transports::command_availability;
 use crate::hosts::transports::final_command;
 use crate::hosts::transports::localhost::WhichUser;
 use crate::hosts::transports::shell_quote;
@@ -433,7 +434,7 @@ impl Transport for SshoqTransport {
         let check_cmd_result = self.run_command(check_cmd_content.as_str(), r#become).await;
 
         match check_cmd_result {
-            Ok(cmd_result) => Ok(cmd_result.return_code == 0),
+            Ok(cmd_result) => command_availability(command, &cmd_result),
             Err(e) => Err(RegentError::FailureToRunCommand(format!("{:?}", e))),
         }
     }

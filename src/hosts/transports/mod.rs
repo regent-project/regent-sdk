@@ -557,12 +557,14 @@ fn sudo_via_askpass(
     // - in this file, use printf to output actual password
     // - this file is given 700 permissions
     // - runs sudo/sudo-rs with SUDO_ASKPASS env var set
-    // - avoid GUI prompts wiht "-n" option for sudo and "unset DISPLAY WAYLAND_DISPLAY"
+    // - avoid GUI prompts with "unset DISPLAY WAYLAND_DISPLAY"; no "-n": sudo would refuse
+    //   before asking the askpass helper ("a password is required"), unless sudoers sets
+    //   noninteractive_auth
     let inner = format!(
         "ASKPASS_HELPER=$(mktemp) && trap 'rm -f \"$ASKPASS_HELPER\"' EXIT && \
 printf '#!/bin/sh\\nprintf %%s \"${var}\"\\n' > \"$ASKPASS_HELPER\" && chmod 700 \"$ASKPASS_HELPER\" && \
 unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR && \
-{var}={pw} SUDO_ASKPASS=\"$ASKPASS_HELPER\" SUDO_FORCE_ASKPASS=1 {sudo} -n -A {user_flag}sh -c {cmd}",
+{var}={pw} SUDO_ASKPASS=\"$ASKPASS_HELPER\" SUDO_FORCE_ASKPASS=1 {sudo} -A {user_flag}sh -c {cmd}",
         var = "REGENT_SUDO_PASSWORD", // temporary environment variable used to pass password to sudo (avoids insecure "echo $PASSWORD | sudo -S ...")
         pw = shell_quote(password),
         sudo = sudo_binary,
@@ -571,6 +573,28 @@ unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR && \
     );
 
     format!("sh -c {} 2>&1", shell_quote(&inner))
+}
+
+/// Reads the result of `command -v <command>`: missing when it fails silently;
+/// any message means the check itself could not run (e.g. sudo refused), which
+/// must not be reported as a missing command.
+pub(crate) fn command_availability(
+    command: &str,
+    result: &CommandResult,
+) -> Result<bool, RegentError> {
+    if result.return_code == 0 {
+        return Ok(true);
+    }
+    let output = format!("{}{}", result.stdout, result.stderr);
+    let output = output.trim();
+    if output.is_empty() {
+        Ok(false)
+    } else {
+        Err(RegentError::FailureToRunCommand(format!(
+            "could not check whether {command} is available (exit {}): {output}",
+            result.return_code
+        )))
+    }
 }
 
 pub fn final_command(cmd: &str, r#become: &Become, user: &WhichUser) -> String {
@@ -610,5 +634,41 @@ pub fn final_command(cmd: &str, r#become: &Become, user: &WhichUser) -> String {
                 ),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(return_code: i64, stdout: &str, stderr: &str) -> CommandResult {
+        CommandResult {
+            return_code,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_found_command_is_available() {
+        let found = result(0, "/usr/bin/systemctl\n", "");
+        assert!(command_availability("systemctl", &found).unwrap());
+    }
+
+    #[test]
+    fn a_silent_failure_means_the_command_is_missing() {
+        let missing = result(1, "", "");
+        assert!(!command_availability("systemctl", &missing).unwrap());
+    }
+
+    #[test]
+    fn a_refused_sudo_is_an_error_carrying_its_message() {
+        let refused = result(1, "sudo: interactive authentication is required\n", "");
+        let error = command_availability("systemctl", &refused).unwrap_err();
+        let RegentError::FailureToRunCommand(details) = error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert!(details.contains("sudo: interactive authentication is required"));
+        assert!(details.contains("systemctl"));
     }
 }

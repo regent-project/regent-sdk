@@ -1411,8 +1411,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for PodmanDesiredState {
 
         let command_available = transport
             .is_this_command_available("podman", r#become)
-            .await
-            .unwrap_or(false);
+            .await?;
         if !command_available {
             return Err(RegentError::FailedDryRunEvaluation(
                 "Podman CLI (podman) is not available on this host".to_string(),

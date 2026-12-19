@@ -354,7 +354,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for OnnxDesiredState {
 
         match self {
             OnnxDesiredState::Absent { python } => {
-                let installed_version = probe_onnx_version(transport, python).await?;
+                let installed_version = probe_onnx_version(transport, python, r#become).await?;
                 if installed_version.is_some() {
                     remediations.push(Remediation::Onnx(OnnxOperation::from(
                         OnnxInternalOperation::RemoveRuntime {
@@ -366,7 +366,8 @@ impl<Handler: Transport> AssessCompliance<Handler> for OnnxDesiredState {
             }
             OnnxDesiredState::Present { runtime } => {
                 // 1. Wheel presence and version (the managed component)
-                let installed_version = probe_onnx_version(transport, &runtime.python).await?;
+                let installed_version =
+                    probe_onnx_version(transport, &runtime.python, r#become).await?;
                 let version_ok = match (&installed_version, &runtime.version) {
                     (Some(_), None) => true,
                     (Some(installed), Some(expected)) => installed == expected,
@@ -386,7 +387,8 @@ impl<Handler: Transport> AssessCompliance<Handler> for OnnxDesiredState {
                 // 2. Execution providers (assertions: consequences of the
                 //    wheel build and the driver stack, not remediable here)
                 if let Some(expected_providers) = &runtime.providers {
-                    let available = probe_available_providers(transport, &runtime.python).await?;
+                    let available =
+                        probe_available_providers(transport, &runtime.python, r#become).await?;
                     if let Some(available) = available {
                         let missing: Vec<String> = expected_providers
                             .iter()
@@ -451,7 +453,7 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for OnnxOperation {
                         result.stderr.trim()
                     )));
                 }
-                match probe_onnx_version(transport, python).await? {
+                match probe_onnx_version(transport, python, &self.r#become).await? {
                     Some(_) => Ok(InternalOperationOutcome::Success(None)),
                     None => Ok(InternalOperationOutcome::Failure(
                         "onnxruntime install succeeded but the module still fails to import"
@@ -472,7 +474,10 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for OnnxOperation {
                         result.stderr.trim()
                     )));
                 }
-                if probe_onnx_version(transport, python).await?.is_some() {
+                if probe_onnx_version(transport, python, &self.r#become)
+                    .await?
+                    .is_some()
+                {
                     Ok(InternalOperationOutcome::Failure(
                         "onnxruntime removal succeeded but the module still imports".to_string(),
                     ))
@@ -528,13 +533,14 @@ fn build_remove_command(python: &str) -> String {
 async fn probe_onnx_version<Handler: Transport>(
     transport: &mut Handler,
     python: &str,
+    r#become: &Become,
 ) -> Result<Option<String>, RegentError> {
     let cmd = format!(
         "{python} -c 'import onnxruntime; print(onnxruntime.__version__)' 2>/dev/null",
         python = shell_quote(python)
     );
     let result = transport
-        .run_command(&cmd, &Become::None)
+        .run_command(&cmd, r#become)
         .await
         .map_err(|e| RegentError::FailedDryRunEvaluation(format!("{:?}", e)))?;
     let version = result.stdout.trim();
@@ -550,13 +556,14 @@ async fn probe_onnx_version<Handler: Transport>(
 async fn probe_available_providers<Handler: Transport>(
     transport: &mut Handler,
     python: &str,
+    r#become: &Become,
 ) -> Result<Option<Vec<String>>, RegentError> {
     let cmd = format!(
         "{python} -c 'import onnxruntime; print(\"\\n\".join(onnxruntime.get_available_providers()))' 2>/dev/null",
         python = shell_quote(python)
     );
     let result = transport
-        .run_command(&cmd, &Become::None)
+        .run_command(&cmd, r#become)
         .await
         .map_err(|e| RegentError::FailedDryRunEvaluation(format!("{:?}", e)))?;
     if result.return_code != 0 {

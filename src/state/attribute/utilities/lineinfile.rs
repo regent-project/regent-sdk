@@ -329,17 +329,13 @@ impl<Handler: Transport> AssessCompliance<Handler> for LineInFileDesiredState {
                 None => (false, Access::Lines(Vec::new())),
             }
         } else {
-            if !transport
-                .is_this_command_available("sed", r#become)
-                .await
-                .unwrap()
-            {
+            if !transport.is_this_command_available("sed", r#become).await? {
                 return Err(RegentError::FailedDryRunEvaluation(
                     "sed is not available on this host".to_string(),
                 ));
             }
             let exists = transport
-                .run_command(&format!("test -f {}", self.file_path), &Become::None)
+                .run_command(&format!("test -f {}", self.file_path), r#become)
                 .await
                 .unwrap()
                 .return_code
@@ -439,8 +435,14 @@ async fn assess_absence<Handler: Transport>(
                 .clone()
                 .inner_raw(optional_secret_provider)
                 .await?;
-            let matches =
-                grep_exact_line(transport, &content_to_search, &block.file_path, access).await;
+            let matches = grep_exact_line(
+                transport,
+                &content_to_search,
+                &block.file_path,
+                access,
+                r#become,
+            )
+            .await;
             if matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
@@ -457,7 +459,8 @@ async fn assess_absence<Handler: Transport>(
             ))
         }
         Line::Regexp(regexp) => {
-            let matches = grep_lines(transport, regexp, &block.file_path, false, access).await;
+            let matches =
+                grep_lines(transport, regexp, &block.file_path, false, access, r#become).await;
             if matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
@@ -477,7 +480,8 @@ async fn assess_absence<Handler: Transport>(
             regexp,
             content_to_insert: _,
         } => {
-            let matches = grep_lines(transport, regexp, &block.file_path, false, access).await;
+            let matches =
+                grep_lines(transport, regexp, &block.file_path, false, access, r#become).await;
             if matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
@@ -494,8 +498,15 @@ async fn assess_absence<Handler: Transport>(
             ))
         }
         Line::SearchString(search_string) => {
-            let matches =
-                grep_lines(transport, search_string, &block.file_path, false, access).await;
+            let matches = grep_lines(
+                transport,
+                search_string,
+                &block.file_path,
+                false,
+                access,
+                r#become,
+            )
+            .await;
             if matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
@@ -529,14 +540,21 @@ async fn assess_presence<Handler: Transport>(
                 .clone()
                 .inner_raw(optional_secret_provider)
                 .await?;
-            let matches =
-                grep_exact_line(transport, &content_to_search, &block.file_path, access).await;
+            let matches = grep_exact_line(
+                transport,
+                &content_to_search,
+                &block.file_path,
+                access,
+                r#become,
+            )
+            .await;
             if !matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
         }
         Line::Regexp(regexp) => {
-            let matches = grep_lines(transport, regexp, &block.file_path, false, access).await;
+            let matches =
+                grep_lines(transport, regexp, &block.file_path, false, access, r#become).await;
             if !matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
@@ -545,7 +563,8 @@ async fn assess_presence<Handler: Transport>(
             regexp,
             content_to_insert,
         } => {
-            let matches = grep_lines(transport, regexp, &block.file_path, false, access).await;
+            let matches =
+                grep_lines(transport, regexp, &block.file_path, false, access, r#become).await;
             if !matches.is_empty() {
                 let target = if firstmatch {
                     *matches.first().unwrap()
@@ -568,7 +587,8 @@ async fn assess_presence<Handler: Transport>(
             }
         }
         Line::SearchString(search_string) => {
-            let matches = grep_exact_line(transport, search_string, &block.file_path, access).await;
+            let matches =
+                grep_exact_line(transport, search_string, &block.file_path, access, r#become).await;
             if !matches.is_empty() {
                 return Ok(AttributeComplianceAssessment::Compliant);
             }
@@ -593,8 +613,15 @@ async fn assess_presence<Handler: Transport>(
                         line_content: line_content.clone(),
                     },
                     _ => {
-                        let matches =
-                            grep_lines(transport, pattern, &block.file_path, false, access).await;
+                        let matches = grep_lines(
+                            transport,
+                            pattern,
+                            &block.file_path,
+                            false,
+                            access,
+                            r#become,
+                        )
+                        .await;
                         if matches.is_empty() {
                             LineInFileInternalOperation::InsertBottom {
                                 line_content: line_content.clone(),
@@ -617,8 +644,15 @@ async fn assess_presence<Handler: Transport>(
                         line_content: line_content.clone(),
                     },
                     _ => {
-                        let matches =
-                            grep_lines(transport, pattern, &block.file_path, false, access).await;
+                        let matches = grep_lines(
+                            transport,
+                            pattern,
+                            &block.file_path,
+                            false,
+                            access,
+                            r#become,
+                        )
+                        .await;
                         if matches.is_empty() {
                             LineInFileInternalOperation::InsertBottom {
                                 line_content: line_content.clone(),
@@ -716,6 +750,7 @@ async fn grep_lines<Handler: Transport>(
     file_path: &str,
     fixed: bool,
     access: &Access,
+    r#become: &Become,
 ) -> Vec<u64> {
     if let Access::Lines(lines) = access {
         return matching_lines(lines, pattern, fixed);
@@ -724,7 +759,7 @@ async fn grep_lines<Handler: Transport>(
     let result = transport
         .run_command(
             &format!("grep {} -e {} -- {}", flag, shell_quote(pattern), file_path),
-            &Become::None,
+            r#become,
         )
         .await
         .unwrap();
@@ -743,6 +778,7 @@ async fn grep_exact_line<Handler: Transport>(
     line: &str,
     file_path: &str,
     access: &Access,
+    r#become: &Become,
 ) -> Vec<u64> {
     if let Access::Lines(lines) = access {
         return lines
@@ -755,7 +791,7 @@ async fn grep_exact_line<Handler: Transport>(
     let result = transport
         .run_command(
             &format!("grep -nxF -e {} -- {}", shell_quote(line), file_path),
-            &Become::None,
+            r#become,
         )
         .await
         .unwrap();
@@ -1600,28 +1636,65 @@ mod tests {
         let mut handler = LocalTransport::from(WhichUser::CurrentUser);
         let dash = "-A INPUT -m conntrack --ctstate INVALID -j DROP";
         assert_eq!(
-            grep_exact_line(&mut handler, dash, path, &Access::Shell).await,
+            grep_exact_line(&mut handler, dash, path, &Access::Shell, &Become::None).await,
             [2]
         );
         assert_eq!(
-            grep_exact_line(&mut handler, "echo 'it''s'", path, &Access::Shell).await,
+            grep_exact_line(
+                &mut handler,
+                "echo 'it''s'",
+                path,
+                &Access::Shell,
+                &Become::None
+            )
+            .await,
             [3]
         );
         assert!(
-            grep_exact_line(&mut handler, "-A INPUT", path, &Access::Shell)
-                .await
-                .is_empty()
+            grep_exact_line(
+                &mut handler,
+                "-A INPUT",
+                path,
+                &Access::Shell,
+                &Become::None
+            )
+            .await
+            .is_empty()
         );
         assert_eq!(
-            grep_lines(&mut handler, "-A INPUT", path, true, &Access::Shell).await,
+            grep_lines(
+                &mut handler,
+                "-A INPUT",
+                path,
+                true,
+                &Access::Shell,
+                &Become::None
+            )
+            .await,
             [2]
         );
         assert_eq!(
-            grep_lines(&mut handler, "^-A .*DROP$", path, false, &Access::Shell).await,
+            grep_lines(
+                &mut handler,
+                "^-A .*DROP$",
+                path,
+                false,
+                &Access::Shell,
+                &Become::None
+            )
+            .await,
             [2]
         );
         assert_eq!(
-            grep_lines(&mut handler, "'it'", path, true, &Access::Shell).await,
+            grep_lines(
+                &mut handler,
+                "'it'",
+                path,
+                true,
+                &Access::Shell,
+                &Become::None
+            )
+            .await,
             [3]
         );
         std::fs::remove_dir_all(&dir).unwrap();

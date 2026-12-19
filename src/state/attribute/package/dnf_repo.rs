@@ -303,7 +303,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for DnfRepoDesiredState {
         let file_name = self.repo_filename();
         let file_path = format!("/etc/yum.repos.d/{}.repo", file_name);
 
-        let current_content = match read_file(transport, &file_path).await {
+        let current_content = match read_file(transport, &file_path, r#become).await {
             Ok(c) => c,
             Err(e) => return Err(RegentError::FailedDryRunEvaluation(e)),
         };
@@ -660,9 +660,10 @@ fn build_remove_cmd(file_name: &str, repo_name: &str) -> String {
 async fn read_file<Handler: Transport>(
     transport: &mut Handler,
     path: &str,
+    r#become: &Become,
 ) -> Result<Option<String>, String> {
     match transport
-        .run_command(&format!("cat {}", path), &Become::None)
+        .run_command(&format!("cat {}", path), r#become)
         .await
     {
         Ok(result) => {

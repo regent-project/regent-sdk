@@ -174,10 +174,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for StorageDesiredState {
         }
 
         // Verify that `df` is available on the host
-        let df_available = transport
-            .is_this_command_available("df", r#become)
-            .await
-            .unwrap_or(false);
+        let df_available = transport.is_this_command_available("df", r#become).await?;
 
         if !df_available {
             return Err(RegentError::FailedDryRunEvaluation(

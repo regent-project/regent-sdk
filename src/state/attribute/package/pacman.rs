@@ -167,8 +167,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for PacmanDesiredState {
 
         if !transport
             .is_this_command_available("pacman", &Become::None)
-            .await
-            .unwrap()
+            .await?
         {
             return Err(RegentError::FailedDryRunEvaluation(
                 "Pacman not working on this host".to_string(),

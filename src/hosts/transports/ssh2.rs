@@ -26,6 +26,7 @@ use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
 use crate::hosts::raw::{INTERRUPT, PtySize, RawEnd, RawExit, TERM};
 use crate::hosts::transports::Transport;
+use crate::hosts::transports::command_availability;
 use crate::hosts::transports::final_command;
 use crate::hosts::transports::localhost::WhichUser;
 // use crate::secrets::SecretProvider;
@@ -356,16 +357,8 @@ impl Transport for Ssh2Transport {
         let check_cmd_result = self.run_command(check_cmd_content.as_str(), r#become).await;
 
         match check_cmd_result {
-            Ok(cmd_result) => {
-                if cmd_result.return_code == 0 {
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            }
-            Err(e) => {
-                return Err(RegentError::FailureToRunCommand(format!("{:?}", e)));
-            }
+            Ok(cmd_result) => command_availability(command, &cmd_result),
+            Err(e) => Err(RegentError::FailureToRunCommand(format!("{:?}", e))),
         }
     }
 
