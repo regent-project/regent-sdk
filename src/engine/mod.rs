@@ -197,7 +197,7 @@ impl<'de> Deserialize<'de> for EngineState {
                     "Ansible" => EngineState::Ansible(map.next_value()?),
                     "AnsibleModule" => EngineState::AnsibleModule(map.next_value()?),
                     "Attributes" => EngineState::Embedded(DesiredState {
-                        steps: map.next_value()?,
+                        attributes: map.next_value()?,
                     }),
                     other => {
                         return Err(de::Error::unknown_variant(other, VARIANTS));

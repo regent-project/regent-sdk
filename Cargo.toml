@@ -1,6 +1,6 @@
 [package]
 name        = "regent-sdk"
-version     = "0.32.0"
+version     = "0.33.0"
 edition     = "2024"
 authors     = ["Romain SUZANNE <romzorus591@gmail.com>"]
 repository  = "https://github.com/regent-project/regent-sdk"
@@ -95,12 +95,30 @@ name = "ollama_inference_server_yaml_api"
 path = "examples/ai_inference/ollama_inference_server_yaml_api.rs"
 
 [[example]]
-name = "actions_rust_api"
-path = "examples/basics/actions_rust_api.rs"
+name = "hung_app_rust_api"
+path = "examples/runbooks/hung_app_rust_api.rs"
 
 [[example]]
-name = "actions_yaml_api"
-path = "examples/basics/actions_yaml_api.rs"
+name = "hung_app_yaml_api"
+path = "examples/runbooks/hung_app_yaml_api.rs"
+
+[[example]]
+name = "iis_app_rust_api"
+path = "examples/runbooks/iis_app_rust_api.rs"
+required-features = ["windows"]
+
+[[example]]
+name = "iis_app_yaml_api"
+path = "examples/runbooks/iis_app_yaml_api.rs"
+required-features = ["windows"]
+
+[[example]]
+name = "run_runbook_rust_api"
+path = "examples/runbooks/run_runbook_rust_api.rs"
+
+[[example]]
+name = "run_runbook_yaml_api"
+path = "examples/runbooks/run_runbook_yaml_api.rs"
 
 [[example]]
 name = "basic_check_rust_api"

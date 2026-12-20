@@ -58,7 +58,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
@@ -143,6 +143,8 @@ impl Timeout for AptRepoDesiredState {
         Duration::from_secs(3)
     }
 }
+
+impl RetryDelay for AptRepoDesiredState {}
 
 impl AptRepoDesiredState {
     pub fn legacy_format(

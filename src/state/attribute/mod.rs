@@ -4,10 +4,12 @@ pub mod gpu;
 pub mod network;
 pub mod observability;
 pub mod package;
+pub mod probe;
 pub mod shared;
 pub mod shell;
 pub mod system;
 pub mod utilities;
+pub mod windows;
 
 use std::time::Duration;
 
@@ -45,6 +47,7 @@ impl Default for AttributeTimeout {
 use crate::hosts::facts::HostFacts;
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::privilege::Become;
+use crate::runbook::{RunbookCall, RunbookOperation};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::ai::ollama::OllamaDesiredState;
@@ -81,8 +84,10 @@ use crate::state::attribute::package::dnf_repo::DnfRepoDesiredState;
 use crate::state::attribute::package::dnf_repo::DnfRepoOperation;
 use crate::state::attribute::package::yumdnf::YumDnfDesiredState;
 use crate::state::attribute::package::yumdnf::YumDnfOperation;
+use crate::state::attribute::probe::group::ProbeGroup;
+use crate::state::attribute::probe::liveness::OnFailure;
+use crate::state::attribute::probe::{CommandProbe, HttpProbe, TcpProbe};
 use crate::state::attribute::shell::command::CommandOperation;
-use crate::state::attribute::shell::exec::ExecDesiredState;
 use crate::state::attribute::system::cron::CronDesiredState;
 use crate::state::attribute::system::cron::CronOperation;
 use crate::state::attribute::system::group::GroupDesiredState;
@@ -103,17 +108,22 @@ use crate::state::attribute::utilities::ping::PingDesiredState;
 use crate::state::attribute::utilities::ping::PingOperation;
 use crate::state::attribute::utilities::template::TemplateDesiredState;
 use crate::state::attribute::utilities::template::TemplateOperation;
+use crate::state::attribute::windows::feature::{
+    WindowsFeatureDesiredState, WindowsFeatureOperation,
+};
+use crate::state::attribute::windows::iis_app_pool::{IisAppPoolDesiredState, IisAppPoolOperation};
+use crate::state::attribute::windows::iis_site::{IisSiteDesiredState, IisSiteOperation};
 use crate::state::compliance::AttributeComplianceAssessment;
 use crate::state::compliance::AttributeComplianceResult;
 use crate::state::compliance::AttributeComplianceStatus;
 use crate::{
-    hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout},
+    hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout},
     hosts::transports::Transport,
     state::attribute::package::pacman::{PacmanDesiredState, PacmanOperation},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Attribute {
     pub name: Option<String>,
@@ -123,6 +133,49 @@ pub struct Attribute {
     #[serde(with = "humantime_serde")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     timeout: Option<Duration>,
+    /// Extra assessments while non-compliant, before deciding (first
+    /// assessment and re-check alike), like Ansible's `retries`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    retries: u32,
+    /// Wait between two assessments of `retries` (default: the attribute
+    /// detail's own, see [`RetryDelay`]).
+    #[serde(
+        default,
+        with = "humantime_serde",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
+    delay: Option<Duration>,
+    /// Assess again after a remediation (default `true`): the remediation
+    /// counts as done only when the re-check finds the attribute compliant.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    recheck: bool,
+    /// What remediates it instead of its built-in remediation:
+    /// `Remediate: !Runbook { Name, Inputs }`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remediate: Option<Remediate>,
+    /// Failed remediations in a row after which an Apply stops remediating
+    /// it (default 3, `0` = no limit; see [`crate::runbook::history`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remediation_limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Remediate {
+    Runbook(RunbookCall),
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 impl Attribute {
@@ -137,7 +190,136 @@ impl Attribute {
             detail,
             name,
             timeout,
+            retries: 0,
+            delay: None,
+            recheck: true,
+            remediate: None,
+            remediation_limit: None,
         }
+    }
+
+    /// Remediate it with a runbook instead of its built-in remediation.
+    pub fn with_runbook(mut self, call: RunbookCall) -> Self {
+        self.remediate = Some(Remediate::Runbook(call));
+        self
+    }
+
+    pub fn with_remediation_limit(mut self, limit: u32) -> Self {
+        self.remediation_limit = Some(limit);
+        self
+    }
+
+    pub fn remediation_limit(&self) -> u32 {
+        self.remediation_limit
+            .unwrap_or(crate::runbook::history::DEFAULT_REMEDIATION_LIMIT)
+    }
+
+    /// The runbook remediating it, if any.
+    pub fn runbook(&self) -> Option<&RunbookCall> {
+        match &self.remediate {
+            Some(Remediate::Runbook(call)) => Some(call),
+            None => None,
+        }
+    }
+
+    /// Every runbook it may run: `Remediate`'s, then its `Liveness`'s
+    /// `OnFailure: !Runbook` (unless `Remediate` takes every remediation).
+    pub fn runbook_calls(&self) -> Vec<&RunbookCall> {
+        if let Some(call) = self.runbook() {
+            return vec![call];
+        }
+        let liveness = match &self.detail {
+            AttributeDetail::Service(service) => service.liveness(),
+            AttributeDetail::IisAppPool(pool) => pool.liveness.as_ref(),
+            _ => None,
+        };
+        match liveness.map(|liveness| liveness.on_failure()) {
+            Some(OnFailure::Runbook(call)) => vec![call],
+            _ => Vec::new(),
+        }
+    }
+
+    /// How its remediation failures are counted: its `Name`, else
+    /// `#<index>`.
+    pub fn history_key(&self, index: usize) -> String {
+        match &self.name {
+            Some(name) => name.clone(),
+            None => format!("#{index}"),
+        }
+    }
+
+    /// The earlier attributes (by `Name`) it reloads or restarts after
+    /// (`RestartOn` / `ReloadOn`).
+    pub fn subscriptions(&self) -> Vec<&String> {
+        match &self.detail {
+            AttributeDetail::Service(service) => service.subscriptions().collect(),
+            AttributeDetail::IisAppPool(pool) => pool.subscriptions().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The remediation due because `changed` attributes were remediated
+    /// earlier in this Apply, with the names behind it.
+    pub fn triggered(&self, changed: &[String]) -> Option<(Remediation, Vec<String>)> {
+        match &self.detail {
+            AttributeDetail::Service(service) => {
+                service.triggered(changed).map(|(operation, by)| {
+                    (
+                        Remediation::Service(ServiceOperation::new(
+                            operation,
+                            self.r#become.clone(),
+                        )),
+                        by,
+                    )
+                })
+            }
+            AttributeDetail::IisAppPool(pool) => pool.triggered(changed).map(|(operation, by)| {
+                (
+                    Remediation::IisAppPool(IisAppPoolOperation::new(operation)),
+                    by,
+                )
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn retries(&self) -> u32 {
+        self.retries
+    }
+
+    pub fn delay(&self) -> Duration {
+        match self.delay {
+            Some(delay) => delay,
+            None => self.detail.default_delay(),
+        }
+    }
+
+    pub fn rechecks(&self) -> bool {
+        self.recheck
+    }
+
+    /// A check (`HttpCheck`, `TcpCheck`, `CommandCheck`, `ProbeCheck`): no built-in
+    /// remediation, so an Apply leaves it non-compliant rather than failed.
+    pub fn is_check(&self) -> bool {
+        self.remediate.is_none()
+            && matches!(
+                self.detail,
+                AttributeDetail::HttpCheck(_)
+                    | AttributeDetail::TcpCheck(_)
+                    | AttributeDetail::CommandCheck(_)
+                    | AttributeDetail::ProbeCheck(_)
+            )
+    }
+
+    pub fn with_retries(mut self, retries: u32, delay: Option<Duration>) -> Self {
+        self.retries = retries;
+        self.delay = delay;
+        self
+    }
+
+    pub fn with_recheck(mut self, recheck: bool) -> Self {
+        self.recheck = recheck;
+        self
     }
 
     pub fn name(&self) -> String {
@@ -152,7 +334,10 @@ impl Attribute {
                 AttributeDetail::Dhcp(_) => "Dhcp".to_string(),
                 AttributeDetail::Pacman(_) => "Pacman".to_string(),
                 AttributeDetail::Service(_) => "Service".to_string(),
-                AttributeDetail::Exec(_) => "Exec".to_string(),
+                AttributeDetail::HttpCheck(_) => "HttpCheck".to_string(),
+                AttributeDetail::TcpCheck(_) => "TcpCheck".to_string(),
+                AttributeDetail::CommandCheck(_) => "CommandCheck".to_string(),
+                AttributeDetail::ProbeCheck(_) => "ProbeCheck".to_string(),
                 AttributeDetail::LineInFile(_) => "LineInFile".to_string(),
                 AttributeDetail::Ping(_) => "Ping".to_string(),
                 AttributeDetail::Debug(_) => "Debug".to_string(),
@@ -176,6 +361,9 @@ impl Attribute {
                 AttributeDetail::NodeExporter(_) => "NodeExporter".to_string(),
                 AttributeDetail::OtelCollector(_) => "OtelCollector".to_string(),
                 AttributeDetail::Alloy(_) => "Alloy".to_string(),
+                AttributeDetail::IisAppPool(_) => "IisAppPool".to_string(),
+                AttributeDetail::IisSite(_) => "IisSite".to_string(),
+                AttributeDetail::WindowsFeature(_) => "WindowsFeature".to_string(),
             },
         }
     }
@@ -229,7 +417,8 @@ impl Attribute {
         host_facts: &Option<HostFacts>,
         optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
-        self.detail
+        let assessment = self
+            .detail
             .assess(
                 transport,
                 host_facts,
@@ -237,7 +426,49 @@ impl Attribute {
                 optional_secret_provider,
                 self.timeout(),
             )
-            .await
+            .await;
+        let Some(call) = self.runbook() else {
+            return match assessment {
+                Ok(AttributeComplianceAssessment::NonCompliant(remediations)) => {
+                    RemediationsList::from(
+                        remediations
+                            .into_inner()
+                            .into_iter()
+                            .map(|remediation| match remediation {
+                                Remediation::Runbook(mut operation)
+                                    if operation.attribute.is_empty() =>
+                                {
+                                    operation.attribute = self.name();
+                                    Remediation::Runbook(operation)
+                                }
+                                other => other,
+                            })
+                            .collect(),
+                    )
+                    .map(AttributeComplianceAssessment::NonCompliant)
+                }
+                other => other,
+            };
+        };
+        let check_output = match assessment {
+            Ok(AttributeComplianceAssessment::NonCompliantFatal(details)) => details,
+            Ok(AttributeComplianceAssessment::NonCompliant(remediations)) => format!(
+                "would {}",
+                remediations
+                    .iter()
+                    .map(|remediation| remediation.display())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            other => return other,
+        };
+        RemediationsList::from(vec![Remediation::Runbook(RunbookOperation {
+            runbook: call.name.clone(),
+            inputs: call.inputs.clone(),
+            attribute: self.name(),
+            check_output: Some(check_output),
+        })])
+        .map(AttributeComplianceAssessment::NonCompliant)
     }
 
     pub async fn apply_desired_state<Handler: Transport>(
@@ -296,9 +527,28 @@ impl Attribute {
         Attribute::from(AttributeDetail::YumDnf(details), r#become, name, None)
     }
 
-    /// A guarded command (see [`ExecDesiredState`]).
-    pub fn exec(details: ExecDesiredState, r#become: Become, name: Option<String>) -> Attribute {
-        Attribute::from(AttributeDetail::Exec(details), r#become, name, None)
+    /// A probe as an attribute, without built-in remediation (see [`probe::check`]).
+    pub fn http_check(details: HttpProbe, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::HttpCheck(details), r#become, name, None)
+    }
+
+    /// A probe as an attribute, without built-in remediation (see [`probe::check`]).
+    pub fn tcp_check(details: TcpProbe, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::TcpCheck(details), r#become, name, None)
+    }
+
+    /// A probe as an attribute, without built-in remediation (see [`probe::check`]).
+    pub fn command_check(
+        details: CommandProbe,
+        r#become: Become,
+        name: Option<String>,
+    ) -> Attribute {
+        Attribute::from(AttributeDetail::CommandCheck(details), r#become, name, None)
+    }
+
+    /// A group of probes as an attribute (see [`probe::group`]).
+    pub fn probe_check(details: ProbeGroup, r#become: Become, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::ProbeCheck(details), r#become, name, None)
     }
 
     pub fn service(
@@ -492,6 +742,31 @@ impl Attribute {
     pub fn alloy(details: AlloyDesiredState, r#become: Become, name: Option<String>) -> Attribute {
         Attribute::from(AttributeDetail::Alloy(details), r#become, name, None)
     }
+
+    /// An IIS application pool (Windows hosts, see [`windows::iis_app_pool`]).
+    pub fn iis_app_pool(details: IisAppPoolDesiredState, name: Option<String>) -> Attribute {
+        Attribute::from(
+            AttributeDetail::IisAppPool(details),
+            Become::None,
+            name,
+            None,
+        )
+    }
+
+    /// An IIS site (Windows hosts, see [`windows::iis_site`]).
+    pub fn iis_site(details: IisSiteDesiredState, name: Option<String>) -> Attribute {
+        Attribute::from(AttributeDetail::IisSite(details), Become::None, name, None)
+    }
+
+    /// A Windows feature (Windows hosts, see [`windows::feature`]).
+    pub fn windows_feature(details: WindowsFeatureDesiredState, name: Option<String>) -> Attribute {
+        Attribute::from(
+            AttributeDetail::WindowsFeature(details),
+            Become::None,
+            name,
+            None,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -509,7 +784,10 @@ pub enum AttributeDetail {
     Debug(DebugDesiredState),
     Ping(PingDesiredState),
     Service(ServiceDesiredState),
-    Exec(ExecDesiredState),
+    HttpCheck(HttpProbe),
+    TcpCheck(TcpProbe),
+    CommandCheck(CommandProbe),
+    ProbeCheck(ProbeGroup),
     User(UserDesiredState),
     Group(GroupDesiredState),
     Cron(CronDesiredState),
@@ -530,6 +808,9 @@ pub enum AttributeDetail {
     NodeExporter(NodeExporterDesiredState),
     OtelCollector(OtelCollectorDesiredState),
     Alloy(AlloyDesiredState),
+    IisAppPool(IisAppPoolDesiredState),
+    IisSite(IisSiteDesiredState),
+    WindowsFeature(WindowsFeatureDesiredState),
 }
 
 impl AttributeDetail {
@@ -546,7 +827,10 @@ impl AttributeDetail {
             AttributeDetail::Debug(details) => details.default_timeout(),
             AttributeDetail::Ping(details) => details.default_timeout(),
             AttributeDetail::Service(details) => details.default_timeout(),
-            AttributeDetail::Exec(details) => details.default_timeout(),
+            AttributeDetail::HttpCheck(details) => details.default_timeout(),
+            AttributeDetail::TcpCheck(details) => details.default_timeout(),
+            AttributeDetail::CommandCheck(details) => details.default_timeout(),
+            AttributeDetail::ProbeCheck(details) => details.default_timeout(),
             AttributeDetail::User(details) => details.default_timeout(),
             AttributeDetail::Group(details) => details.default_timeout(),
             AttributeDetail::Cron(details) => details.default_timeout(),
@@ -567,6 +851,54 @@ impl AttributeDetail {
             AttributeDetail::NodeExporter(details) => details.default_timeout(),
             AttributeDetail::OtelCollector(details) => details.default_timeout(),
             AttributeDetail::Alloy(details) => details.default_timeout(),
+            AttributeDetail::IisAppPool(details) => details.default_timeout(),
+            AttributeDetail::IisSite(details) => details.default_timeout(),
+            AttributeDetail::WindowsFeature(details) => details.default_timeout(),
+        }
+    }
+
+    /// Wait between two assessments of `Retries` when the attribute sets
+    /// no `Delay` (see [`RetryDelay`]).
+    pub fn default_delay(&self) -> Duration {
+        match self {
+            AttributeDetail::Apt(details) => details.default_delay(),
+            AttributeDetail::AptRepo(details) => details.default_delay(),
+            AttributeDetail::YumDnf(details) => details.default_delay(),
+            AttributeDetail::DnfRepo(details) => details.default_delay(),
+            AttributeDetail::Dns(details) => details.default_delay(),
+            AttributeDetail::Dhcp(details) => details.default_delay(),
+            AttributeDetail::Pacman(details) => details.default_delay(),
+            AttributeDetail::LineInFile(details) => details.default_delay(),
+            AttributeDetail::Debug(details) => details.default_delay(),
+            AttributeDetail::Ping(details) => details.default_delay(),
+            AttributeDetail::Service(details) => details.default_delay(),
+            AttributeDetail::HttpCheck(details) => details.default_delay(),
+            AttributeDetail::TcpCheck(details) => details.default_delay(),
+            AttributeDetail::CommandCheck(details) => details.default_delay(),
+            AttributeDetail::ProbeCheck(details) => details.default_delay(),
+            AttributeDetail::User(details) => details.default_delay(),
+            AttributeDetail::Group(details) => details.default_delay(),
+            AttributeDetail::Cron(details) => details.default_delay(),
+            AttributeDetail::Hostname(details) => details.default_delay(),
+            AttributeDetail::Iptables(details) => details.default_delay(),
+            AttributeDetail::Ollama(details) => details.default_delay(),
+            AttributeDetail::Onnx(details) => details.default_delay(),
+            AttributeDetail::Template(details) => details.default_delay(),
+            AttributeDetail::Docker(details) => details.default_delay(),
+            AttributeDetail::Podman(details) => details.default_delay(),
+            AttributeDetail::Apptainer(details) => details.default_delay(),
+            AttributeDetail::Enroot(details) => details.default_delay(),
+            AttributeDetail::NvidiaDriver(details) => details.default_delay(),
+            AttributeDetail::NvidiaContainerToolkit(details) => details.default_delay(),
+            AttributeDetail::AppleMps(details) => details.default_delay(),
+            AttributeDetail::Storage(details) => details.default_delay(),
+            AttributeDetail::FluentBit(details) => details.default_delay(),
+            AttributeDetail::NodeExporter(details) => details.default_delay(),
+            AttributeDetail::OtelCollector(details) => details.default_delay(),
+            AttributeDetail::Alloy(details) => details.default_delay(),
+            AttributeDetail::IisAppPool(details) => details.default_delay(),
+            AttributeDetail::IisSite(details) => details.default_delay(),
+            AttributeDetail::WindowsFeature(details) => details.default_delay(),
         }
     }
 
@@ -658,7 +990,22 @@ impl AttributeDetail {
                     .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
-            AttributeDetail::Exec(desired_state_criteria) => {
+            AttributeDetail::HttpCheck(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
+                    .await
+            }
+            AttributeDetail::TcpCheck(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
+                    .await
+            }
+            AttributeDetail::CommandCheck(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
+                    .await
+            }
+            AttributeDetail::ProbeCheck(desired_state_criteria) => {
                 desired_state_criteria
                     .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
@@ -763,6 +1110,21 @@ impl AttributeDetail {
                     .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
                     .await
             }
+            AttributeDetail::IisAppPool(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
+                    .await
+            }
+            AttributeDetail::IisSite(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
+                    .await
+            }
+            AttributeDetail::WindowsFeature(desired_state_criteria) => {
+                desired_state_criteria
+                    .assess_compliance(transport, host_facts, r#become, optional_secret_provider)
+                    .await
+            }
         }
     }
 
@@ -851,6 +1213,11 @@ impl AttributeDetail {
                         Remediation::Ansible(_) => {
                             return Err(RegentError::InternalLogicError(String::from(
                                 "an Ansible task is not applied on its own",
+                            )));
+                        }
+                        Remediation::Runbook(_) => {
+                            return Err(RegentError::InternalLogicError(String::from(
+                                "a runbook runs through its host's Apply",
                             )));
                         }
                         Remediation::Pacman(attribute_operation) => match attribute_operation
@@ -1236,6 +1603,45 @@ impl AttributeDetail {
                                 }
                             }
                         }
+                        Remediation::IisAppPool(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::IisSite(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
+                        Remediation::WindowsFeature(attribute_operation) => {
+                            match attribute_operation
+                                .call(transport, host_facts, optional_secret_provider)
+                                .await
+                            {
+                                Ok(internal_operation_outcome) => {
+                                    (remediation_ref.clone(), internal_operation_outcome)
+                                }
+                                Err(details) => {
+                                    return Err(details);
+                                }
+                            }
+                        }
                     };
 
                     changes.push((remediation, internal_operation_outcome.clone()));
@@ -1276,7 +1682,10 @@ impl AttributeDetail {
             AttributeDetail::Debug(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Ping(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Service(desired_state_block) => desired_state_block.check(),
-            AttributeDetail::Exec(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::HttpCheck(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::TcpCheck(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::CommandCheck(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::ProbeCheck(desired_state_block) => desired_state_block.check(),
             AttributeDetail::User(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Group(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Cron(desired_state_block) => desired_state_block.check(),
@@ -1299,6 +1708,9 @@ impl AttributeDetail {
             AttributeDetail::NodeExporter(desired_state_block) => desired_state_block.check(),
             AttributeDetail::OtelCollector(desired_state_block) => desired_state_block.check(),
             AttributeDetail::Alloy(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::IisAppPool(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::IisSite(desired_state_block) => desired_state_block.check(),
+            AttributeDetail::WindowsFeature(desired_state_block) => desired_state_block.check(),
         }
     }
 }
@@ -1337,9 +1749,14 @@ pub enum Remediation {
     NodeExporter(NodeExporterOperation),
     OtelCollector(OtelCollectorOperation),
     Alloy(AlloyOperation),
+    IisAppPool(IisAppPoolOperation),
+    IisSite(IisSiteOperation),
+    WindowsFeature(WindowsFeatureOperation),
     /// An Ansible task (Ansible engine, see [`crate::engine::ansible`]): reported
     /// only, never applied on its own.
     Ansible(AnsibleTaskOperation),
+    /// A runbook (`Remediate: !Runbook`), run by the host's Apply.
+    Runbook(RunbookOperation),
 }
 
 impl std::fmt::Debug for Remediation {
@@ -1377,7 +1794,11 @@ impl std::fmt::Debug for Remediation {
             Remediation::NodeExporter(operation) => write!(f, "{}", operation.display()),
             Remediation::OtelCollector(operation) => write!(f, "{}", operation.display()),
             Remediation::Alloy(operation) => write!(f, "{}", operation.display()),
+            Remediation::IisAppPool(operation) => write!(f, "{}", operation.display()),
+            Remediation::IisSite(operation) => write!(f, "{}", operation.display()),
+            Remediation::WindowsFeature(operation) => write!(f, "{}", operation.display()),
             Remediation::Ansible(operation) => write!(f, "{}", operation.display()),
+            Remediation::Runbook(operation) => write!(f, "{}", operation.display()),
         }
     }
 }
@@ -1575,8 +1996,26 @@ impl Remediation {
                     .call(transport, host_facts, optional_secret_provider)
                     .await
             }
+            Remediation::IisAppPool(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
+                    .await
+            }
+            Remediation::IisSite(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
+                    .await
+            }
+            Remediation::WindowsFeature(operation) => {
+                operation
+                    .call(transport, host_facts, optional_secret_provider)
+                    .await
+            }
             Remediation::Ansible(_) => Err(RegentError::InternalLogicError(String::from(
                 "an Ansible task is not applied on its own",
+            ))),
+            Remediation::Runbook(_) => Err(RegentError::InternalLogicError(String::from(
+                "a runbook runs through its host's Apply",
             ))),
         }
     }
@@ -1615,7 +2054,11 @@ impl Remediation {
             Remediation::NodeExporter(operation) => operation.display(),
             Remediation::OtelCollector(operation) => operation.display(),
             Remediation::Alloy(operation) => operation.display(),
+            Remediation::IisAppPool(operation) => operation.display(),
+            Remediation::IisSite(operation) => operation.display(),
+            Remediation::WindowsFeature(operation) => operation.display(),
             Remediation::Ansible(operation) => operation.display(),
+            Remediation::Runbook(operation) => operation.display(),
         }
     }
 }

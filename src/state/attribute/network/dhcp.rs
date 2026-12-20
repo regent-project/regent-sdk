@@ -182,7 +182,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::HostFacts;
 use crate::hosts::facts::OsKind;
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
@@ -353,6 +353,8 @@ impl Timeout for DhcpDesiredState {
         Duration::from_secs(20)
     }
 }
+
+impl RetryDelay for DhcpDesiredState {}
 
 impl<Handler: Transport> AssessCompliance<Handler> for DhcpDesiredState {
     async fn assess_compliance(

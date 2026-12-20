@@ -27,8 +27,8 @@
 //! let mysql = ServiceDesiredState::enabled("mysql", true);
 //! let postfix = ServiceDesiredState::disabled("postfix");
 //!
-//! // Manage unconditional action (restart)
-//! let redis = ServiceDesiredState::restarted("redis");
+//! // Reload nginx when its configuration (an earlier attribute) changed in this Apply
+//! let nginx = ServiceDesiredState::started_and_enabled("nginx").reload_on(&["nginx config"]);
 //!
 //! let desired_state = DesiredState::new()
 //!     .with_attribute(Attribute::service(httpd, Become::Sudo, None))
@@ -58,6 +58,48 @@
 //!       State: Stopped
 //! ```
 //!
+//! Reload or restart after a change of earlier attributes (by `Name`), like
+//! Puppet's `subscribe`: in an Apply, the service is reloaded (restarted)
+//! when one of them was remediated in this run, then re-checked. An Assess
+//! never finds it non-compliant for that reason.
+//!
+//! ```yaml
+//! Attributes:
+//!   - Name: nginx config
+//!     Become: !Sudo
+//!     Detail: !Template
+//!       Template: !File templates/nginx.conf
+//!       Destination: /etc/nginx/nginx.conf
+//!   - Name: nginx
+//!     Become: !Sudo
+//!     Detail: !Service
+//!       Name: nginx
+//!       State: Started
+//!       Enabled: true
+//!       ReloadOn: [nginx config]
+//! ```
+//!
+//! Restart the service when it is running but does not answer (see
+//! [`Liveness`]); the re-check probes it again, `Retries` / `Delay` give it
+//! time to start:
+//!
+//! ```yaml
+//! Attributes:
+//!   - Name: myapp
+//!     Become: !Sudo
+//!     Detail: !Service
+//!       Name: myapp
+//!       State: Started
+//!       Enabled: true
+//!       Liveness:
+//!         AnyOf:
+//!           - !Http { Url: 'http://localhost:8080/api/ping?db=sales', Status: [200] }
+//!           - !Http { Url: 'http://localhost:8080/api/ping?db=stock', Status: [200] }
+//!         Timeout: 10s
+//!     Retries: 3
+//!     Delay: 5s
+//! ```
+//!
 //! For enabled-only configuration:
 //!
 //! ```yaml
@@ -72,16 +114,19 @@
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
 use crate::state::attribute::Transport;
+use crate::state::attribute::probe::PROBE_MARGIN;
+use crate::state::attribute::probe::liveness::{Liveness, OnFailure};
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+use tracing::{info, warn};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -91,19 +136,8 @@ pub enum ServiceState {
     Stopped,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub enum ServiceAction {
-    Restarted,
-    Reloaded,
-}
-
-/// Configuration for a system service
-///
-/// This enum represents the desired state for a system service, supporting configurations:
-/// - `State`: Manage the service's running state (started/stopped) and/or boot enablement
-/// - `Action`: Manage unconditional actions (restart/reload)
+/// Configuration for a system service: its running state and/or boot
+/// enablement, and what it reloads or restarts after.
 ///
 /// # YAML Representation
 ///
@@ -114,32 +148,25 @@ pub enum ServiceAction {
 /// Enabled: true
 /// ```
 ///
-/// ## State only:
-/// ```yaml
-/// Name: nginx
-/// State: Started
-/// ```
-///
 /// ## Enabled only:
 /// ```yaml
 /// Name: mysql
 /// Enabled: true
 /// ```
 ///
-/// ## Action only:
+/// ## Reload after a change:
 /// ```yaml
 /// Name: nginx
-/// Action: Restarted
+/// State: Started
+/// Enabled: true
+/// ReloadOn: [nginx config]
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all_fields = "PascalCase")]
-#[serde(untagged)]
+#[serde(untagged, from = "ServiceFields")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ServiceDesiredState {
     /// Manage the service's running state and/or boot enablement
-    ///
-    /// Note: The `enabled` field is only present in this variant to respect the semantics
-    /// that enabled state is managed alongside running state.
     State {
         /// Name of the service
         name: String,
@@ -148,21 +175,86 @@ pub enum ServiceDesiredState {
         state: Option<ServiceState>,
         /// Whether the service should be enabled at boot
         enabled: bool,
+        /// Restart when one of these earlier attributes (by `Name`) was
+        /// remediated in this Apply.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        restart_on: Vec<String>,
+        /// Reload when one of these earlier attributes (by `Name`) was
+        /// remediated in this Apply (a restart wins when both apply).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        reload_on: Vec<String>,
+        /// Probes the started service must answer, and what to do otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        liveness: Option<Liveness>,
     },
-    /// Manage unconditional actions (restart/reload)
-    Action {
-        /// Name of the service
-        name: String,
-        /// Action to perform on the service
-        action: ServiceAction,
-    },
+}
+
+/// Read without serde's untagged buffering, which refuses the YAML tags of
+/// `Liveness` probes (`!Http`, …).
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct ServiceFields {
+    /// Name of the service
+    name: String,
+    /// Desired running state of the service (optional - can be omitted for enabled-only config)
+    #[serde(default)]
+    state: Option<ServiceState>,
+    /// Whether the service should be enabled at boot
+    enabled: bool,
+    /// Restart when one of these earlier attributes (by `Name`) was
+    /// remediated in this Apply.
+    #[serde(default)]
+    restart_on: Vec<String>,
+    /// Reload when one of these earlier attributes (by `Name`) was
+    /// remediated in this Apply (a restart wins when both apply).
+    #[serde(default)]
+    reload_on: Vec<String>,
+    /// Probes the started service must answer, and what to do otherwise.
+    #[serde(default)]
+    liveness: Option<Liveness>,
+}
+
+impl From<ServiceFields> for ServiceDesiredState {
+    fn from(fields: ServiceFields) -> Self {
+        let ServiceFields {
+            name,
+            state,
+            enabled,
+            restart_on,
+            reload_on,
+            liveness,
+        } = fields;
+        ServiceDesiredState::State {
+            name,
+            state,
+            enabled,
+            restart_on,
+            reload_on,
+            liveness,
+        }
+    }
 }
 
 impl Timeout for ServiceDesiredState {
     fn default_timeout(&self) -> Duration {
+        let ServiceDesiredState::State {
+            name: _,
+            state: _,
+            enabled: _,
+            restart_on: _,
+            reload_on: _,
+            liveness,
+        } = self;
         Duration::from_secs(10)
+            + liveness
+                .as_ref()
+                .map(|l| l.longest_wait() + PROBE_MARGIN)
+                .unwrap_or_default()
     }
 }
+
+impl RetryDelay for ServiceDesiredState {}
 
 impl ServiceDesiredState {
     /// Create a state configuration with running state and boot enablement
@@ -171,16 +263,15 @@ impl ServiceDesiredState {
             name: name.to_string(),
             state: Some(state),
             enabled,
+            restart_on: Vec::new(),
+            reload_on: Vec::new(),
+            liveness: None,
         }
     }
 
     /// Create a state configuration: running and enabled at boot
     pub fn started_and_enabled(name: &str) -> ServiceDesiredState {
-        ServiceDesiredState::State {
-            name: name.to_string(),
-            state: Some(ServiceState::Started),
-            enabled: true,
-        }
+        Self::state(name, ServiceState::Started, true)
     }
 
     /// Create a state configuration: running but disabled at boot
@@ -204,6 +295,9 @@ impl ServiceDesiredState {
             name: name.to_string(),
             state: None,
             enabled,
+            restart_on: Vec::new(),
+            reload_on: Vec::new(),
+            liveness: None,
         }
     }
 
@@ -212,30 +306,149 @@ impl ServiceDesiredState {
         Self::enabled(name, false)
     }
 
-    /// Create a restarted action configuration
-    pub fn restarted(name: &str) -> ServiceDesiredState {
-        ServiceDesiredState::Action {
-            name: name.to_string(),
-            action: ServiceAction::Restarted,
-        }
+    /// Restart after a change of one of these earlier attributes.
+    pub fn restart_on(mut self, attributes: &[&str]) -> Self {
+        let ServiceDesiredState::State {
+            name: _,
+            state: _,
+            enabled: _,
+            restart_on,
+            reload_on: _,
+            liveness: _,
+        } = &mut self;
+        *restart_on = attributes.iter().map(|a| a.to_string()).collect();
+        self
     }
 
-    /// Create a reloaded action configuration
-    pub fn reloaded(name: &str) -> ServiceDesiredState {
-        ServiceDesiredState::Action {
-            name: name.to_string(),
-            action: ServiceAction::Reloaded,
+    /// Reload after a change of one of these earlier attributes.
+    pub fn reload_on(mut self, attributes: &[&str]) -> Self {
+        let ServiceDesiredState::State {
+            name: _,
+            state: _,
+            enabled: _,
+            restart_on: _,
+            reload_on,
+            liveness: _,
+        } = &mut self;
+        *reload_on = attributes.iter().map(|a| a.to_string()).collect();
+        self
+    }
+
+    /// Probe the started service; restart it when the probes fail.
+    pub fn with_liveness(mut self, probes: Liveness) -> Self {
+        let ServiceDesiredState::State {
+            name: _,
+            state: _,
+            enabled: _,
+            restart_on: _,
+            reload_on: _,
+            liveness,
+        } = &mut self;
+        *liveness = Some(probes);
+        self
+    }
+
+    pub fn liveness(&self) -> Option<&Liveness> {
+        let ServiceDesiredState::State {
+            name: _,
+            state: _,
+            enabled: _,
+            restart_on: _,
+            reload_on: _,
+            liveness,
+        } = self;
+        liveness.as_ref()
+    }
+
+    /// The earlier attributes it restarts or reloads after.
+    pub fn subscriptions(&self) -> impl Iterator<Item = &String> {
+        let ServiceDesiredState::State {
+            name: _,
+            state: _,
+            enabled: _,
+            restart_on,
+            reload_on,
+            liveness: _,
+        } = self;
+        restart_on.iter().chain(reload_on)
+    }
+
+    /// The restart (or else reload) due after `changed` attributes were
+    /// remediated in this Apply, with the names behind it.
+    pub fn triggered(&self, changed: &[String]) -> Option<(ServiceInternalOperation, Vec<String>)> {
+        let ServiceDesiredState::State {
+            name,
+            state: _,
+            enabled: _,
+            restart_on,
+            reload_on,
+            liveness: _,
+        } = self;
+        let by = |names: &Vec<String>| -> Vec<String> {
+            names
+                .iter()
+                .filter(|n| changed.contains(n))
+                .cloned()
+                .collect()
+        };
+        let restart = by(restart_on);
+        if !restart.is_empty() {
+            return Some((ServiceInternalOperation::Restart(name.clone()), restart));
         }
+        let reload = by(reload_on);
+        if !reload.is_empty() {
+            return Some((ServiceInternalOperation::Reload(name.clone()), reload));
+        }
+        None
     }
 }
 
 impl Check for ServiceDesiredState {
     fn check(&self) -> Result<(), RegentError> {
+        let ServiceDesiredState::State {
+            name,
+            state,
+            enabled: _,
+            restart_on,
+            reload_on,
+            liveness,
+        } = self;
+        if (!restart_on.is_empty() || !reload_on.is_empty())
+            && *state != Some(ServiceState::Started)
+        {
+            return Err(RegentError::IncoherentDesiredState(format!(
+                "service {name}: RestartOn / ReloadOn need State: Started"
+            )));
+        }
+        if let Some(liveness) = liveness {
+            if *state != Some(ServiceState::Started) {
+                return Err(RegentError::IncoherentDesiredState(format!(
+                    "service {name}: Liveness needs State: Started"
+                )));
+            }
+            if *liveness.on_failure() == OnFailure::Recycle {
+                return Err(RegentError::IncoherentDesiredState(format!(
+                    "service {name}: a service's Liveness cannot Recycle it (Restart or !Runbook)"
+                )));
+            }
+            liveness.check()?;
+        }
         Ok(())
     }
 
     fn check_host_compatibility(&self, host_facts: &HostFacts) -> Result<(), RegentError> {
         use crate::hosts::facts::InitSystem;
+        let ServiceDesiredState::State {
+            name: _,
+            state: _,
+            enabled: _,
+            restart_on: _,
+            reload_on: _,
+            liveness,
+        } = self;
+        if let Some(liveness) = liveness {
+            liveness.check_host_compatibility(host_facts)?;
+        }
         match host_facts.os_kind() {
             OsKind::Linux(linux_specifics) => match linux_specifics.init_system {
                 InitSystem::Systemd => Ok(()),
@@ -259,8 +472,9 @@ impl<Handler: Transport> AssessCompliance<Handler> for ServiceDesiredState {
         transport: &mut Handler,
         host_facts: &Option<HostFacts>,
         r#become: &Become,
-        _optional_secret_provider: &Option<SecretProvidersPool>,
+        optional_secret_provider: &Option<SecretProvidersPool>,
     ) -> Result<AttributeComplianceAssessment, RegentError> {
+        self.check()?;
         if let Some(props) = host_facts {
             self.check_host_compatibility(props)?;
         }
@@ -307,6 +521,9 @@ impl<Handler: Transport> AssessCompliance<Handler> for ServiceDesiredState {
                 name,
                 state,
                 enabled,
+                restart_on: _,
+                reload_on: _,
+                liveness: _,
             } => {
                 // TODO : factorize this
                 match os_kind {
@@ -543,43 +760,32 @@ impl<Handler: Transport> AssessCompliance<Handler> for ServiceDesiredState {
                     }
                 }
             }
-            Self::Action { name, action } => match os_kind {
-                #[cfg(feature = "windows")]
-                OsKind::Windows(_) => match &action {
-                    ServiceAction::Restarted => {
-                        remediations.push(Remediation::Service(ServiceOperation::from(
-                            ServiceInternalOperation::Restart(name.clone()),
-                            r#become.clone(),
-                        )));
-                    }
-                    ServiceAction::Reloaded => {
-                        remediations.push(Remediation::Service(ServiceOperation::from(
-                            ServiceInternalOperation::Reload(name.clone()),
-                            r#become.clone(),
-                        )));
-                    }
-                },
-                OsKind::Linux(_) => match &action {
-                    ServiceAction::Restarted => {
-                        remediations.push(Remediation::Service(ServiceOperation::from(
-                            ServiceInternalOperation::Restart(name.clone()),
-                            r#become.clone(),
-                        )));
-                    }
-                    ServiceAction::Reloaded => {
-                        remediations.push(Remediation::Service(ServiceOperation::from(
-                            ServiceInternalOperation::Reload(name.clone()),
-                            r#become.clone(),
-                        )));
-                    }
-                },
-                OsKind::FreeBsd(_) | OsKind::MacOs(_) | OsKind::Unknown => {
-                    return Err(RegentError::FailedDryRunEvaluation(format!(
-                        "Service management is not supported on {:?}",
-                        os_kind
-                    )));
-                }
-            },
+        }
+
+        let ServiceDesiredState::State {
+            name,
+            state: _,
+            enabled: _,
+            restart_on: _,
+            reload_on: _,
+            liveness,
+        } = self;
+        if let (true, Some(liveness)) = (remediations.is_empty(), liveness) {
+            let outcome = liveness
+                .probe(transport, host_facts, r#become, optional_secret_provider)
+                .await?;
+            if outcome.holds() {
+                info!(target: "run", probes = outcome.summary(), "Liveness holds");
+            } else {
+                warn!(target: "run", probes = outcome.summary(), "Liveness failed");
+                remediations.push(match liveness.on_failure().runbook(outcome.summary()) {
+                    Some(runbook) => runbook,
+                    None => Remediation::Service(ServiceOperation::from(
+                        ServiceInternalOperation::Restart(name.clone()),
+                        r#become.clone(),
+                    )),
+                });
+            }
         }
 
         if remediations.is_empty() {
@@ -926,10 +1132,10 @@ mod tests {
   Enabled: false
 
 - Name: nginx
-  Action: Restarted
-
-- Name: nginx
-  Action: Reloaded
+  State: Started
+  Enabled: true
+  ReloadOn: [nginx config]
+  RestartOn: [nginx package]
 
 - Name: nginx
   Enabled: true
@@ -958,6 +1164,130 @@ mod tests {
         assert_eq!(
             ServiceDesiredState::disabled("nginx"),
             ServiceDesiredState::enabled("nginx", false)
+        );
+    }
+
+    #[test]
+    fn a_restart_wins_over_a_reload() {
+        let nginx = ServiceDesiredState::started_and_enabled("nginx")
+            .reload_on(&["config"])
+            .restart_on(&["package"]);
+        let changed = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+
+        assert_eq!(nginx.triggered(&changed(&["users"])), None);
+        assert_eq!(
+            nginx.triggered(&changed(&["config"])),
+            Some((
+                ServiceInternalOperation::Reload("nginx".to_string()),
+                vec!["config".to_string()]
+            ))
+        );
+        assert_eq!(
+            nginx.triggered(&changed(&["config", "package"])),
+            Some((
+                ServiceInternalOperation::Restart("nginx".to_string()),
+                vec!["package".to_string()]
+            ))
+        );
+    }
+
+    #[test]
+    fn subscriptions_need_a_started_service() {
+        assert!(
+            ServiceDesiredState::stopped_and_enabled("cups")
+                .reload_on(&["config"])
+                .check()
+                .is_err()
+        );
+        assert!(
+            ServiceDesiredState::enabled("cups", true)
+                .restart_on(&["config"])
+                .check()
+                .is_err()
+        );
+        assert!(
+            ServiceDesiredState::started_and_enabled("nginx")
+                .reload_on(&["config"])
+                .check()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn no_subscription_is_not_serialized() {
+        let yaml =
+            yaml_serde::to_string(&ServiceDesiredState::started_and_enabled("nginx")).unwrap();
+        assert!(
+            !yaml.contains("RestartOn") && !yaml.contains("ReloadOn") && !yaml.contains("Liveness"),
+            "{yaml}"
+        );
+    }
+
+    #[test]
+    fn liveness_needs_a_started_service_it_can_restart() {
+        use crate::state::attribute::probe::{Probe, TcpProbe};
+        let tcp = || Liveness::any_of(vec![Probe::Tcp(TcpProbe::new("localhost", 80))]);
+        assert!(
+            ServiceDesiredState::started_and_enabled("web")
+                .with_liveness(tcp())
+                .check()
+                .is_ok()
+        );
+        assert!(
+            ServiceDesiredState::stopped_and_enabled("web")
+                .with_liveness(tcp())
+                .check()
+                .is_err()
+        );
+        assert!(
+            ServiceDesiredState::enabled("web", true)
+                .with_liveness(tcp())
+                .check()
+                .is_err()
+        );
+        assert!(
+            ServiceDesiredState::started_and_enabled("web")
+                .with_liveness(tcp().with_on_failure(OnFailure::Recycle))
+                .check()
+                .is_err()
+        );
+        assert!(
+            ServiceDesiredState::started_and_enabled("web")
+                .with_liveness(tcp().with_on_failure(OnFailure::Runbook(
+                    crate::runbook::RunbookCall::new("dump-then-restart")
+                )))
+                .check()
+                .is_ok()
+        );
+        assert!(
+            ServiceDesiredState::started_and_enabled("web")
+                .with_liveness(Liveness::any_of(Vec::new()))
+                .check()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn unknown_keys_are_refused() {
+        assert!(
+            yaml_serde::from_str::<ServiceDesiredState>(
+                "Name: x\nEnabled: true\nAction: Restarted\n"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn liveness_from_yaml_lengthens_the_timeout() {
+        let service: ServiceDesiredState = yaml_serde::from_str(
+            "Name: myapp\nState: Started\nEnabled: true\nLiveness:\n  AnyOf:\n    - !Http { Url: 'http://localhost:8080/ping', Status: [200] }\n    - !Tcp { Port: 8080, Timeout: 30s }\n  Timeout: 10s\n",
+        )
+        .unwrap();
+        assert!(service.check().is_ok());
+        assert_eq!(service.default_timeout(), Duration::from_secs(10 + 30 + 10));
+        assert_eq!(
+            ServiceDesiredState::started_and_enabled("myapp").default_timeout(),
+            Duration::from_secs(10)
         );
     }
 }

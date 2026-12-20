@@ -103,8 +103,8 @@ use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::privilege::Become;
 use crate::hosts::transports::Transport;
+use crate::runbook::{LimitReached, RunFrom};
 use crate::secrets::redact::{Redaction, Redactor};
-use crate::state::action::ActionOutcome;
 use crate::state::attribute::Remediation;
 use crate::task::Mode;
 
@@ -135,7 +135,7 @@ impl OutputStream {
 }
 
 /// Result of the assessment of one attribute.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
 pub enum AttributeVerdict {
     /// The host is compliant with this attribute.
@@ -177,6 +177,14 @@ pub enum LiveEvent {
         /// Position of the attribute in the desired state.
         index: usize,
         /// The result.
+        verdict: AttributeVerdict,
+    },
+    /// The attribute has been assessed again after its remediation (apply
+    /// only; `Recheck: false` skips it).
+    AttributeRechecked {
+        /// Position of the attribute in the desired state.
+        index: usize,
+        /// The result: compliant means the remediation worked.
         verdict: AttributeVerdict,
     },
     /// A remediation of the attribute starts (apply only).
@@ -234,19 +242,35 @@ pub enum LiveEvent {
         /// Its outcome (apply; details redacted).
         outcome: Option<InternalOperationOutcome>,
     },
-    /// An action of the desired state starts (it was triggered).
-    ActionStarted {
-        /// Position of the action in the desired state.
+    /// An attribute was not remediated: its remediation failed too many
+    /// times in a row (see [`crate::runbook::history`]).
+    RemediationLimitReached {
+        /// Position of the attribute in the desired state.
         index: usize,
-        name: String,
-        /// What it runs (secrets redacted).
-        operation: Remediation,
+        limit: LimitReached,
     },
-    /// What became of an action: also sent, without `ActionStarted`, for an
-    /// action that does not run (not triggered, would run, not reached).
-    ActionFinished {
-        index: usize,
-        outcome: ActionOutcome,
+    /// A runbook starts (as an attribute's remediation, or on its own).
+    RunbookStarted {
+        /// The attribute it remediates.
+        attribute: Option<usize>,
+        runbook: String,
+        from: RunFrom,
+    },
+    RunbookActionStarted {
+        /// Position of the action in the runbook (from 0).
+        action: usize,
+        name: String,
+    },
+    RunbookActionFinished {
+        action: usize,
+        /// `None` when it could not run or did not end.
+        exit_code: Option<i64>,
+        /// It failed and `ContinueOnError` let the runbook go on.
+        continued: bool,
+    },
+    RunbookFinished {
+        /// 0 when it succeeded.
+        exit_code: i64,
     },
     /// The run was cancelled (cancellation).
     Cancelled,
@@ -447,7 +471,8 @@ impl LiveUpdate {
         const OVERHEAD: usize = 32;
         let content = match &self.event {
             LiveEvent::AttributeStarted { name, .. } => name.len(),
-            LiveEvent::AttributeAssessed { verdict, .. } => match verdict {
+            LiveEvent::AttributeAssessed { index: _, verdict }
+            | LiveEvent::AttributeRechecked { index: _, verdict } => match verdict {
                 AttributeVerdict::NonCompliantFatal { details } => details.len(),
                 AttributeVerdict::Failed { error } => error.len(),
                 _ => 0,
@@ -457,12 +482,6 @@ impl LiveUpdate {
             LiveEvent::CommandStarted { command, .. } => command.len(),
             LiveEvent::Output { line, .. } => line.len(),
             LiveEvent::StepStarted { index: _, name } => name.len(),
-            LiveEvent::ActionStarted {
-                index: _,
-                name,
-                operation,
-            } => name.len() + format!("{operation:?}").len(),
-            LiveEvent::ActionFinished { index: _, outcome } => format!("{outcome:?}").len(),
             LiveEvent::StepFinished {
                 index: _,
                 status: _,
@@ -472,7 +491,20 @@ impl LiveUpdate {
                 change.as_ref().map_or(0, |c| format!("{c:?}").len())
                     + outcome.as_ref().map_or(0, |o| format!("{o:?}").len())
             }
+            LiveEvent::RunbookStarted {
+                attribute: _,
+                runbook,
+                from: _,
+            } => runbook.len(),
+            LiveEvent::RunbookActionStarted { action: _, name } => name.len(),
             LiveEvent::CommandFinished { .. }
+            | LiveEvent::RemediationLimitReached { index: _, limit: _ }
+            | LiveEvent::RunbookActionFinished {
+                action: _,
+                exit_code: _,
+                continued: _,
+            }
+            | LiveEvent::RunbookFinished { exit_code: _ }
             | LiveEvent::Cancelled
             | LiveEvent::Dropped { .. } => 0,
         };
@@ -542,15 +574,6 @@ impl LiveContext {
     pub(crate) fn emit(&self, event: LiveEvent) {
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         if let LiveEvent::AttributeStarted { index, name } = &event {
-            *self.attribute.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((*index, name.clone()));
-        }
-        if let LiveEvent::ActionStarted {
-            index,
-            name,
-            operation: _,
-        } = &event
-        {
             *self.attribute.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((*index, name.clone()));
         }
@@ -655,6 +678,39 @@ impl LiveContext {
                     "regent_sdk::live",
                     "attribute_assessed",
                     "attribute assessed",
+                    verdict = "failed",
+                    error = error.as_str()
+                ),
+            },
+            LiveEvent::AttributeRechecked { index: _, verdict } => match verdict {
+                AttributeVerdict::Compliant => live!(
+                    info,
+                    "regent_sdk::live",
+                    "attribute_rechecked",
+                    "attribute rechecked",
+                    verdict = "compliant"
+                ),
+                AttributeVerdict::NonCompliant { remediations } => live!(
+                    warn,
+                    "regent_sdk::live",
+                    "attribute_rechecked",
+                    "attribute rechecked",
+                    verdict = "non_compliant",
+                    remediations = *remediations as u64
+                ),
+                AttributeVerdict::NonCompliantFatal { details } => live!(
+                    warn,
+                    "regent_sdk::live",
+                    "attribute_rechecked",
+                    "attribute rechecked",
+                    verdict = "non_compliant_fatal",
+                    details = details.as_str()
+                ),
+                AttributeVerdict::Failed { error } => live!(
+                    warn,
+                    "regent_sdk::live",
+                    "attribute_rechecked",
+                    "attribute rechecked",
                     verdict = "failed",
                     error = error.as_str()
                 ),
@@ -778,79 +834,73 @@ impl LiveContext {
                     ),
                 }
             }
-            LiveEvent::ActionStarted {
-                index: _,
-                name: _,
-                operation,
-            } => {
-                let operation = self
-                    .redaction
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .debug(operation);
-                live!(
+            LiveEvent::RemediationLimitReached { index: _, limit } => live!(
+                warn,
+                "regent_sdk::live",
+                "remediation_limit_reached",
+                "remediation limit reached, not remediated",
+                limit = limit.limit,
+                failures = limit.failures
+            ),
+            LiveEvent::RunbookStarted {
+                attribute: _,
+                runbook,
+                from,
+            } => live!(
+                info,
+                "regent_sdk::live",
+                "runbook_started",
+                "runbook started",
+                runbook = runbook.as_str(),
+                from = ?from
+            ),
+            LiveEvent::RunbookActionStarted { action, name } => live!(
+                info,
+                "regent_sdk::live",
+                "runbook_action_started",
+                "runbook action started",
+                action = *action,
+                name = name.as_str()
+            ),
+            LiveEvent::RunbookActionFinished {
+                action,
+                exit_code,
+                continued,
+            } => match exit_code {
+                Some(0) => live!(
                     info,
                     "regent_sdk::live",
-                    "action_started",
-                    "action started",
-                    remediation = operation.as_str()
-                )
-            }
-            LiveEvent::ActionFinished { index, outcome } => {
-                let index = *index as u64;
-                let status = outcome.as_str();
-                match outcome {
-                    ActionOutcome::Ran {
-                        triggered_by: _,
-                        outcome,
-                    } => {
-                        let (failed, details) = match outcome {
-                            InternalOperationOutcome::Success(details) => (false, details.clone()),
-                            InternalOperationOutcome::AllowedFailure(details) => {
-                                (false, Some(details.clone()))
-                            }
-                            InternalOperationOutcome::Failure(details) => {
-                                (true, Some(details.clone()))
-                            }
-                        };
-                        let details = details.map(|details| {
-                            self.redaction
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .apply(&details)
-                        });
-                        if failed {
-                            live!(
-                                warn,
-                                "regent_sdk::live",
-                                "action_finished",
-                                "action finished",
-                                action_index = index,
-                                status,
-                                details = details.as_deref()
-                            )
-                        } else {
-                            live!(
-                                info,
-                                "regent_sdk::live",
-                                "action_finished",
-                                "action finished",
-                                action_index = index,
-                                status,
-                                details = details.as_deref()
-                            )
-                        }
-                    }
-                    _ => live!(
-                        info,
-                        "regent_sdk::live",
-                        "action_finished",
-                        "action finished",
-                        action_index = index,
-                        status
-                    ),
-                }
-            }
+                    "runbook_action_finished",
+                    "runbook action finished",
+                    action = *action,
+                    exit_code = *exit_code
+                ),
+                _ => live!(
+                    warn,
+                    "regent_sdk::live",
+                    "runbook_action_finished",
+                    "runbook action failed",
+                    action = *action,
+                    exit_code = *exit_code,
+                    continued = *continued
+                ),
+            },
+            LiveEvent::RunbookFinished { exit_code } => match exit_code {
+                0 => live!(
+                    info,
+                    "regent_sdk::live",
+                    "runbook_finished",
+                    "runbook finished",
+                    exit_code = *exit_code
+                ),
+                _ => live!(
+                    warn,
+                    "regent_sdk::live",
+                    "runbook_finished",
+                    "runbook failed",
+                    exit_code = *exit_code
+                ),
+            },
             LiveEvent::Cancelled => live!(warn, "regent_sdk::live", "cancelled", "run cancelled"),
             LiveEvent::Dropped { .. } => {}
         }

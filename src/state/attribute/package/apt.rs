@@ -51,7 +51,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -104,6 +104,14 @@ impl Timeout for AptDesiredState {
                 state: _,
             } => Duration::from_secs(60),
         }
+    }
+}
+
+/// Another package manager run (unattended upgrades, a timer) holds the
+/// lock for a while.
+impl RetryDelay for AptDesiredState {
+    fn default_delay(&self) -> Duration {
+        Duration::from_secs(10)
     }
 }
 

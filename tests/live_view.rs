@@ -4,33 +4,47 @@
 use regent_sdk::hosts::live::{AttributeVerdict, LiveEvent, LiveSink, REDACTED};
 use regent_sdk::hosts::transports::{Connection, TargetUser};
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPool, SecretProvidersPoolBuilder};
-use regent_sdk::{DesiredState, ManagedHost, ManagedHostBuilder};
+use regent_sdk::{DesiredState, ManagedHost, ManagedHostBuilder, Runbook};
 use std::time::{Duration, Instant};
 
-/// A command (read from a secret) printing its own command line: the secret shows
-/// up in its output, hence in the outcome's details and in the logs.
-const SECRET_CMD: &str = r"tr '\0' ' ' < /proc/$$/cmdline";
+/// A secret given to a runbook, which prints it: it shows up in the command
+/// setting it, in the output, hence in the outcome's details and in the logs.
+const SECRET: &str = "/proc/s3cr3t-value";
 
 const STATE: &str = r#"---
 Attributes:
   - Name: slow
     Become: !None
-    Detail: !Exec
-      Cmd: "printf 'first\n'; sleep 1; printf 'second\n'"
-      Unless: "false"
+    Recheck: false
+    Detail: !CommandCheck { Cmd: "false" }
+    Remediate: !Runbook { Name: slow }
   - Name: from a secret
     Become: !None
-    Detail: !Exec
-      Cmd:
-        SecRef: REGENT_LIVE_VIEW_TEST_CMD
-        Provider: env
-      Unless: "false"
+    Recheck: false
+    Detail: !CommandCheck { Cmd: "false" }
+    Remediate: !Runbook
+      Name: secret
+      Inputs:
+        token: { SecRef: REGENT_LIVE_VIEW_TEST_CMD, Provider: env }
 "#;
+
+fn runbooks() -> Vec<Runbook> {
+    vec![
+        Runbook::from_yaml(
+            "Name: slow\nFrom: Host\nActions:\n  - Detail: !Command { Cmd: \"printf 'first\\n'; sleep 1; printf 'second\\n'\" }\n",
+        )
+        .unwrap(),
+        Runbook::from_yaml(
+            "Name: secret\nFrom: Host\nInputs:\n  token: { Type: Secret, Required: true }\nActions:\n  - Detail: !Command { Cmd: 'echo \"token=$REGENT_INPUT_TOKEN\"' }\n",
+        )
+        .unwrap(),
+    ]
+}
 
 fn secrets() -> SecretProvidersPool {
     // SAFETY: the only environment variable of these tests, always set to the same
     // value before being read
-    unsafe { std::env::set_var("REGENT_LIVE_VIEW_TEST_CMD", SECRET_CMD) };
+    unsafe { std::env::set_var("REGENT_LIVE_VIEW_TEST_CMD", SECRET) };
     SecretProvidersPoolBuilder::new()
         .with_default_provider(&SecretProvider::env_var("env"))
         .build()
@@ -50,6 +64,7 @@ fn localhost() -> ManagedHostBuilder {
 async fn connected_host() -> ManagedHost {
     let mut host = localhost().build(Some(secrets())).await.unwrap();
     host.connect().await.unwrap();
+    host.set_runbooks(runbooks());
     host
 }
 
@@ -86,43 +101,47 @@ async fn reach_streams_commands_while_they_run() {
     assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>());
     let events: Vec<&LiveEvent> = received.iter().map(|(_, update)| &update.event).collect();
 
-    // Attribute and remediation steps, in order
+    // Attribute, check, then the runbook remediating it, in order
     assert!(matches!(events[0], LiveEvent::AttributeStarted { index: 0, name } if name == "slow"));
-    // The `Unless` guard runs first (command 1)
     assert!(matches!(
         events[1],
-        LiveEvent::CommandStarted { exec_id: 1, command } if command == "false"
-    ));
-    assert!(matches!(
-        events[2],
-        LiveEvent::CommandFinished {
+        LiveEvent::CommandStarted {
             exec_id: 1,
-            return_code: Some(1)
+            command: _
         }
     ));
-    assert!(matches!(
-        events[3],
-        LiveEvent::AttributeAssessed {
-            index: 0,
-            verdict: AttributeVerdict::NonCompliant { remediations: 1 }
-        }
-    ));
-    assert!(matches!(
-        events[4],
-        LiveEvent::RemediationStarted { index: 0, .. }
-    ));
+    let position = |wanted: &dyn Fn(&LiveEvent) -> bool| {
+        events
+            .iter()
+            .position(|event| wanted(event))
+            .unwrap_or_else(|| panic!("not in {events:#?}"))
+    };
+    let assessed = position(&|event| {
+        matches!(
+            event,
+            LiveEvent::AttributeAssessed {
+                index: 0,
+                verdict: AttributeVerdict::NonCompliant { remediations: 1 }
+            }
+        )
+    });
+    let started = position(
+        &|event| matches!(event, LiveEvent::RunbookStarted { attribute: Some(0), runbook, from: _ } if runbook == "slow"),
+    );
+    let action = position(
+        &|event| matches!(event, LiveEvent::RunbookActionStarted { action: 0, name } if name == "Command"),
+    );
+    assert!(assessed < started && started < action);
 
     // The slow command: its lines come one second apart, i.e. while it runs
-    assert!(matches!(
-        events[5],
-        LiveEvent::CommandStarted { exec_id: 2, command } if command.starts_with("printf 'first")
-    ));
     let line_at = |wanted: &str| {
         received
             .iter()
             .find_map(|(at, update)| match &update.event {
                 LiveEvent::Output {
-                    exec_id: 2, line, ..
+                    exec_id: 2,
+                    stream: _,
+                    line,
                 } if line == wanted => Some(*at),
                 _ => None,
             })
@@ -136,15 +155,20 @@ async fn reach_streams_commands_while_they_run() {
             return_code: Some(0)
         }
     )));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, LiveEvent::RunbookFinished { exit_code: 0 }))
+    );
 
     // The secret is hidden in the command, its output and the outcome's details
     assert!(events.iter().any(|event| matches!(
         event,
-        LiveEvent::CommandStarted { exec_id: 4, command } if command == REDACTED
+        LiveEvent::CommandStarted { exec_id: 4, command } if command.contains(REDACTED)
     )));
     assert!(events.iter().any(|event| matches!(
         event,
-        LiveEvent::Output { exec_id: 4, line, .. } if line.trim() == format!("sh -c {REDACTED}")
+        LiveEvent::Output { exec_id: 4, stream: _, line } if *line == format!("token={REDACTED}")
     )));
     assert!(matches!(
         events.last().unwrap(),
@@ -155,7 +179,10 @@ async fn reach_streams_commands_while_they_run() {
     ));
     assert!(!format!("{events:?}").contains("/proc/"));
     let outcome = serde_json::to_string(&status).unwrap();
-    assert!(outcome.contains(REDACTED) && !outcome.contains("/proc/"));
+    assert!(
+        outcome.contains(REDACTED) && !outcome.contains("/proc/"),
+        "{outcome}"
+    );
 }
 
 /// A run must fit in a small thread stack, also in debug builds, where every future
@@ -263,11 +290,11 @@ mod logs {
         let output: Vec<&Value> = live
             .iter()
             .copied()
-            .filter(|line| line["target"] == "regent_sdk::live::output")
+            .filter(|line| line["target"] == "regent_sdk::live::output" && line["exec_id"] == 2)
             .collect();
         assert_eq!(output[0]["event"], "output");
         assert_eq!(output[0]["line"], "first");
-        assert_eq!(output[0]["exec_id"], 2, "after the `Unless` guard");
+        assert_eq!(output[0]["exec_id"], 2, "after the check");
         assert_eq!(output[0]["stream"], "stdout");
         assert_eq!(output[0]["attribute_index"], 0);
         assert_eq!(output[0]["attribute"], "slow");

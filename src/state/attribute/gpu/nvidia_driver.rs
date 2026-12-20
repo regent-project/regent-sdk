@@ -139,7 +139,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::HostFacts;
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -1392,6 +1392,8 @@ impl Timeout for NvidiaDriverDesiredState {
         Duration::from_secs(1800)
     }
 }
+
+impl RetryDelay for NvidiaDriverDesiredState {}
 
 impl Check for NvidiaDriverDesiredState {
     fn check(&self) -> Result<(), RegentError> {

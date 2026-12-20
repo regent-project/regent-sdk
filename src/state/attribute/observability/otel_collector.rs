@@ -123,7 +123,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::HostFacts;
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -228,6 +228,8 @@ impl Timeout for OtelCollectorDesiredState {
         Duration::from_secs(600)
     }
 }
+
+impl RetryDelay for OtelCollectorDesiredState {}
 
 impl OtelCollectorDesiredState {
     /// Collector installed in `version`, with its configuration left alone

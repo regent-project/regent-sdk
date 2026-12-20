@@ -181,14 +181,26 @@ mod tests {
                 }
             }
         }
-        assert_eq!(kinds, 32);
+        assert_eq!(kinds, 38);
     }
 
     #[test]
     fn every_attribute_type_is_described() {
         let schema = serde_json::to_value(super::attribute()).unwrap();
         let text = schema.to_string();
-        for kind in ["LineInFile", "Apt", "Command", "Service", "Docker", "Alloy"] {
+        for kind in [
+            "LineInFile",
+            "Apt",
+            "Command",
+            "Service",
+            "Docker",
+            "Alloy",
+            "HttpCheck",
+            "Liveness",
+            "IisAppPool",
+            "IisSite",
+            "WindowsFeature",
+        ] {
             assert!(text.contains(&format!("\"{kind}\"")), "{kind} missing");
         }
     }

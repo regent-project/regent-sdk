@@ -4,7 +4,7 @@
 //! managing connections to target hosts and executing compliance operations.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -34,12 +34,17 @@ use crate::hosts::transports::TargetUserKind;
 use crate::hosts::transports::Transport;
 use crate::hosts::transports::ssh2::Ssh2AuthReference;
 use crate::hosts::transports::sshoq::{SshoqAuthReference, SshoqConnectionParams, SshoqTlsConfig};
+use crate::runbook::{
+    self, InputValue, RemediationHistory, RunFrom, Runbook, RunbookCall, RunbookReport,
+    RunbookTrigger,
+};
 use crate::secrets::SecretProvidersPool;
 use crate::secrets::redact::Redactor;
 use crate::state::DesiredState;
-use crate::state::action::{Action, ActionOutcome, ActionReport, Step, triggered_by};
-use crate::state::attribute::Remediation;
+use crate::state::attribute::system::service::ServiceInternalOperation;
+use crate::state::attribute::{Attribute, Remediation, RemediationsList};
 use crate::state::compliance::AttributeComplianceAssessment;
+use crate::state::compliance::AttributeReport;
 use crate::state::compliance::Change;
 use crate::state::compliance::HostStatus;
 use crate::state::compliance::ManagedHostStatus;
@@ -585,6 +590,14 @@ pub struct ManagedHost {
     host_lock: Option<HostLockSettings>,
     /// Live mode (see [`crate::hosts::live`]); `None` (default): off.
     live: Option<LiveMode>,
+    /// Host variables (also in `context`), for runbooks' environment.
+    vars: BTreeMap<String, String>,
+    /// The runbooks attributes may name (`Remediate: !Runbook`).
+    runbooks: Vec<Runbook>,
+    /// Remediation failure counts given to the next Apply.
+    remediation_history: RemediationHistory,
+    /// Whether `From: Runner` runbooks may run (false: regops alone).
+    runner_runbooks: bool,
 }
 
 impl Clone for ManagedHost {
@@ -599,6 +612,10 @@ impl Clone for ManagedHost {
             connection_state: self.connection_state.clone(),
             host_lock: self.host_lock.clone(),
             live: self.live.clone(),
+            vars: self.vars.clone(),
+            runbooks: self.runbooks.clone(),
+            remediation_history: self.remediation_history.clone(),
+            runner_runbooks: self.runner_runbooks,
         }
     }
 }
@@ -613,6 +630,8 @@ impl ManagedHost {
         host_facts: Option<HostFacts>,
         secret_providers: Option<SecretProvidersPool>,
     ) -> ManagedHost {
+        let vars: BTreeMap<String, String> =
+            host_vars.clone().unwrap_or_default().into_iter().collect();
         let context = match host_vars {
             Some(content) => match tera::Context::from_serialize(&content) {
                 Ok(context) => context,
@@ -634,6 +653,10 @@ impl ManagedHost {
             connection_state: ConnectionState::Disconnected,
             host_lock: default_host_lock(),
             live: None,
+            vars,
+            runbooks: Vec::new(),
+            remediation_history: RemediationHistory::new(),
+            runner_runbooks: true,
         }
     }
 
@@ -672,6 +695,10 @@ impl ManagedHost {
             connection_state: ConnectionState::Disconnected,
             host_lock: default_host_lock(),
             live: None,
+            vars: final_vars.unwrap_or_default().into_iter().collect(),
+            runbooks: Vec::new(),
+            remediation_history: RemediationHistory::new(),
+            runner_runbooks: true,
         }
     }
 
@@ -784,7 +811,112 @@ impl ManagedHost {
                 "Writing an already-existing variable to context. Is this expected ?"
             );
         }
-        self.context.insert(key, &value);
+        self.context.insert(key.clone(), &value);
+        self.vars.insert(key, value);
+    }
+
+    /// The runbooks this host's attributes may name (`Remediate: !Runbook`).
+    pub fn set_runbooks(&mut self, runbooks: Vec<Runbook>) {
+        self.runbooks = runbooks;
+    }
+
+    pub fn runbooks(&self) -> &[Runbook] {
+        &self.runbooks
+    }
+
+    /// The remediation failure counts of earlier Applies (see
+    /// [`crate::runbook::history`]); the Apply's status gives the new ones.
+    pub fn set_remediation_history(&mut self, history: RemediationHistory) {
+        self.remediation_history = history;
+    }
+
+    /// Refuse `From: Runner` runbooks: where nothing plays the runner's part
+    /// (regops on its own). Their attributes are assessed, never
+    /// remediated.
+    pub fn refuse_runner_runbooks(&mut self) {
+        self.runner_runbooks = false;
+    }
+
+    /// Run a runbook on its own (trigger `Direct`), under the exclusive host
+    /// lock.
+    pub async fn run_runbook(
+        &mut self,
+        call: &RunbookCall,
+        cancel: &CancellationToken,
+    ) -> Result<RunbookReport, RegentError> {
+        let run_id = random_key();
+        let span = run_span(&run_id, &self.id, Mode::Apply);
+        async {
+            let Some(runbook) = runbook::find(&self.runbooks, &call.name).cloned() else {
+                return Err(RegentError::IncoherentDesiredState(format!(
+                    "no runbook named {}",
+                    call.name
+                )));
+            };
+            runbook.check()?;
+            runbook.resolve_inputs(&call.inputs)?;
+            if runbook.from == RunFrom::Runner && !self.runner_runbooks {
+                return Err(RegentError::IncoherentDesiredState(format!(
+                    "runbook {} runs From: Runner, refused here",
+                    runbook.name
+                )));
+            }
+            if !self.is_connected().await {
+                return Err(RegentError::NotConnectedToHost);
+            }
+            let host_lock = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(RegentError::AnyOtherError("cancelled".to_string())),
+                lock = self.acquire_host_lock(HostLockMode::Exclusive) => lock?,
+            };
+            self.enable_secret_caching();
+            let redactor = self.redactor();
+            let live = self.live_context(&run_id, Mode::Apply, &redactor);
+            let mut handler = LiveHandler::new(&mut self.handler, live.as_ref());
+            let report = runbook_in_run(
+                &mut handler,
+                &RunbookSite {
+                    host_id: &self.id,
+                    vars: &self.vars,
+                    template: &self.context,
+                    host_facts: &self.host_facts,
+                    secrets: &self.secret_providers,
+                    run_id: &run_id,
+                    live: live.as_ref(),
+                    redactor: &redactor,
+                    cancel,
+                },
+                &runbook,
+                &call.inputs,
+                RunbookTrigger::Direct,
+                None,
+                None,
+            )
+            .await;
+            host_lock.release().await;
+            Ok(report)
+        }
+        .instrument(span)
+        .await
+    }
+
+    /// Refuse an Apply naming runbooks this host does not have, or giving
+    /// them wrong inputs.
+    fn check_runbooks(&self, desired_state: &DesiredState) -> Result<(), RegentError> {
+        for attribute in desired_state.attributes.iter() {
+            for call in attribute.runbook_calls() {
+                let Some(runbook) = runbook::find(&self.runbooks, &call.name) else {
+                    return Err(RegentError::IncoherentDesiredState(format!(
+                        "attribute {}: no runbook named {}",
+                        attribute.name(),
+                        call.name
+                    )));
+                };
+                runbook.check()?;
+                runbook.resolve_inputs(&call.inputs)?;
+            }
+        }
+        Ok(())
     }
 
     /// Set the host facts.
@@ -1039,86 +1171,6 @@ impl ManagedHost {
             .await
     }
 
-    // Run one triggered action; its failure never stops the run.
-    async fn run_action(
-        &mut self,
-        index: usize,
-        action: &Action,
-        triggered_by: Vec<String>,
-        live: Option<&LiveContext>,
-        redactor: &Redactor,
-    ) -> ActionReport {
-        let name = action.name();
-        let ignore_errors = action.ignores_errors();
-        let report = |operation, outcome| {
-            let outcome = ActionOutcome::Ran {
-                triggered_by,
-                outcome,
-            };
-            if let Some(live) = live {
-                live.emit(LiveEvent::ActionFinished {
-                    index,
-                    outcome: outcome.clone(),
-                });
-            }
-            ActionReport {
-                index,
-                name: name.clone(),
-                operation,
-                ignore_errors,
-                outcome,
-            }
-        };
-        let action = match action.consider_context(&self.context) {
-            Ok(action) => action,
-            Err(details) => {
-                let redaction = redactor.snapshot().await;
-                let details = match &details {
-                    RegentError::FailureToConsiderContext(content) => redaction.apply(content),
-                    _ => redaction.debug(&details),
-                };
-                warn!(target: "run", action = name.as_str(), details, "Action not run");
-                return report(
-                    action.operation(),
-                    InternalOperationOutcome::Failure(details),
-                );
-            }
-        };
-        let operation = action.operation();
-        if let Some(live) = live {
-            live.emit(LiveEvent::ActionStarted {
-                index,
-                name: name.clone(),
-                operation: operation.clone(),
-            });
-        }
-        let mut handler = LiveHandler::new(&mut self.handler, live);
-        let result = operation
-            .apply_desired_state(
-                &mut handler,
-                &self.host_facts,
-                &self.secret_providers,
-                action.timeout(),
-            )
-            .await;
-        let redaction = redactor.snapshot().await;
-        let outcome = match result {
-            Ok(outcome) => redaction.outcome(outcome),
-            Err(details) => {
-                InternalOperationOutcome::Failure(redaction.apply(&details.to_string()))
-            }
-        };
-        match &outcome {
-            InternalOperationOutcome::Failure(details) => {
-                warn!(target: "run", action = name.as_str(), details, "Action failed")
-            }
-            InternalOperationOutcome::Success(_) | InternalOperationOutcome::AllowedFailure(_) => {
-                info!(target: "run", action = name.as_str(), "Action ran")
-            }
-        }
-        report(operation, outcome)
-    }
-
     /// The assessment of run `run_id` (the caller provides the `run` span).
     pub(crate) async fn assess_in_run(
         &mut self,
@@ -1164,49 +1216,13 @@ impl ManagedHost {
             }
         };
 
-        let mut would_change: Vec<(Option<String>, String)> = Vec::new();
-        let mut actions: Vec<ActionReport> = Vec::new();
+        let mut would_change: Vec<String> = Vec::new();
 
-        for (index, step) in desired_state.steps.iter().enumerate() {
-            let attribute = match step {
-                Step::Attribute(attribute) => attribute,
-                Step::Action(action) => {
-                    if cancel.is_cancelled() {
-                        info!(target: "run", "Assessment cancelled");
-                        emit(LiveEvent::Cancelled);
-                        actions.extend(skipped_actions(
-                            desired_state,
-                            index,
-                            ActionOutcome::Cancelled,
-                            live,
-                        ));
-                        return Ok(ManagedHostStatus::cancelled(
-                            final_remediations_list
-                                .into_iter()
-                                .map(|remediation| Change::from(remediation, None))
-                                .collect(),
-                        )
-                        .with_actions(actions));
-                    }
-                    let because = triggered_by(&action.trigger(), &would_change);
-                    let report = match because {
-                        Some(because) if action.runs_on_assess() => {
-                            self.run_action(index, action, because, live, &redactor)
-                                .await
-                        }
-                        because => {
-                            let outcome = match because {
-                                Some(because) => ActionOutcome::WouldRun { because },
-                                None => ActionOutcome::NotTriggered,
-                            };
-                            skipped_action(index, action, outcome, live)
-                        }
-                    };
-                    actions.push(report);
-                    continue;
-                }
-            };
+        for (index, attribute) in desired_state.attributes.iter().enumerate() {
             let attribute_span = span!(Level::INFO, "attribute", attr_name = attribute.name());
+            if let Some((remediation, by)) = attribute.triggered(&would_change) {
+                info!(target: "run", attr_name = attribute.name(), triggered_by = ?by, remediation = remediation.display(), "Would run at an Apply, after these changes");
+            }
 
             // We execute the entire loop iteration inside an instrumented async block for tracing consistency
             let iteration = async {
@@ -1218,14 +1234,18 @@ impl ManagedHost {
                 // Taking context into account before working on the Attribute
                 match attribute.consider_context(&self.context) {
                     Ok(context_aware_attribute) => {
-                        match context_aware_attribute
-                            .assess(
-                                &mut handler,
-                                &self.host_facts,
-                                &self.secret_providers,
-                            )
-                            .await
-                        {
+                        let assessment = assess_retrying(
+                            &context_aware_attribute,
+                            &mut handler,
+                            &self.host_facts,
+                            &self.secret_providers,
+                            &CancellationToken::new(),
+                        )
+                        .await
+                        .unwrap_or(Err(RegentError::InternalLogicError(
+                            "assessment cancelled".to_string(),
+                        )));
+                        match assessment {
                             Ok(attribute_compliance_assessment) => {
                                 match attribute_compliance_assessment {
                                     AttributeComplianceAssessment::Compliant => {
@@ -1301,19 +1321,12 @@ impl ManagedHost {
             let Some(iteration_result) = iteration_result else {
                 info!(target: "run", "Assessment cancelled");
                 emit(LiveEvent::Cancelled);
-                actions.extend(skipped_actions(
-                    desired_state,
-                    index,
-                    ActionOutcome::Cancelled,
-                    live,
-                ));
                 return Ok(ManagedHostStatus::cancelled(
                     final_remediations_list
                         .into_iter()
                         .map(|remediation| Change::from(remediation, None))
                         .collect(),
-                )
-                .with_actions(actions));
+                ));
             };
 
             // Process the control-flow state safely outside the span tracking lifecycle
@@ -1322,12 +1335,12 @@ impl ManagedHost {
                     if !remediations.is_empty() {
                         compliant = false;
                         final_remediations_list.extend(remediations);
-                        would_change.push((attribute.name.clone(), attribute.name()));
+                        would_change.extend(attribute.name.clone());
                     }
                 }
                 Ok(None) => {
                     compliant = false;
-                    would_change.push((attribute.name.clone(), attribute.name()));
+                    would_change.extend(attribute.name.clone());
                 }
                 Err(details) => {
                     return Err(details);
@@ -1336,9 +1349,9 @@ impl ManagedHost {
         }
 
         if compliant {
-            Ok(ManagedHostStatus::compliant().with_actions(actions))
+            Ok(ManagedHostStatus::compliant())
         } else {
-            Ok(ManagedHostStatus::non_compliant(final_remediations_list).with_actions(actions))
+            Ok(ManagedHostStatus::non_compliant(final_remediations_list))
         }
     }
 
@@ -1447,37 +1460,19 @@ impl ManagedHost {
             }
         };
 
-        let mut changed: Vec<(Option<String>, String)> = Vec::new();
-        let mut actions: Vec<ActionReport> = Vec::new();
-        // After a failed attribute: later attributes are skipped, later
-        // actions still run when already triggered
-        let mut stopped = false;
-        let mut next = desired_state.steps.len();
+        let mut remediated: Vec<AttributeReport> = Vec::new();
+        let mut changed_names: Vec<String> = Vec::new();
+        self.check_runbooks(desired_state)?;
+        let mut history = self.remediation_history.clone();
 
-        for (index, step) in desired_state.steps.iter().enumerate() {
+        for (index, attribute) in desired_state.attributes.iter().enumerate() {
             if cancel.is_cancelled() {
                 cancelled = true;
-                next = index;
                 break;
             }
-            let attribute = match step {
-                Step::Attribute(_) if stopped => continue,
-                Step::Attribute(attribute) => attribute,
-                Step::Action(action) => {
-                    let report = match triggered_by(&action.trigger(), &changed) {
-                        Some(because) => {
-                            self.run_action(index, action, because, live, &redactor)
-                                .await
-                        }
-                        None if stopped => {
-                            skipped_action(index, action, ActionOutcome::NotReached, live)
-                        }
-                        None => skipped_action(index, action, ActionOutcome::NotTriggered, live),
-                    };
-                    actions.push(report);
-                    continue;
-                }
-            };
+            let changed = &changed_names;
+            let history_now = &history;
+            let history_key = attribute.history_key(index);
 
             let attribute_span = span!(Level::INFO, "attribute", attr_name = attribute.name());
 
@@ -1492,14 +1487,24 @@ impl ManagedHost {
                     Ok(context_aware_attribute) => {
                         let timeout_duration = context_aware_attribute.timeout();
 
-                        match context_aware_attribute
-                            .assess(
-                                &mut handler,
-                                &self.host_facts,
-                                &self.secret_providers,
-                            )
-                            .await
-                        {
+                        let Some(assessment) = assess_retrying(
+                            &context_aware_attribute,
+                            &mut handler,
+                            &self.host_facts,
+                            &self.secret_providers,
+                            cancel,
+                        )
+                        .await
+                        else {
+                            return Ok(LoopControl::Cancelled {
+                                actions: Vec::new(),
+                            });
+                        };
+                        let assessment = with_triggered(
+                            assessment,
+                            context_aware_attribute.triggered(changed),
+                        );
+                        match assessment {
                             Ok(attribute_compliance) => {
                                 match attribute_compliance {
                                     AttributeComplianceAssessment::Compliant => {
@@ -1521,8 +1526,28 @@ impl ManagedHost {
                                             },
                                         });
 
+                                        let check_output = match remediations.iter().next() {
+                                            Some(Remediation::Runbook(operation)) => operation.check_output.clone(),
+                                            _ => None,
+                                        };
+                                        if let Some(reached) = history_now.limited(
+                                            &history_key,
+                                            context_aware_attribute.remediation_limit(),
+                                        ) {
+                                            warn!(target: "run", limit = reached.limit, failures = reached.failures, "Remediation limit reached, not remediated");
+                                            emit(LiveEvent::RemediationLimitReached {
+                                                index,
+                                                limit: reached.clone(),
+                                            });
+                                            return Ok(LoopControl::Limited {
+                                                limit: reached,
+                                                check_output,
+                                            });
+                                        }
+
                                         let mut local_failed = false;
                                         let mut local_actions = Vec::new();
+                                        let mut local_runbook = None;
 
                                         for remediation in remediations.iter() {
                                             // Cooperative cancellation: between actions only
@@ -1538,19 +1563,71 @@ impl ManagedHost {
                                             };
                                             let remediation_span = span!(Level::INFO, "remediation", action = redaction.debug(remediation));
 
+                                            if let Remediation::Runbook(operation) = remediation {
+                                                let Some(runbook) = runbook::find(&self.runbooks, &operation.runbook) else {
+                                                    return Err(RegentError::IncoherentDesiredState(format!("no runbook named {}", operation.runbook)));
+                                                };
+                                                if runbook.from == RunFrom::Runner && !self.runner_runbooks {
+                                                    let reason = format!("runbook {} needs a runner (From: Runner)", runbook.name);
+                                                    warn!(target: "run", reason, "Remediation refused");
+                                                    return Ok(LoopControl::Refused {
+                                                        reason,
+                                                        check_output,
+                                                    });
+                                                }
+                                            }
                                             emit(LiveEvent::RemediationStarted {
                                                 index,
                                                 remediation: remediation.clone(),
                                             });
-                                            let remediation_result = remediation
-                                                .apply_desired_state(
-                                                    &mut handler,
-                                                    &self.host_facts,
-                                                    &self.secret_providers,
-                                                    timeout_duration,
-                                                )
-                                                .instrument(remediation_span.clone())
-                                                .await;
+                                            let remediation_result = match remediation {
+                                                Remediation::Runbook(operation) => {
+                                                    let runbook = runbook::find(&self.runbooks, &operation.runbook)
+                                                        .cloned()
+                                                        .ok_or_else(|| RegentError::IncoherentDesiredState(format!("no runbook named {}", operation.runbook)))?;
+                                                    let report = runbook_in_run(
+                                                        &mut handler,
+                                                        &RunbookSite {
+                                                            host_id: &self.id,
+                                                            vars: &self.vars,
+                                                            template: &self.context,
+                                                            host_facts: &self.host_facts,
+                                                            secrets: &self.secret_providers,
+                                                            run_id,
+                                                            live,
+                                                            redactor: &redactor,
+                                                            cancel,
+                                                        },
+                                                        &runbook,
+                                                        &operation.inputs,
+                                                        RunbookTrigger::Remediation {
+                                                            attribute: operation.attribute.clone(),
+                                                        },
+                                                        operation.check_output.clone(),
+                                                        Some(index),
+                                                    )
+                                                    .instrument(remediation_span.clone())
+                                                    .await;
+                                                    let outcome = if report.succeeded() {
+                                                        InternalOperationOutcome::Success(Some(report.summary()))
+                                                    } else {
+                                                        InternalOperationOutcome::Failure(report.summary())
+                                                    };
+                                                    local_runbook = Some(report);
+                                                    Ok(outcome)
+                                                }
+                                                _ => {
+                                                    remediation
+                                                        .apply_desired_state(
+                                                            &mut handler,
+                                                            &self.host_facts,
+                                                            &self.secret_providers,
+                                                            timeout_duration,
+                                                        )
+                                                        .instrument(remediation_span.clone())
+                                                        .await
+                                                }
+                                            };
 
                                             // Secrets resolved by the remediation itself included
                                             let redaction = redactor.snapshot().await;
@@ -1592,19 +1669,82 @@ impl ManagedHost {
                                             }
                                         }
 
+                                        if local_failed || !context_aware_attribute.rechecks() {
+                                            return Ok(LoopControl::Remediated {
+                                                failed: local_failed,
+                                                actions: local_actions,
+                                                recheck: None,
+                                                runbook: local_runbook,
+                                                check_output,
+                                            });
+                                        }
+                                        let Some(recheck) = assess_retrying(
+                                            &context_aware_attribute,
+                                            &mut handler,
+                                            &self.host_facts,
+                                            &self.secret_providers,
+                                            cancel,
+                                        )
+                                        .await
+                                        else {
+                                            return Ok(LoopControl::Cancelled {
+                                                actions: local_actions,
+                                            });
+                                        };
+                                        let redaction = redactor.snapshot().await;
+                                        let verdict = match recheck {
+                                            Ok(AttributeComplianceAssessment::Compliant) => {
+                                                AttributeVerdict::Compliant
+                                            }
+                                            Ok(AttributeComplianceAssessment::NonCompliant(remediations)) => {
+                                                AttributeVerdict::NonCompliant {
+                                                    remediations: remediations.len(),
+                                                }
+                                            }
+                                            Ok(AttributeComplianceAssessment::NonCompliantFatal(details)) => {
+                                                AttributeVerdict::NonCompliantFatal {
+                                                    details: redaction.apply(&details),
+                                                }
+                                            }
+                                            Err(details) => AttributeVerdict::Failed {
+                                                error: redaction.apply(&details.to_string()),
+                                            },
+                                        };
+                                        let fixed = verdict == AttributeVerdict::Compliant;
+                                        if fixed {
+                                            info!(target: "run", "Compliant after remediation");
+                                        } else {
+                                            warn!(target: "run", verdict = ?verdict, "Still not compliant after remediation");
+                                        }
+                                        emit(LiveEvent::AttributeRechecked {
+                                            index,
+                                            verdict: verdict.clone(),
+                                        });
                                         Ok(LoopControl::Remediated {
-                                            failed: local_failed,
-                                            actions: local_actions
+                                            failed: !fixed,
+                                            actions: local_actions,
+                                            recheck: Some(verdict),
+                                            runbook: local_runbook,
+                                            check_output,
                                         })
                                     }
                                     AttributeComplianceAssessment::NonCompliantFatal(details) => {
                                         let details = redactor.snapshot().await.apply(&details);
-                                        error!(target: "run", details, "Not compliant and no remediation possible");
+                                        let left = context_aware_attribute.is_check();
+                                        if left {
+                                            warn!(target: "run", details, "Not compliant, no remediation to run");
+                                        } else {
+                                            error!(target: "run", details, "Not compliant and no remediation possible");
+                                        }
                                         emit(LiveEvent::AttributeAssessed {
                                             index,
-                                            verdict: AttributeVerdict::NonCompliantFatal { details },
+                                            verdict: AttributeVerdict::NonCompliantFatal { details: details.clone() },
                                         });
-                                        Ok(LoopControl::Fatal)
+                                        if left {
+                                            Ok(LoopControl::LeftNonCompliant { check_output: details })
+                                        } else {
+                                            Ok(LoopControl::Fatal)
+                                        }
                                     }
                                 }
                             }
@@ -1639,33 +1779,72 @@ impl ManagedHost {
 
             // Process loop control and state changes outside of the tracing block context
             match iteration_result {
-                Ok(LoopControl::Continue) => {}
+                Ok(LoopControl::Continue) => {
+                    history.reset(&history_key);
+                }
                 Ok(LoopControl::Cancelled { actions: done }) => {
-                    if succeeded(&done) {
-                        changed.push((attribute.name.clone(), attribute.name()));
-                    }
                     changes.extend(done);
                     cancelled = true;
-                    next = index + 1;
                     break;
                 }
                 Ok(LoopControl::Fatal) => {
                     final_host_status = HostStatus::Failed;
                 }
+                Ok(LoopControl::LeftNonCompliant { check_output }) => {
+                    if !matches!(final_host_status, HostStatus::Failed) {
+                        final_host_status = HostStatus::NonCompliant;
+                    }
+                    let mut report = AttributeReport::new(index, attribute.name());
+                    report.check_output = Some(check_output);
+                    remediated.push(report);
+                }
+                Ok(LoopControl::Limited {
+                    limit,
+                    check_output,
+                }) => {
+                    if !matches!(final_host_status, HostStatus::Failed) {
+                        final_host_status = HostStatus::NonCompliant;
+                    }
+                    let mut report = AttributeReport::new(index, attribute.name());
+                    report.check_output = check_output;
+                    report.remediation_limit_reached = Some(limit);
+                    remediated.push(report);
+                }
+                Ok(LoopControl::Refused {
+                    reason,
+                    check_output,
+                }) => {
+                    if !matches!(final_host_status, HostStatus::Failed) {
+                        final_host_status = HostStatus::NonCompliant;
+                    }
+                    let mut report = AttributeReport::new(index, attribute.name());
+                    report.check_output = check_output;
+                    report.refused = Some(reason);
+                    remediated.push(report);
+                }
                 Ok(LoopControl::Remediated {
                     failed,
                     actions: done,
+                    recheck,
+                    runbook,
+                    check_output,
                 }) => {
-                    if succeeded(&done) {
-                        changed.push((attribute.name.clone(), attribute.name()));
-                    }
                     changes.extend(done);
+                    let mut report = AttributeReport::new(index, attribute.name());
+                    report.recheck = recheck;
+                    report.runbook = runbook;
+                    report.check_output = check_output;
+                    remediated.push(report);
                     if failed {
+                        history.failed(&history_key, chrono::Utc::now());
                         final_host_status = HostStatus::Failed;
-                        stopped = true;
-                    } else if !matches!(final_host_status, HostStatus::Failed) {
+                        break;
+                    }
+                    history.reset(&history_key);
+                    if matches!(final_host_status, HostStatus::Compliant) {
                         final_host_status = HostStatus::Remediated;
                     }
+                    changed_names.extend(attribute.name.clone());
                 }
                 Err(details) => {
                     return Err(details);
@@ -1676,21 +1855,87 @@ impl ManagedHost {
         if cancelled {
             info!(target: "run", "Remediation cancelled");
             emit(LiveEvent::Cancelled);
-            actions.extend(skipped_actions(
-                desired_state,
-                next,
-                ActionOutcome::Cancelled,
-                live,
-            ));
-            return Ok(ManagedHostStatus::cancelled(changes).with_actions(actions));
+            return Ok(ManagedHostStatus::cancelled(changes)
+                .with_attributes(remediated)
+                .with_remediation_history(history));
         }
 
         let status = match final_host_status {
             HostStatus::Compliant => ManagedHostStatus::compliant(),
             HostStatus::Failed => ManagedHostStatus::failed(changes),
+            HostStatus::NonCompliant => ManagedHostStatus::left_non_compliant(changes),
             _ => ManagedHostStatus::remediated(changes),
         };
-        Ok(status.with_actions(actions))
+        Ok(status
+            .with_attributes(remediated)
+            .with_remediation_history(history))
+    }
+}
+
+/// What a runbook run needs from its host and run.
+struct RunbookSite<'a> {
+    host_id: &'a str,
+    vars: &'a BTreeMap<String, String>,
+    template: &'a tera::Context,
+    host_facts: &'a Option<HostFacts>,
+    secrets: &'a Option<SecretProvidersPool>,
+    run_id: &'a str,
+    live: Option<&'a LiveContext>,
+    redactor: &'a Redactor,
+    cancel: &'a CancellationToken,
+}
+
+/// Run `runbook`: `From: Host` through `host` (the host's transport, live
+/// view included), `From: Runner` on this machine.
+async fn runbook_in_run<H: Transport>(
+    host: &mut H,
+    site: &RunbookSite<'_>,
+    runbook: &Runbook,
+    inputs: &BTreeMap<String, InputValue>,
+    trigger: RunbookTrigger,
+    check_output: Option<String>,
+    attribute_index: Option<usize>,
+) -> RunbookReport {
+    let invocation = runbook::run::Invocation {
+        runbook,
+        inputs,
+        trigger,
+        check_output,
+        host_id: site.host_id,
+        run_id: site.run_id,
+        vars: site.vars,
+        template: site.template,
+        attribute_index,
+    };
+    match runbook.from {
+        RunFrom::Host => {
+            runbook::run::run(
+                invocation,
+                host,
+                runbook::run::host_target(site.host_facts),
+                site.host_facts,
+                site.secrets,
+                site.live,
+                site.redactor,
+                site.cancel,
+            )
+            .await
+        }
+        RunFrom::Runner => {
+            let mut local = LocalTransport::from(WhichUser::CurrentUser);
+            let mut handler = LiveHandler::new(&mut local, site.live);
+            runbook::run::run(
+                invocation,
+                &mut handler,
+                runbook::run::runner_target(),
+                &None,
+                site.secrets,
+                site.live,
+                site.redactor,
+                site.cancel,
+            )
+            .await
+        }
     }
 }
 
@@ -1737,6 +1982,20 @@ pub trait ApplyDesiredState<Handler: Transport> {
 pub trait Timeout {
     /// Get the default timeout for this operation.
     fn default_timeout(&self) -> Duration;
+}
+
+/// Default wait between two assessments of an attribute's `Retries`.
+pub const DEFAULT_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// Trait for attributes whose assessment may be retried (`Retries`).
+///
+/// Override `default_delay` where the usual time to converge differs from
+/// [`DEFAULT_RETRY_DELAY`] (a package manager lock, a slow service start…);
+/// the attribute's `Delay` still wins.
+pub trait RetryDelay {
+    fn default_delay(&self) -> Duration {
+        DEFAULT_RETRY_DELAY
+    }
 }
 
 /// Outcome of an attribute-level operation.
@@ -1798,52 +2057,57 @@ pub enum InternalOperationOutcome {
     AllowedFailure(String),
 }
 
-// An action that does not run, reported as such
-fn skipped_action(
-    index: usize,
-    action: &Action,
-    outcome: ActionOutcome,
-    live: Option<&LiveContext>,
-) -> ActionReport {
-    if let Some(live) = live {
-        live.emit(LiveEvent::ActionFinished {
-            index,
-            outcome: outcome.clone(),
-        });
+/// Add to an Apply's assessment the reload / restart `triggered` by earlier
+/// attributes remediated in this run (`RestartOn` / `ReloadOn`); nothing is
+/// added when the service is started or restarted anyway.
+fn with_triggered(
+    assessment: Result<AttributeComplianceAssessment, RegentError>,
+    triggered: Option<(Remediation, Vec<String>)>,
+) -> Result<AttributeComplianceAssessment, RegentError> {
+    let Some((remediation, by)) = triggered else {
+        return assessment;
+    };
+    let mut remediations = match assessment {
+        Ok(AttributeComplianceAssessment::Compliant) => Vec::new(),
+        Ok(AttributeComplianceAssessment::NonCompliant(list)) => list.into_inner(),
+        other => return other,
+    };
+    let starts = remediations.iter().any(|r| {
+        matches!(r, Remediation::Service(operation) if matches!(
+            operation.operation,
+            ServiceInternalOperation::Start(_) | ServiceInternalOperation::Restart(_)
+        ))
+    });
+    if !starts {
+        info!(target: "run", triggered_by = ?by, remediation = remediation.display(), "Due after a change in this run");
+        remediations.push(remediation);
     }
-    ActionReport {
-        index,
-        name: action.name(),
-        operation: action.operation(),
-        ignore_errors: action.ignores_errors(),
-        outcome,
-    }
+    RemediationsList::from(remediations).map(AttributeComplianceAssessment::NonCompliant)
 }
 
-// The actions from step `from` on, none of which runs
-fn skipped_actions(
-    desired_state: &DesiredState,
-    from: usize,
-    outcome: ActionOutcome,
-    live: Option<&LiveContext>,
-) -> Vec<ActionReport> {
-    desired_state
-        .steps
-        .iter()
-        .enumerate()
-        .skip(from)
-        .filter_map(|(index, step)| match step {
-            Step::Action(action) => Some(skipped_action(index, action, outcome.clone(), live)),
-            Step::Attribute(_) => None,
-        })
-        .collect()
-}
-
-// The attribute changed something on the host
-fn succeeded(changes: &[Change]) -> bool {
-    changes
-        .iter()
-        .any(|change| matches!(change.result(), Some(InternalOperationOutcome::Success(_))))
+/// Assess `attribute`, again up to `Retries` times (`Delay` apart) while it
+/// is not compliant; `None` when cancelled during a delay.
+async fn assess_retrying<H: Transport>(
+    attribute: &Attribute,
+    transport: &mut H,
+    host_facts: &Option<HostFacts>,
+    secret_providers: &Option<SecretProvidersPool>,
+    cancel: &CancellationToken,
+) -> Option<Result<AttributeComplianceAssessment, RegentError>> {
+    let mut left = attribute.retries();
+    loop {
+        let result = Box::pin(attribute.assess(transport, host_facts, secret_providers)).await;
+        if matches!(result, Ok(AttributeComplianceAssessment::Compliant)) || left == 0 {
+            return Some(result);
+        }
+        left -= 1;
+        debug!(target: "run", retries_left = left, "Not compliant yet, assessing again");
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return None,
+            _ = tokio::time::sleep(attribute.delay()) => {}
+        }
+    }
 }
 
 // Internal state tracking helper for out-of-span control flow
@@ -1852,12 +2116,95 @@ enum LoopControl {
     Remediated {
         failed: bool,
         actions: Vec<Change>,
+        recheck: Option<AttributeVerdict>,
+        runbook: Option<RunbookReport>,
+        check_output: Option<String>,
+    },
+    /// The remediation limit is reached: not remediated, not failed.
+    Limited {
+        limit: crate::runbook::LimitReached,
+        check_output: Option<String>,
+    },
+    /// The remediation may not run here (a runner's runbook, no runner).
+    Refused {
+        reason: String,
+        check_output: Option<String>,
     },
     /// Cancellation seen between two actions; carries the actions already done
     Cancelled {
         actions: Vec<Change>,
     },
     Fatal,
+    /// A check failed: nothing to run, the host stays non-compliant.
+    LeftNonCompliant {
+        check_output: String,
+    },
+}
+
+#[cfg(test)]
+mod triggered_tests {
+    use super::*;
+    use crate::state::attribute::system::service::ServiceOperation;
+
+    fn service(operation: ServiceInternalOperation) -> Remediation {
+        Remediation::Service(ServiceOperation::new(operation, Become::None))
+    }
+
+    fn reload() -> Option<(Remediation, Vec<String>)> {
+        Some((
+            service(ServiceInternalOperation::Reload("nginx".into())),
+            vec!["config".into()],
+        ))
+    }
+
+    fn remediations(assessment: Result<AttributeComplianceAssessment, RegentError>) -> Vec<String> {
+        match assessment {
+            Ok(AttributeComplianceAssessment::NonCompliant(list)) => {
+                list.iter().map(Remediation::display).collect()
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_compliant_service_gets_the_reload() {
+        let merged = with_triggered(Ok(AttributeComplianceAssessment::Compliant), reload());
+        assert_eq!(remediations(merged), ["Reload service nginx"]);
+    }
+
+    #[test]
+    fn a_service_being_started_needs_no_reload() {
+        let start = RemediationsList::from(vec![service(ServiceInternalOperation::Start(
+            "nginx".into(),
+        ))])
+        .unwrap();
+        let merged = with_triggered(
+            Ok(AttributeComplianceAssessment::NonCompliant(start)),
+            reload(),
+        );
+        assert_eq!(remediations(merged), ["Start service nginx"]);
+    }
+
+    #[test]
+    fn other_remediations_keep_the_reload() {
+        let enable = RemediationsList::from(vec![service(ServiceInternalOperation::Enable(
+            "nginx".into(),
+        ))])
+        .unwrap();
+        let merged = with_triggered(
+            Ok(AttributeComplianceAssessment::NonCompliant(enable)),
+            reload(),
+        );
+        assert_eq!(remediations(merged).len(), 2);
+    }
+
+    #[test]
+    fn nothing_triggered_changes_nothing() {
+        assert!(matches!(
+            with_triggered(Ok(AttributeComplianceAssessment::Compliant), None),
+            Ok(AttributeComplianceAssessment::Compliant)
+        ));
+    }
 }
 
 #[cfg(feature = "proto")]

@@ -23,35 +23,23 @@ message RustDuration {
   uint32 nanos = 2;
 }
 
-// crate::state::action::ActionOutcome
-message ActionOutcome {
-  oneof variant_kind {
-    ActionOutcome_Ran ran = 1;
-    ActionOutcome_WouldRun would_run = 2;
-    Unit not_triggered = 3;
-    Unit not_reached = 4;
-    Unit cancelled = 5;
-  }
-}
-
-// crate::state::action::ActionOutcome::Ran
-message ActionOutcome_Ran {
-  repeated string triggered_by = 1;
-  InternalOperationOutcome outcome = 2;
-}
-
-// crate::state::action::ActionOutcome::WouldRun
-message ActionOutcome_WouldRun {
-  repeated string because = 1;
-}
-
-// crate::state::action::ActionReport
+// crate::runbook::report::ActionReport
 message ActionReport {
   uint64 index = 1;
   string name = 2;
-  Remediation operation = 3;
-  bool ignore_errors = 4;
-  ActionOutcome outcome = 5;
+  optional int64 exit_code = 6;
+  string stdout = 7;
+  string stderr = 8;
+  optional string error = 9;
+  bool continued = 10;
+  Timestamp started_at = 11;
+  Timestamp finished_at = 12;
+  reserved 3;
+  reserved "operation";
+  reserved 4;
+  reserved "ignore_errors";
+  reserved 5;
+  reserved "outcome";
 }
 
 // crate::state::attribute::observability::AgentRepository
@@ -279,6 +267,17 @@ message AptRepoInternalOperation_RemoveFile {
 message AptRepoOperation {
   AptRepoInternalOperation operation = 1;
   Become become_ = 2;
+}
+
+// crate::state::compliance::AttributeReport
+message AttributeReport {
+  uint64 index = 1;
+  string name = 2;
+  AttributeVerdict recheck = 3;
+  optional string check_output = 4;
+  RunbookReport runbook = 5;
+  LimitReached remediation_limit_reached = 6;
+  optional string refused = 7;
 }
 
 // crate::hosts::live::AttributeVerdict
@@ -820,6 +819,113 @@ message HostnameOperation {
   Become become_ = 2;
 }
 
+// crate::state::attribute::windows::iis_app_pool::IisAppPoolInternalOperation
+message IisAppPoolInternalOperation {
+  oneof variant_kind {
+    string create = 1;
+    string remove = 2;
+    string start = 3;
+    string stop = 4;
+    string recycle = 5;
+    string restart = 6;
+    IisAppPoolInternalOperation_Set set = 7;
+    IisAppPoolInternalOperation_SetSchedule set_schedule = 8;
+  }
+}
+
+// crate::state::attribute::windows::iis_app_pool::IisAppPoolInternalOperation::Set
+message IisAppPoolInternalOperation_Set {
+  string pool = 1;
+  string property = 2;
+  string value = 3;
+}
+
+// crate::state::attribute::windows::iis_app_pool::IisAppPoolInternalOperation::SetSchedule
+message IisAppPoolInternalOperation_SetSchedule {
+  string pool = 1;
+  repeated string times = 2;
+}
+
+// crate::state::attribute::windows::iis_app_pool::IisAppPoolOperation
+message IisAppPoolOperation {
+  IisAppPoolInternalOperation operation = 1;
+}
+
+// crate::state::attribute::windows::iis_site::IisBinding
+message IisBinding {
+  string protocol = 1;
+  string ip_address = 2;
+  uint32 port = 3;
+  string host_name = 4;
+  bool sni = 5;
+  optional string certificate_thumbprint = 6;
+  optional string certificate_store = 7;
+}
+
+// crate::state::attribute::windows::iis_site::IisSiteInternalOperation
+message IisSiteInternalOperation {
+  oneof variant_kind {
+    IisSiteInternalOperation_Create create = 1;
+    string remove = 2;
+    string start = 3;
+    string stop = 4;
+    IisSiteInternalOperation_SetPhysicalPath set_physical_path = 5;
+    IisSiteInternalOperation_SetApplicationPool set_application_pool = 6;
+    IisSiteInternalOperation_SetBindings set_bindings = 7;
+    IisSiteInternalOperation_BindCertificate bind_certificate = 8;
+  }
+}
+
+// crate::state::attribute::windows::iis_site::IisSiteInternalOperation::Create
+message IisSiteInternalOperation_Create {
+  string site = 1;
+  string physical_path = 2;
+  repeated IisBinding bindings = 3;
+}
+
+// crate::state::attribute::windows::iis_site::IisSiteInternalOperation::SetPhysicalPath
+message IisSiteInternalOperation_SetPhysicalPath {
+  string site = 1;
+  string path = 2;
+}
+
+// crate::state::attribute::windows::iis_site::IisSiteInternalOperation::SetApplicationPool
+message IisSiteInternalOperation_SetApplicationPool {
+  string site = 1;
+  string pool = 2;
+}
+
+// crate::state::attribute::windows::iis_site::IisSiteInternalOperation::SetBindings
+message IisSiteInternalOperation_SetBindings {
+  string site = 1;
+  repeated IisBinding bindings = 2;
+}
+
+// crate::state::attribute::windows::iis_site::IisSiteInternalOperation::BindCertificate
+message IisSiteInternalOperation_BindCertificate {
+  string site = 1;
+  string binding = 2;
+  string thumbprint = 3;
+  string store = 4;
+  bool sni = 5;
+}
+
+// crate::state::attribute::windows::iis_site::IisSiteOperation
+message IisSiteOperation {
+  IisSiteInternalOperation operation = 1;
+}
+
+// crate::runbook::InputValue
+message InputValue {
+  oneof variant_kind {
+    bool bool = 1;
+    double number = 2;
+    string text = 3;
+    ListOf_String list = 4;
+    SecretReference secret = 5;
+  }
+}
+
 // crate::hosts::managed_host::InternalOperationOutcome
 message InternalOperationOutcome {
   oneof variant_kind {
@@ -909,6 +1015,13 @@ message KernelModuleFlavor {
     Unit open = 1;
     Unit proprietary = 2;
   }
+}
+
+// crate::runbook::history::LimitReached
+message LimitReached {
+  uint32 limit = 1;
+  uint32 failures = 2;
+  Timestamp since = 3;
 }
 
 // crate::state::attribute::utilities::lineinfile::Line
@@ -1005,6 +1118,7 @@ message LiveEvent {
   oneof variant_kind {
     LiveEvent_AttributeStarted attribute_started = 1;
     LiveEvent_AttributeAssessed attribute_assessed = 2;
+    LiveEvent_AttributeRechecked attribute_rechecked = 14;
     LiveEvent_RemediationStarted remediation_started = 3;
     LiveEvent_RemediationFinished remediation_finished = 4;
     LiveEvent_CommandStarted command_started = 5;
@@ -1012,11 +1126,18 @@ message LiveEvent {
     LiveEvent_CommandFinished command_finished = 7;
     LiveEvent_StepStarted step_started = 10;
     LiveEvent_StepFinished step_finished = 11;
-    LiveEvent_ActionStarted action_started = 12;
-    LiveEvent_ActionFinished action_finished = 13;
+    LiveEvent_RemediationLimitReached remediation_limit_reached = 15;
+    LiveEvent_RunbookStarted runbook_started = 16;
+    LiveEvent_RunbookActionStarted runbook_action_started = 17;
+    LiveEvent_RunbookActionFinished runbook_action_finished = 18;
+    LiveEvent_RunbookFinished runbook_finished = 19;
     Unit cancelled = 8;
     LiveEvent_Dropped dropped = 9;
   }
+  reserved 12;
+  reserved "action_started";
+  reserved 13;
+  reserved "action_finished";
 }
 
 // crate::hosts::live::LiveEvent::AttributeStarted
@@ -1027,6 +1148,12 @@ message LiveEvent_AttributeStarted {
 
 // crate::hosts::live::LiveEvent::AttributeAssessed
 message LiveEvent_AttributeAssessed {
+  uint64 index = 1;
+  AttributeVerdict verdict = 2;
+}
+
+// crate::hosts::live::LiveEvent::AttributeRechecked
+message LiveEvent_AttributeRechecked {
   uint64 index = 1;
   AttributeVerdict verdict = 2;
 }
@@ -1076,17 +1203,35 @@ message LiveEvent_StepFinished {
   InternalOperationOutcome outcome = 4;
 }
 
-// crate::hosts::live::LiveEvent::ActionStarted
-message LiveEvent_ActionStarted {
+// crate::hosts::live::LiveEvent::RemediationLimitReached
+message LiveEvent_RemediationLimitReached {
   uint64 index = 1;
-  string name = 2;
-  Remediation operation = 3;
+  LimitReached limit = 2;
 }
 
-// crate::hosts::live::LiveEvent::ActionFinished
-message LiveEvent_ActionFinished {
-  uint64 index = 1;
-  ActionOutcome outcome = 2;
+// crate::hosts::live::LiveEvent::RunbookStarted
+message LiveEvent_RunbookStarted {
+  optional uint64 attribute = 1;
+  string runbook = 2;
+  RunFrom from = 3;
+}
+
+// crate::hosts::live::LiveEvent::RunbookActionStarted
+message LiveEvent_RunbookActionStarted {
+  uint64 action = 1;
+  string name = 2;
+}
+
+// crate::hosts::live::LiveEvent::RunbookActionFinished
+message LiveEvent_RunbookActionFinished {
+  uint64 action = 1;
+  optional int64 exit_code = 2;
+  bool continued = 3;
+}
+
+// crate::hosts::live::LiveEvent::RunbookFinished
+message LiveEvent_RunbookFinished {
+  int64 exit_code = 1;
 }
 
 // crate::hosts::live::LiveEvent::Dropped
@@ -1109,7 +1254,10 @@ message ManagedHostStatus {
   HostStatus state = 1;
   ListOf_Change changes = 2;
   repeated string unchecked = 3;
-  repeated ActionReport actions = 4;
+  repeated AttributeReport attributes = 5;
+  RemediationHistory remediation_history = 6;
+  reserved 4;
+  reserved "actions";
 }
 
 // crate::state::attribute::container::container_spec::MemorySize
@@ -1670,8 +1818,23 @@ message Remediation {
     NodeExporterOperation node_exporter = 30;
     OtelCollectorOperation otel_collector = 31;
     AlloyOperation alloy = 32;
+    IisAppPoolOperation iis_app_pool = 35;
+    IisSiteOperation iis_site = 36;
+    WindowsFeatureOperation windows_feature = 37;
     AnsibleTaskOperation ansible = 33;
+    RunbookOperation runbook = 34;
   }
+}
+
+// crate::runbook::history::RemediationCount
+message RemediationCount {
+  uint32 failures = 1;
+  Timestamp since = 2;
+}
+
+// crate::runbook::history::RemediationHistory
+message RemediationHistory {
+  map<string, RemediationCount> attributes = 1;
 }
 
 // crate::state::attribute::container::container_spec::RestartPolicy
@@ -1684,6 +1847,14 @@ message RestartPolicy {
   }
 }
 
+// crate::runbook::RunFrom
+message RunFrom {
+  oneof variant_kind {
+    Unit host = 1;
+    Unit runner = 2;
+  }
+}
+
 // crate::hosts::live::RunLog
 message RunLog {
   repeated LiveUpdate updates = 1;
@@ -1691,6 +1862,40 @@ message RunLog {
   uint64 size_bytes = 3;
   uint64 omitted_updates = 4;
   uint64 dropped_updates = 5;
+}
+
+// crate::runbook::RunbookOperation
+message RunbookOperation {
+  string runbook = 1;
+  map<string, InputValue> inputs = 2;
+  string attribute = 3;
+  optional string check_output = 4;
+}
+
+// crate::runbook::report::RunbookReport
+message RunbookReport {
+  string runbook = 1;
+  RunFrom from = 2;
+  RunbookTrigger trigger = 3;
+  Timestamp started_at = 4;
+  Timestamp finished_at = 5;
+  repeated ActionReport actions = 6;
+  int64 exit_code = 7;
+  bool cancelled = 8;
+  optional string refused = 9;
+}
+
+// crate::runbook::report::RunbookTrigger
+message RunbookTrigger {
+  oneof variant_kind {
+    RunbookTrigger_Remediation remediation = 1;
+    Unit direct = 2;
+  }
+}
+
+// crate::runbook::report::RunbookTrigger::Remediation
+message RunbookTrigger_Remediation {
+  string attribute = 1;
 }
 
 // crate::secrets::SecretReference
@@ -1888,6 +2093,26 @@ message VersionChange {
     Unit upgrade = 2;
     Unit downgrade = 3;
   }
+}
+
+// crate::state::attribute::windows::feature::WindowsFeatureInternalOperation
+message WindowsFeatureInternalOperation {
+  oneof variant_kind {
+    WindowsFeatureInternalOperation_Install install = 1;
+    string uninstall = 2;
+  }
+}
+
+// crate::state::attribute::windows::feature::WindowsFeatureInternalOperation::Install
+message WindowsFeatureInternalOperation_Install {
+  string name = 1;
+  bool include_management_tools = 2;
+  bool include_all_sub_features = 3;
+}
+
+// crate::state::attribute::windows::feature::WindowsFeatureOperation
+message WindowsFeatureOperation {
+  WindowsFeatureInternalOperation operation = 1;
 }
 
 // crate::state::attribute::package::yumdnf::YumDnfInternalOperation

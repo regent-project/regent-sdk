@@ -35,13 +35,21 @@
     "ActionReport": {
       "repr": "message",
       "fields": {
-        "ignore_errors": 4,
+        "continued": 10,
+        "error": 9,
+        "exit_code": 6,
+        "finished_at": 12,
         "index": 1,
         "name": 2,
+        "started_at": 11,
+        "stderr": 8,
+        "stdout": 7
+      },
+      "retired": {
+        "ignore_errors": 4,
         "operation": 3,
         "outcome": 5
-      },
-      "retired": {}
+      }
     },
     "AgentRepository": {
       "repr": "oneof",
@@ -312,6 +320,19 @@
       "fields": {
         "become_": 2,
         "operation": 1
+      },
+      "retired": {}
+    },
+    "AttributeReport": {
+      "repr": "message",
+      "fields": {
+        "check_output": 4,
+        "index": 1,
+        "name": 2,
+        "recheck": 3,
+        "refused": 7,
+        "remediation_limit_reached": 6,
+        "runbook": 5
       },
       "retired": {}
     },
@@ -990,6 +1011,133 @@
       },
       "retired": {}
     },
+    "IisAppPoolInternalOperation": {
+      "repr": "oneof",
+      "fields": {
+        "create": 1,
+        "recycle": 5,
+        "remove": 2,
+        "restart": 6,
+        "set": 7,
+        "set_schedule": 8,
+        "start": 3,
+        "stop": 4
+      },
+      "retired": {}
+    },
+    "IisAppPoolInternalOperation_Set": {
+      "repr": "message",
+      "fields": {
+        "pool": 1,
+        "property": 2,
+        "value": 3
+      },
+      "retired": {}
+    },
+    "IisAppPoolInternalOperation_SetSchedule": {
+      "repr": "message",
+      "fields": {
+        "pool": 1,
+        "times": 2
+      },
+      "retired": {}
+    },
+    "IisAppPoolOperation": {
+      "repr": "message",
+      "fields": {
+        "operation": 1
+      },
+      "retired": {}
+    },
+    "IisBinding": {
+      "repr": "message",
+      "fields": {
+        "certificate_store": 7,
+        "certificate_thumbprint": 6,
+        "host_name": 4,
+        "ip_address": 2,
+        "port": 3,
+        "protocol": 1,
+        "sni": 5
+      },
+      "retired": {}
+    },
+    "IisSiteInternalOperation": {
+      "repr": "oneof",
+      "fields": {
+        "bind_certificate": 8,
+        "create": 1,
+        "remove": 2,
+        "set_application_pool": 6,
+        "set_bindings": 7,
+        "set_physical_path": 5,
+        "start": 3,
+        "stop": 4
+      },
+      "retired": {}
+    },
+    "IisSiteInternalOperation_BindCertificate": {
+      "repr": "message",
+      "fields": {
+        "binding": 2,
+        "site": 1,
+        "sni": 5,
+        "store": 4,
+        "thumbprint": 3
+      },
+      "retired": {}
+    },
+    "IisSiteInternalOperation_Create": {
+      "repr": "message",
+      "fields": {
+        "bindings": 3,
+        "physical_path": 2,
+        "site": 1
+      },
+      "retired": {}
+    },
+    "IisSiteInternalOperation_SetApplicationPool": {
+      "repr": "message",
+      "fields": {
+        "pool": 2,
+        "site": 1
+      },
+      "retired": {}
+    },
+    "IisSiteInternalOperation_SetBindings": {
+      "repr": "message",
+      "fields": {
+        "bindings": 2,
+        "site": 1
+      },
+      "retired": {}
+    },
+    "IisSiteInternalOperation_SetPhysicalPath": {
+      "repr": "message",
+      "fields": {
+        "path": 2,
+        "site": 1
+      },
+      "retired": {}
+    },
+    "IisSiteOperation": {
+      "repr": "message",
+      "fields": {
+        "operation": 1
+      },
+      "retired": {}
+    },
+    "InputValue": {
+      "repr": "oneof",
+      "fields": {
+        "bool": 1,
+        "list": 4,
+        "number": 2,
+        "secret": 5,
+        "text": 3
+      },
+      "retired": {}
+    },
     "InternalOperationOutcome": {
       "repr": "oneof",
       "fields": {
@@ -1092,6 +1240,15 @@
       "fields": {
         "open": 1,
         "proprietary": 2
+      },
+      "retired": {}
+    },
+    "LimitReached": {
+      "repr": "message",
+      "fields": {
+        "failures": 2,
+        "limit": 1,
+        "since": 3
       },
       "retired": {}
     },
@@ -1209,9 +1366,8 @@
     "LiveEvent": {
       "repr": "oneof",
       "fields": {
-        "action_finished": 13,
-        "action_started": 12,
         "attribute_assessed": 2,
+        "attribute_rechecked": 14,
         "attribute_started": 1,
         "cancelled": 8,
         "command_finished": 7,
@@ -1219,11 +1375,19 @@
         "dropped": 9,
         "output": 6,
         "remediation_finished": 4,
+        "remediation_limit_reached": 15,
         "remediation_started": 3,
+        "runbook_action_finished": 18,
+        "runbook_action_started": 17,
+        "runbook_finished": 19,
+        "runbook_started": 16,
         "step_finished": 11,
         "step_started": 10
       },
-      "retired": {}
+      "retired": {
+        "action_finished": 13,
+        "action_started": 12
+      }
     },
     "LiveEvent_ActionFinished": {
       "repr": "message",
@@ -1243,6 +1407,14 @@
       "retired": {}
     },
     "LiveEvent_AttributeAssessed": {
+      "repr": "message",
+      "fields": {
+        "index": 1,
+        "verdict": 2
+      },
+      "retired": {}
+    },
+    "LiveEvent_AttributeRechecked": {
       "repr": "message",
       "fields": {
         "index": 1,
@@ -1298,11 +1470,52 @@
       },
       "retired": {}
     },
+    "LiveEvent_RemediationLimitReached": {
+      "repr": "message",
+      "fields": {
+        "index": 1,
+        "limit": 2
+      },
+      "retired": {}
+    },
     "LiveEvent_RemediationStarted": {
       "repr": "message",
       "fields": {
         "index": 1,
         "remediation": 2
+      },
+      "retired": {}
+    },
+    "LiveEvent_RunbookActionFinished": {
+      "repr": "message",
+      "fields": {
+        "action": 1,
+        "continued": 3,
+        "exit_code": 2
+      },
+      "retired": {}
+    },
+    "LiveEvent_RunbookActionStarted": {
+      "repr": "message",
+      "fields": {
+        "action": 1,
+        "name": 2
+      },
+      "retired": {}
+    },
+    "LiveEvent_RunbookFinished": {
+      "repr": "message",
+      "fields": {
+        "exit_code": 1
+      },
+      "retired": {}
+    },
+    "LiveEvent_RunbookStarted": {
+      "repr": "message",
+      "fields": {
+        "attribute": 1,
+        "from": 3,
+        "runbook": 2
       },
       "retired": {}
     },
@@ -1339,12 +1552,15 @@
     "ManagedHostStatus": {
       "repr": "message",
       "fields": {
-        "actions": 4,
+        "attributes": 5,
         "changes": 2,
+        "remediation_history": 6,
         "state": 1,
         "unchecked": 3
       },
-      "retired": {}
+      "retired": {
+        "actions": 4
+      }
     },
     "MemorySize": {
       "repr": "message",
@@ -1974,6 +2190,8 @@
         "fluent_bit": 29,
         "group": 14,
         "hostname": 16,
+        "iis_app_pool": 35,
+        "iis_site": 36,
         "iptables": 17,
         "line_in_file": 8,
         "node_exporter": 30,
@@ -1986,11 +2204,28 @@
         "pacman": 2,
         "ping": 10,
         "podman": 22,
+        "runbook": 34,
         "service": 11,
         "storage": 28,
         "template": 20,
         "user": 13,
+        "windows_feature": 37,
         "yum_dnf": 5
+      },
+      "retired": {}
+    },
+    "RemediationCount": {
+      "repr": "message",
+      "fields": {
+        "failures": 1,
+        "since": 2
+      },
+      "retired": {}
+    },
+    "RemediationHistory": {
+      "repr": "message",
+      "fields": {
+        "attributes": 1
       },
       "retired": {}
     },
@@ -2004,6 +2239,14 @@
       },
       "retired": {}
     },
+    "RunFrom": {
+      "repr": "oneof",
+      "fields": {
+        "host": 1,
+        "runner": 2
+      },
+      "retired": {}
+    },
     "RunLog": {
       "repr": "message",
       "fields": {
@@ -2012,6 +2255,46 @@
         "omitted_updates": 4,
         "size_bytes": 3,
         "updates": 1
+      },
+      "retired": {}
+    },
+    "RunbookOperation": {
+      "repr": "message",
+      "fields": {
+        "attribute": 3,
+        "check_output": 4,
+        "inputs": 2,
+        "runbook": 1
+      },
+      "retired": {}
+    },
+    "RunbookReport": {
+      "repr": "message",
+      "fields": {
+        "actions": 6,
+        "cancelled": 8,
+        "exit_code": 7,
+        "finished_at": 5,
+        "from": 2,
+        "refused": 9,
+        "runbook": 1,
+        "started_at": 4,
+        "trigger": 3
+      },
+      "retired": {}
+    },
+    "RunbookTrigger": {
+      "repr": "oneof",
+      "fields": {
+        "direct": 2,
+        "remediation": 1
+      },
+      "retired": {}
+    },
+    "RunbookTrigger_Remediation": {
+      "repr": "message",
+      "fields": {
+        "attribute": 1
       },
       "retired": {}
     },
@@ -2236,6 +2519,30 @@
         "downgrade": 3,
         "install": 1,
         "upgrade": 2
+      },
+      "retired": {}
+    },
+    "WindowsFeatureInternalOperation": {
+      "repr": "oneof",
+      "fields": {
+        "install": 1,
+        "uninstall": 2
+      },
+      "retired": {}
+    },
+    "WindowsFeatureInternalOperation_Install": {
+      "repr": "message",
+      "fields": {
+        "include_all_sub_features": 3,
+        "include_management_tools": 2,
+        "name": 1
+      },
+      "retired": {}
+    },
+    "WindowsFeatureOperation": {
+      "repr": "message",
+      "fields": {
+        "operation": 1
       },
       "retired": {}
     },

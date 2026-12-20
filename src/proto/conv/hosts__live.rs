@@ -10,6 +10,92 @@
 
 use super::*;
 
+impl crate::proto::convert::IntoProtoValue for AttributeVerdict {
+    type Out = crate::proto::AttributeVerdict;
+    fn into_proto_value(&self) -> Self::Out {
+        let mut m = crate::proto::AttributeVerdict::new();
+        match self {
+            Self::Compliant => m.set_compliant(crate::proto::Unit::new()),
+            Self::NonCompliant { remediations } => {
+                let mut c = crate::proto::AttributeVerdict_NonCompliant::new();
+                c.set_remediations((*(remediations) as u64));
+                m.set_non_compliant(c);
+            }
+            Self::NonCompliantFatal { details } => {
+                let mut c = crate::proto::AttributeVerdict_NonCompliantFatal::new();
+                c.set_details(::std::clone::Clone::clone(details));
+                m.set_non_compliant_fatal(c);
+            }
+            Self::Failed { error } => {
+                let mut c = crate::proto::AttributeVerdict_Failed::new();
+                c.set_error(::std::clone::Clone::clone(error));
+                m.set_failed(c);
+            }
+        }
+        m
+    }
+}
+
+impl AttributeVerdict {
+    fn protogen_decode(
+        p: ::protobuf::View<'_, crate::proto::AttributeVerdict>,
+    ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
+        if p.has_compliant() {
+            return ::std::result::Result::Ok(Self::Compliant);
+        }
+        if let ::std::option::Option::Some(c) = p.non_compliant_opt() {
+            return ::std::result::Result::Ok(Self::NonCompliant {
+                remediations: crate::proto::convert::narrow(
+                    c.remediations(),
+                    "AttributeVerdict_NonCompliant.remediations",
+                )?,
+            });
+        }
+        if let ::std::option::Option::Some(c) = p.non_compliant_fatal_opt() {
+            return ::std::result::Result::Ok(Self::NonCompliantFatal {
+                details: crate::proto::convert::string_from(c.details())?,
+            });
+        }
+        if let ::std::option::Option::Some(c) = p.failed_opt() {
+            return ::std::result::Result::Ok(Self::Failed {
+                error: crate::proto::convert::string_from(c.error())?,
+            });
+        }
+        ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("AttributeVerdict"))
+    }
+}
+
+impl<'a> crate::proto::convert::FromProtoValue<'a> for AttributeVerdict {
+    type In = ::protobuf::View<'a, crate::proto::AttributeVerdict>;
+    fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
+        Self::protogen_decode(p)
+    }
+}
+
+#[cfg(test)]
+impl crate::proto::convert::ProtoSample for AttributeVerdict {
+    fn proto_samples() -> ::std::vec::Vec<Self> {
+        let mut out = ::std::vec::Vec::new();
+        out.push(Self::Compliant);
+        out.push(Self::NonCompliant { remediations: 7 });
+        out.push(Self::NonCompliantFatal {
+            details: ::std::string::String::from("sample"),
+        });
+        out.push(Self::Failed {
+            error: ::std::string::String::from("sample"),
+        });
+        out
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn proto_roundtrip_attribute_verdict() {
+    for sample in <AttributeVerdict as crate::proto::convert::ProtoSample>::proto_samples() {
+        crate::proto::convert::assert_roundtrip(&sample);
+    }
+}
+
 impl crate::proto::convert::IntoProtoValue for LiveUpdate {
     type Out = crate::proto::LiveUpdate;
     fn into_proto_value(&self) -> Self::Out {
@@ -100,6 +186,14 @@ impl crate::proto::convert::IntoProtoValue for LiveEvent {
                 ));
                 m.set_attribute_assessed(c);
             }
+            Self::AttributeRechecked { index, verdict } => {
+                let mut c = crate::proto::LiveEvent_AttributeRechecked::new();
+                c.set_index((*(index) as u64));
+                c.set_verdict(crate::proto::convert::IntoProtoValue::into_proto_value(
+                    verdict,
+                ));
+                m.set_attribute_rechecked(c);
+            }
             Self::RemediationStarted { index, remediation } => {
                 let mut c = crate::proto::LiveEvent_RemediationStarted::new();
                 c.set_index((*(index) as u64));
@@ -171,26 +265,52 @@ impl crate::proto::convert::IntoProtoValue for LiveEvent {
                 }
                 m.set_step_finished(c);
             }
-            Self::ActionStarted {
-                index,
-                name,
-                operation,
-            } => {
-                let mut c = crate::proto::LiveEvent_ActionStarted::new();
+            Self::RemediationLimitReached { index, limit } => {
+                let mut c = crate::proto::LiveEvent_RemediationLimitReached::new();
                 c.set_index((*(index) as u64));
-                c.set_name(::std::clone::Clone::clone(name));
-                c.set_operation(crate::proto::convert::IntoProtoValue::into_proto_value(
-                    operation,
+                c.set_limit(crate::proto::convert::IntoProtoValue::into_proto_value(
+                    limit,
                 ));
-                m.set_action_started(c);
+                m.set_remediation_limit_reached(c);
             }
-            Self::ActionFinished { index, outcome } => {
-                let mut c = crate::proto::LiveEvent_ActionFinished::new();
-                c.set_index((*(index) as u64));
-                c.set_outcome(crate::proto::convert::IntoProtoValue::into_proto_value(
-                    outcome,
+            Self::RunbookStarted {
+                attribute,
+                runbook,
+                from,
+            } => {
+                let mut c = crate::proto::LiveEvent_RunbookStarted::new();
+                if let ::std::option::Option::Some(x0) = attribute {
+                    c.set_attribute((*(x0) as u64));
+                }
+                c.set_runbook(::std::clone::Clone::clone(runbook));
+                c.set_from(crate::proto::convert::IntoProtoValue::into_proto_value(
+                    from,
                 ));
-                m.set_action_finished(c);
+                m.set_runbook_started(c);
+            }
+            Self::RunbookActionStarted { action, name } => {
+                let mut c = crate::proto::LiveEvent_RunbookActionStarted::new();
+                c.set_action((*(action) as u64));
+                c.set_name(::std::clone::Clone::clone(name));
+                m.set_runbook_action_started(c);
+            }
+            Self::RunbookActionFinished {
+                action,
+                exit_code,
+                continued,
+            } => {
+                let mut c = crate::proto::LiveEvent_RunbookActionFinished::new();
+                c.set_action((*(action) as u64));
+                if let ::std::option::Option::Some(x0) = exit_code {
+                    c.set_exit_code(*(x0));
+                }
+                c.set_continued(*(continued));
+                m.set_runbook_action_finished(c);
+            }
+            Self::RunbookFinished { exit_code } => {
+                let mut c = crate::proto::LiveEvent_RunbookFinished::new();
+                c.set_exit_code(*(exit_code));
+                m.set_runbook_finished(c);
             }
             Self::Cancelled => m.set_cancelled(crate::proto::Unit::new()),
             Self::Dropped { updates } => {
@@ -226,6 +346,20 @@ impl LiveEvent {
                     crate::proto::convert::required(
                         c.verdict_opt(),
                         "LiveEvent_AttributeAssessed.verdict",
+                    )?,
+                )?,
+            });
+        }
+        if let ::std::option::Option::Some(c) = p.attribute_rechecked_opt() {
+            return ::std::result::Result::Ok(Self::AttributeRechecked {
+                index: crate::proto::convert::narrow(
+                    c.index(),
+                    "LiveEvent_AttributeRechecked.index",
+                )?,
+                verdict: crate::proto::convert::FromProtoValue::from_proto_value(
+                    crate::proto::convert::required(
+                        c.verdict_opt(),
+                        "LiveEvent_AttributeRechecked.verdict",
                     )?,
                 )?,
             });
@@ -311,27 +445,59 @@ impl LiveEvent {
                 },
             });
         }
-        if let ::std::option::Option::Some(c) = p.action_started_opt() {
-            return ::std::result::Result::Ok(Self::ActionStarted {
-                index: crate::proto::convert::narrow(c.index(), "LiveEvent_ActionStarted.index")?,
-                name: crate::proto::convert::string_from(c.name())?,
-                operation: crate::proto::convert::FromProtoValue::from_proto_value(
+        if let ::std::option::Option::Some(c) = p.remediation_limit_reached_opt() {
+            return ::std::result::Result::Ok(Self::RemediationLimitReached {
+                index: crate::proto::convert::narrow(
+                    c.index(),
+                    "LiveEvent_RemediationLimitReached.index",
+                )?,
+                limit: crate::proto::convert::FromProtoValue::from_proto_value(
                     crate::proto::convert::required(
-                        c.operation_opt(),
-                        "LiveEvent_ActionStarted.operation",
+                        c.limit_opt(),
+                        "LiveEvent_RemediationLimitReached.limit",
                     )?,
                 )?,
             });
         }
-        if let ::std::option::Option::Some(c) = p.action_finished_opt() {
-            return ::std::result::Result::Ok(Self::ActionFinished {
-                index: crate::proto::convert::narrow(c.index(), "LiveEvent_ActionFinished.index")?,
-                outcome: crate::proto::convert::FromProtoValue::from_proto_value(
-                    crate::proto::convert::required(
-                        c.outcome_opt(),
-                        "LiveEvent_ActionFinished.outcome",
-                    )?,
+        if let ::std::option::Option::Some(c) = p.runbook_started_opt() {
+            return ::std::result::Result::Ok(Self::RunbookStarted {
+                attribute: match c.attribute_opt() {
+                    ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                        crate::proto::convert::narrow(x0, "LiveEvent_RunbookStarted.attribute")?,
+                    ),
+                    ::std::option::Option::None => ::std::option::Option::None,
+                },
+                runbook: crate::proto::convert::string_from(c.runbook())?,
+                from: crate::proto::convert::FromProtoValue::from_proto_value(
+                    crate::proto::convert::required(c.from_opt(), "LiveEvent_RunbookStarted.from")?,
                 )?,
+            });
+        }
+        if let ::std::option::Option::Some(c) = p.runbook_action_started_opt() {
+            return ::std::result::Result::Ok(Self::RunbookActionStarted {
+                action: crate::proto::convert::narrow(
+                    c.action(),
+                    "LiveEvent_RunbookActionStarted.action",
+                )?,
+                name: crate::proto::convert::string_from(c.name())?,
+            });
+        }
+        if let ::std::option::Option::Some(c) = p.runbook_action_finished_opt() {
+            return ::std::result::Result::Ok(Self::RunbookActionFinished {
+                action: crate::proto::convert::narrow(
+                    c.action(),
+                    "LiveEvent_RunbookActionFinished.action",
+                )?,
+                exit_code: match c.exit_code_opt() {
+                    ::std::option::Option::Some(x0) => ::std::option::Option::Some((x0)),
+                    ::std::option::Option::None => ::std::option::Option::None,
+                },
+                continued: (c.continued()),
+            });
+        }
+        if let ::std::option::Option::Some(c) = p.runbook_finished_opt() {
+            return ::std::result::Result::Ok(Self::RunbookFinished {
+                exit_code: (c.exit_code()),
             });
         }
         if p.has_cancelled() {
@@ -362,6 +528,10 @@ impl crate::proto::convert::ProtoSample for LiveEvent {
             name: ::std::string::String::from("sample"),
         });
         out.push(Self::AttributeAssessed {
+            index: 7,
+            verdict: crate::proto::convert::first_sample(),
+        });
+        out.push(Self::AttributeRechecked {
             index: 7,
             verdict: crate::proto::convert::first_sample(),
         });
@@ -396,15 +566,25 @@ impl crate::proto::convert::ProtoSample for LiveEvent {
             change: ::std::option::Option::Some(crate::proto::convert::first_sample()),
             outcome: ::std::option::Option::Some(crate::proto::convert::first_sample()),
         });
-        out.push(Self::ActionStarted {
+        out.push(Self::RemediationLimitReached {
             index: 7,
+            limit: crate::proto::convert::first_sample(),
+        });
+        out.push(Self::RunbookStarted {
+            attribute: ::std::option::Option::Some(7),
+            runbook: ::std::string::String::from("sample"),
+            from: crate::proto::convert::first_sample(),
+        });
+        out.push(Self::RunbookActionStarted {
+            action: 7,
             name: ::std::string::String::from("sample"),
-            operation: crate::proto::convert::first_sample(),
         });
-        out.push(Self::ActionFinished {
-            index: 7,
-            outcome: crate::proto::convert::first_sample(),
+        out.push(Self::RunbookActionFinished {
+            action: 7,
+            exit_code: ::std::option::Option::Some(7),
+            continued: true,
         });
+        out.push(Self::RunbookFinished { exit_code: 7 });
         out.push(Self::Cancelled);
         out.push(Self::Dropped { updates: 7 });
         out
@@ -415,92 +595,6 @@ impl crate::proto::convert::ProtoSample for LiveEvent {
 #[test]
 fn proto_roundtrip_live_event() {
     for sample in <LiveEvent as crate::proto::convert::ProtoSample>::proto_samples() {
-        crate::proto::convert::assert_roundtrip_debug(&sample);
-    }
-}
-
-impl crate::proto::convert::IntoProtoValue for AttributeVerdict {
-    type Out = crate::proto::AttributeVerdict;
-    fn into_proto_value(&self) -> Self::Out {
-        let mut m = crate::proto::AttributeVerdict::new();
-        match self {
-            Self::Compliant => m.set_compliant(crate::proto::Unit::new()),
-            Self::NonCompliant { remediations } => {
-                let mut c = crate::proto::AttributeVerdict_NonCompliant::new();
-                c.set_remediations((*(remediations) as u64));
-                m.set_non_compliant(c);
-            }
-            Self::NonCompliantFatal { details } => {
-                let mut c = crate::proto::AttributeVerdict_NonCompliantFatal::new();
-                c.set_details(::std::clone::Clone::clone(details));
-                m.set_non_compliant_fatal(c);
-            }
-            Self::Failed { error } => {
-                let mut c = crate::proto::AttributeVerdict_Failed::new();
-                c.set_error(::std::clone::Clone::clone(error));
-                m.set_failed(c);
-            }
-        }
-        m
-    }
-}
-
-impl AttributeVerdict {
-    fn protogen_decode(
-        p: ::protobuf::View<'_, crate::proto::AttributeVerdict>,
-    ) -> ::std::result::Result<Self, crate::proto::ProtoError> {
-        if p.has_compliant() {
-            return ::std::result::Result::Ok(Self::Compliant);
-        }
-        if let ::std::option::Option::Some(c) = p.non_compliant_opt() {
-            return ::std::result::Result::Ok(Self::NonCompliant {
-                remediations: crate::proto::convert::narrow(
-                    c.remediations(),
-                    "AttributeVerdict_NonCompliant.remediations",
-                )?,
-            });
-        }
-        if let ::std::option::Option::Some(c) = p.non_compliant_fatal_opt() {
-            return ::std::result::Result::Ok(Self::NonCompliantFatal {
-                details: crate::proto::convert::string_from(c.details())?,
-            });
-        }
-        if let ::std::option::Option::Some(c) = p.failed_opt() {
-            return ::std::result::Result::Ok(Self::Failed {
-                error: crate::proto::convert::string_from(c.error())?,
-            });
-        }
-        ::std::result::Result::Err(crate::proto::ProtoError::UnknownVariant("AttributeVerdict"))
-    }
-}
-
-impl<'a> crate::proto::convert::FromProtoValue<'a> for AttributeVerdict {
-    type In = ::protobuf::View<'a, crate::proto::AttributeVerdict>;
-    fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
-        Self::protogen_decode(p)
-    }
-}
-
-#[cfg(test)]
-impl crate::proto::convert::ProtoSample for AttributeVerdict {
-    fn proto_samples() -> ::std::vec::Vec<Self> {
-        let mut out = ::std::vec::Vec::new();
-        out.push(Self::Compliant);
-        out.push(Self::NonCompliant { remediations: 7 });
-        out.push(Self::NonCompliantFatal {
-            details: ::std::string::String::from("sample"),
-        });
-        out.push(Self::Failed {
-            error: ::std::string::String::from("sample"),
-        });
-        out
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn proto_roundtrip_attribute_verdict() {
-    for sample in <AttributeVerdict as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip_debug(&sample);
     }
 }

@@ -118,7 +118,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
@@ -313,6 +313,8 @@ impl Timeout for OllamaDesiredState {
         Duration::from_secs(600)
     }
 }
+
+impl RetryDelay for OllamaDesiredState {}
 
 impl OllamaDesiredState {
     pub fn absent() -> OllamaDesiredState {

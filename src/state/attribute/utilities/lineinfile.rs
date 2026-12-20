@@ -52,7 +52,7 @@ use std::time::Duration;
 use crate::error::RegentError;
 use crate::hosts::facts::HostFacts;
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::hosts::transports::shell_quote;
 use crate::secrets::{SecretProvidersPool, SecretReference};
 use crate::state::Check;
@@ -311,6 +311,8 @@ impl Timeout for LineInFileDesiredState {
         Duration::from_secs(1)
     }
 }
+
+impl RetryDelay for LineInFileDesiredState {}
 
 impl<Handler: Transport> AssessCompliance<Handler> for LineInFileDesiredState {
     async fn assess_compliance(

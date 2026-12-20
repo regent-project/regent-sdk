@@ -30,9 +30,12 @@ impl crate::proto::convert::IntoProtoValue for ManagedHostStatus {
         for x0 in (&self.unchecked).iter() {
             m.unchecked_mut().push(::std::clone::Clone::clone(x0));
         }
-        for x0 in (&self.actions).iter() {
-            m.actions_mut()
+        for x0 in (&self.attributes).iter() {
+            m.attributes_mut()
                 .push(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+        }
+        if let ::std::option::Option::Some(x0) = &self.remediation_history {
+            m.set_remediation_history(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
         }
         m
     }
@@ -65,8 +68,8 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for ManagedHostStatus {
                     ::std::result::Result::Ok(crate::proto::convert::string_from(x0)?)
                 })
                 .collect::<::std::result::Result<_, crate::proto::ProtoError>>()?,
-            actions: p
-                .actions()
+            attributes: p
+                .attributes()
                 .iter()
                 .map(|x0| -> ::std::result::Result<_, crate::proto::ProtoError> {
                     ::std::result::Result::Ok(
@@ -74,6 +77,12 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for ManagedHostStatus {
                     )
                 })
                 .collect::<::std::result::Result<_, crate::proto::ProtoError>>()?,
+            remediation_history: match p.remediation_history_opt() {
+                ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                    crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                ),
+                ::std::option::Option::None => ::std::option::Option::None,
+            },
         })
     }
 }
@@ -88,13 +97,17 @@ impl crate::proto::convert::ProtoSample for ManagedHostStatus {
                     crate::proto::convert::first_sample()
                 ]),
                 unchecked: ::std::vec![::std::string::String::from("sample")],
-                actions: ::std::vec![crate::proto::convert::first_sample()]
+                attributes: ::std::vec![crate::proto::convert::first_sample()],
+                remediation_history: ::std::option::Option::Some(
+                    crate::proto::convert::first_sample()
+                )
             },
             Self {
                 state: crate::proto::convert::first_sample(),
                 changes: ::std::option::Option::None,
                 unchecked: ::std::vec::Vec::new(),
-                actions: ::std::vec::Vec::new()
+                attributes: ::std::vec::Vec::new(),
+                remediation_history: ::std::option::Option::None
             }
         ]
     }
@@ -230,6 +243,109 @@ impl crate::proto::convert::ProtoSample for Change {
 #[test]
 fn proto_roundtrip_change() {
     for sample in <Change as crate::proto::convert::ProtoSample>::proto_samples() {
+        crate::proto::convert::assert_roundtrip(&sample);
+    }
+}
+
+impl crate::proto::convert::IntoProtoValue for AttributeReport {
+    type Out = crate::proto::AttributeReport;
+    fn into_proto_value(&self) -> Self::Out {
+        let mut m = crate::proto::AttributeReport::new();
+        m.set_index((*(&self.index) as u64));
+        m.set_name(::std::clone::Clone::clone(&self.name));
+        if let ::std::option::Option::Some(x0) = &self.recheck {
+            m.set_recheck(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+        }
+        if let ::std::option::Option::Some(x0) = &self.check_output {
+            m.set_check_output(::std::clone::Clone::clone(x0));
+        }
+        if let ::std::option::Option::Some(x0) = &self.runbook {
+            m.set_runbook(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+        }
+        if let ::std::option::Option::Some(x0) = &self.remediation_limit_reached {
+            m.set_remediation_limit_reached(
+                crate::proto::convert::IntoProtoValue::into_proto_value(x0),
+            );
+        }
+        if let ::std::option::Option::Some(x0) = &self.refused {
+            m.set_refused(::std::clone::Clone::clone(x0));
+        }
+        m
+    }
+}
+
+impl<'a> crate::proto::convert::FromProtoValue<'a> for AttributeReport {
+    type In = ::protobuf::View<'a, crate::proto::AttributeReport>;
+    fn from_proto_value(p: Self::In) -> ::std::result::Result<Self, crate::proto::ProtoError> {
+        ::std::result::Result::Ok(Self {
+            index: crate::proto::convert::narrow(p.index(), "AttributeReport.index")?,
+            name: crate::proto::convert::string_from(p.name())?,
+            recheck: match p.recheck_opt() {
+                ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                    crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                ),
+                ::std::option::Option::None => ::std::option::Option::None,
+            },
+            check_output: match p.check_output_opt() {
+                ::std::option::Option::Some(x0) => {
+                    ::std::option::Option::Some(crate::proto::convert::string_from(x0)?)
+                }
+                ::std::option::Option::None => ::std::option::Option::None,
+            },
+            runbook: match p.runbook_opt() {
+                ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                    crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                ),
+                ::std::option::Option::None => ::std::option::Option::None,
+            },
+            remediation_limit_reached: match p.remediation_limit_reached_opt() {
+                ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                    crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                ),
+                ::std::option::Option::None => ::std::option::Option::None,
+            },
+            refused: match p.refused_opt() {
+                ::std::option::Option::Some(x0) => {
+                    ::std::option::Option::Some(crate::proto::convert::string_from(x0)?)
+                }
+                ::std::option::Option::None => ::std::option::Option::None,
+            },
+        })
+    }
+}
+
+#[cfg(test)]
+impl crate::proto::convert::ProtoSample for AttributeReport {
+    fn proto_samples() -> ::std::vec::Vec<Self> {
+        ::std::vec![
+            Self {
+                index: 7,
+                name: ::std::string::String::from("sample"),
+                recheck: ::std::option::Option::Some(crate::proto::convert::first_sample()),
+                check_output: ::std::option::Option::Some(::std::string::String::from("sample")),
+                runbook: ::std::option::Option::Some(crate::proto::convert::first_sample()),
+                remediation_limit_reached: ::std::option::Option::Some(
+                    crate::proto::convert::first_sample()
+                ),
+                refused: ::std::option::Option::Some(::std::string::String::from("sample"))
+            },
+            Self {
+                index: 7,
+                name: ::std::string::String::from("sample"),
+                recheck: ::std::option::Option::None,
+                check_output: ::std::option::Option::None,
+                runbook: ::std::option::Option::None,
+                remediation_limit_reached: ::std::option::Option::None,
+                refused: ::std::option::Option::None
+            }
+        ]
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn proto_roundtrip_attribute_report() {
+    for sample in <AttributeReport as crate::proto::convert::ProtoSample>::proto_samples() {
         crate::proto::convert::assert_roundtrip(&sample);
     }
 }

@@ -37,7 +37,6 @@
 //!     .build();
 //! ```
 
-pub mod action;
 pub mod attribute;
 pub mod compliance;
 pub mod desired_state;

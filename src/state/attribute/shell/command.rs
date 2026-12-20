@@ -1,35 +1,11 @@
-//! Shell commands, run as [actions](crate::state::action)
+//! Shell commands, run as runbook [actions](crate::runbook::ActionDetail)
 //!
-//! A command has no check, so it is an action (`Action: !Command`), run on a
-//! change of earlier attributes or at every Apply. For a command guarded by a
-//! check, use the [`Exec`](super::exec) attribute.
+//! A command has no check, so it is no attribute: runbooks run it (D63).
+//! For a command guarded by a check, use a `CommandCheck` remediated by a runbook.
 //!
 //! **Compatible OS:**
 //! - All POSIX systems (Linux, macOS, FreeBSD) - uses `run_command`
 //! - Windows (when `windows` feature is enabled) - uses `run_windows_command`
-//!
-//! # Examples
-//!
-//! ## Rust API
-//!
-//! ```no_run
-//! use regent_sdk::state::attribute::shell::command::CommandDesiredState;
-//! use regent_sdk::{Action, Become, DesiredState};
-//!
-//! let desired_state = DesiredState::new()
-//!     .with_action(Action::command(CommandDesiredState::new("systemctl reload nginx"), Become::Sudo, None))
-//!     .build();
-//! ```
-//!
-//! ## YAML API
-//!
-//! ```yaml
-//! Attributes:
-//!   - Name: reload nginx
-//!     Become: !Sudo
-//!     Action: !Command
-//!       Cmd: systemctl reload nginx
-//! ```
 
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};

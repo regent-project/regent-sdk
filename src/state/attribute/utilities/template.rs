@@ -74,7 +74,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -130,6 +130,8 @@ impl Timeout for TemplateDesiredState {
         Duration::from_secs(2)
     }
 }
+
+impl RetryDelay for TemplateDesiredState {}
 
 impl TemplateDesiredState {
     pub fn from_file(file: PathBuf, destination: PathBuf) -> TemplateDesiredState {

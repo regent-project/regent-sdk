@@ -105,8 +105,20 @@ impl crate::proto::convert::IntoProtoValue for Remediation {
             Self::Alloy(a0) => {
                 m.set_alloy(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
             }
+            Self::IisAppPool(a0) => {
+                m.set_iis_app_pool(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
+            }
+            Self::IisSite(a0) => {
+                m.set_iis_site(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
+            }
+            Self::WindowsFeature(a0) => {
+                m.set_windows_feature(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
+            }
             Self::Ansible(a0) => {
                 m.set_ansible(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
+            }
+            Self::Runbook(a0) => {
+                m.set_runbook(crate::proto::convert::IntoProtoValue::into_proto_value(a0))
             }
         }
         m
@@ -275,8 +287,28 @@ impl Remediation {
                 crate::proto::convert::FromProtoValue::from_proto_value(x)?,
             ));
         }
+        if let ::std::option::Option::Some(x) = p.iis_app_pool_opt() {
+            return ::std::result::Result::Ok(Self::IisAppPool(
+                crate::proto::convert::FromProtoValue::from_proto_value(x)?,
+            ));
+        }
+        if let ::std::option::Option::Some(x) = p.iis_site_opt() {
+            return ::std::result::Result::Ok(Self::IisSite(
+                crate::proto::convert::FromProtoValue::from_proto_value(x)?,
+            ));
+        }
+        if let ::std::option::Option::Some(x) = p.windows_feature_opt() {
+            return ::std::result::Result::Ok(Self::WindowsFeature(
+                crate::proto::convert::FromProtoValue::from_proto_value(x)?,
+            ));
+        }
         if let ::std::option::Option::Some(x) = p.ansible_opt() {
             return ::std::result::Result::Ok(Self::Ansible(
+                crate::proto::convert::FromProtoValue::from_proto_value(x)?,
+            ));
+        }
+        if let ::std::option::Option::Some(x) = p.runbook_opt() {
+            return ::std::result::Result::Ok(Self::Runbook(
                 crate::proto::convert::FromProtoValue::from_proto_value(x)?,
             ));
         }
@@ -337,7 +369,11 @@ impl crate::proto::convert::ProtoSample for Remediation {
         out.push(Self::NodeExporter(crate::proto::convert::first_sample()));
         out.push(Self::OtelCollector(crate::proto::convert::first_sample()));
         out.push(Self::Alloy(crate::proto::convert::first_sample()));
+        out.push(Self::IisAppPool(crate::proto::convert::first_sample()));
+        out.push(Self::IisSite(crate::proto::convert::first_sample()));
+        out.push(Self::WindowsFeature(crate::proto::convert::first_sample()));
         out.push(Self::Ansible(crate::proto::convert::first_sample()));
+        out.push(Self::Runbook(crate::proto::convert::first_sample()));
         out
     }
 }

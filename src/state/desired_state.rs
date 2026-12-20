@@ -3,8 +3,8 @@
 //! This module provides the [`DesiredState`] type, which is the root container
 //! for infrastructure definitions in Regent SDK.
 
+use crate::runbook::{RunFrom, Runbook};
 use crate::secrets::SecretProvidersPool;
-use crate::state::action::{Action, Step, Trigger};
 use crate::{RegentError, secrets::SecretReference, state::attribute::Attribute};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -59,59 +59,54 @@ use std::fmt::{Debug, Display};
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DesiredState {
-    /// Attributes and [actions](crate::state::action), in order (YAML key
-    /// `Attributes`).
-    #[serde(rename = "Attributes")]
-    pub steps: Vec<Step>,
+    /// The attributes, in the order they are assessed and applied.
+    pub attributes: Vec<Attribute>,
 }
 
 impl DesiredState {
     /// Create a new, empty desired state.
     ///
     pub fn new() -> DesiredState {
-        DesiredState { steps: Vec::new() }
+        DesiredState {
+            attributes: Vec::new(),
+        }
     }
 
     pub fn attributes(&self) -> impl Iterator<Item = &Attribute> {
-        self.steps.iter().filter_map(Step::as_attribute)
+        self.attributes.iter()
     }
 
-    pub fn actions(&self) -> impl Iterator<Item = &Action> {
-        self.steps.iter().filter_map(Step::as_action)
+    /// The attributes remediated by a `From: Runner` runbook of `runbooks`:
+    /// never remediated where nothing plays the runner's part (regops on its
+    /// own, see [`ManagedHost::refuse_runner_runbooks`](crate::ManagedHost::refuse_runner_runbooks)).
+    pub fn needing_a_runner(&self, runbooks: &[Runbook]) -> Vec<String> {
+        self.attributes
+            .iter()
+            .filter(|attribute| {
+                attribute.runbook_calls().iter().any(|call| {
+                    runbooks
+                        .iter()
+                        .any(|runbook| runbook.name == call.name && runbook.from == RunFrom::Runner)
+                })
+            })
+            .map(|attribute| attribute.name())
+            .collect()
     }
 
-    /// Some action runs during an Assess (`RunOnAssess`).
-    pub fn runs_commands_on_assess(&self) -> bool {
-        self.actions().any(Action::runs_on_assess)
-    }
-
-    pub fn with_action(mut self, action: Action) -> Self {
-        self.steps.push(Step::Action(action));
-        self
-    }
-
-    /// Every step valid, and every `OnChange` naming an attribute placed
-    /// before its action.
+    /// Every attribute valid, and every `RestartOn` / `ReloadOn` naming an
+    /// attribute placed before it.
     pub fn check(&self) -> Result<(), RegentError> {
-        for (index, step) in self.steps.iter().enumerate() {
-            match step {
-                Step::Attribute(attribute) => attribute.check()?,
-                Step::Action(action) => {
-                    action.check()?;
-                    if let Trigger::OnChange(names) = action.trigger() {
-                        for name in names {
-                            let earlier = self.steps[..index].iter().any(|s| {
-                                s.as_attribute()
-                                    .is_some_and(|a| a.name.as_deref() == Some(name.as_str()))
-                            });
-                            if !earlier {
-                                return Err(RegentError::IncoherentDesiredState(format!(
-                                    "action {}: OnChange names {name}, which is no attribute placed before it",
-                                    action.name()
-                                )));
-                            }
-                        }
-                    }
+        for (index, attribute) in self.attributes.iter().enumerate() {
+            attribute.check()?;
+            for name in attribute.subscriptions() {
+                let earlier = self.attributes[..index]
+                    .iter()
+                    .any(|a| a.name.as_deref() == Some(name.as_str()));
+                if !earlier {
+                    return Err(RegentError::IncoherentDesiredState(format!(
+                        "attribute {}: RestartOn / ReloadOn name {name}, which is no attribute placed before it",
+                        attribute.name()
+                    )));
                 }
             }
         }
@@ -133,7 +128,7 @@ impl DesiredState {
     /// ```
     ///
     pub fn with_attribute(mut self, attribute: Attribute) -> Self {
-        self.steps.push(Step::Attribute(attribute));
+        self.attributes.push(attribute);
         self
     }
 
@@ -159,7 +154,18 @@ impl DesiredState {
                 desired_state.check()?;
                 Ok(desired_state)
             }
-            Err(detailss) => Err(RegentError::FailureToParseContent(format!("{}", detailss))),
+            Err(details) => {
+                let mut text = details.to_string();
+                if text.contains("unknown field `Action`")
+                    || text.contains("unknown field `OnChange`")
+                {
+                    text.push_str(
+                        " (desired states hold attributes only: actions belong to runbooks; \
+                         a reload after a change is `ReloadOn` / `RestartOn` on the service)",
+                    );
+                }
+                Err(RegentError::FailureToParseContent(text))
+            }
         }
     }
 
@@ -167,7 +173,7 @@ impl DesiredState {
     ///
     pub fn build(&self) -> DesiredState {
         DesiredState {
-            steps: self.steps.clone(),
+            attributes: self.attributes.clone(),
         }
     }
 }
@@ -330,3 +336,45 @@ impl<T: DeserializeOwned> Parameter<T> {
 #[cfg(feature = "proto")]
 #[path = "../proto/conv/state__desired_state.rs"]
 mod proto_conv;
+
+#[cfg(test)]
+mod d63_tests {
+    use super::*;
+
+    #[test]
+    fn a_former_action_points_to_runbooks() {
+        let error = DesiredState::from_raw_yaml(
+            "Attributes:\n  - Name: reload\n    Become: !Sudo\n    Action: !Service\n      Name: nginx\n      Do: Reload\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("runbooks"), "{error}");
+    }
+
+    #[test]
+    fn subscriptions_name_earlier_attributes() {
+        let state = |config_first: bool| {
+            let config = "  - Name: nginx config\n    Become: !None\n    Detail: !Ping {}\n";
+            let nginx = "  - Name: nginx\n    Become: !Sudo\n    Detail: !Service\n      Name: nginx\n      State: Started\n      Enabled: true\n      ReloadOn: [nginx config]\n";
+            let body = if config_first {
+                format!("{config}{nginx}")
+            } else {
+                format!("{nginx}{config}")
+            };
+            DesiredState::from_raw_yaml(&format!("Attributes:\n{body}"))
+        };
+        assert!(state(true).is_ok());
+        let error = state(false).unwrap_err().to_string();
+        assert!(error.contains("no attribute placed before it"), "{error}");
+    }
+
+    #[test]
+    fn unknown_keys_are_refused() {
+        let error = DesiredState::from_raw_yaml(
+            "Attributes:\n  - Become: !None\n    Colour: red\n    Detail: !Ping {}\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("unknown field `Colour`"), "{error}");
+    }
+}

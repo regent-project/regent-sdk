@@ -110,6 +110,8 @@
 //! - **[`attribute::utilities`]**: Utilities (line in file, debug, ping)
 //! - **[`attribute::ai`]**: AI integration (Ollama)
 //! - **[`attribute::observability`]**: Telemetry agents (Fluent Bit, Prometheus Node Exporter, OpenTelemetry Collector, Grafana Alloy)
+//! - **[`attribute::probe`]**: Checks (HTTP, TCP, command, groups of probes) and liveness
+//! - **[`attribute::windows`]**: IIS application pools and sites, Windows features (feature `windows`)
 //!
 
 pub mod engine;
@@ -119,6 +121,7 @@ pub mod hosts;
 pub mod logging;
 #[cfg(feature = "proto")]
 pub mod proto;
+pub mod runbook;
 #[cfg(feature = "schema")]
 pub mod schema;
 pub mod secrets;
@@ -140,9 +143,9 @@ pub use hosts::transports::localhost::{LocalTransport, WhichUser};
 pub use hosts::transports::ssh2::{Ssh2AuthMethod, Ssh2Transport};
 pub use hosts::transports::sshoq::{SshoqAuthMethod, SshoqTlsConfig, SshoqTransport};
 pub use hosts::transports::{Connection, TargetUser};
+pub use runbook::{Runbook, RunbookCall, RunbookReport};
 pub use secrets::{SecretProvider, SecretProvidersPoolBuilder};
 pub use state::DesiredState;
-pub use state::action::{Action, ActionOutcome, ActionReport, Step, Trigger};
 pub use state::attribute;
 pub use state::attribute::Attribute;
 pub use task::{CancellationToken, Mode, RegentTask};

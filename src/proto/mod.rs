@@ -165,45 +165,67 @@ mod tests {
     }
 
     #[test]
-    fn action_reports_and_events_roundtrip_through_bytes() {
-        use crate::Become;
-        use crate::hosts::live::{LiveEvent, LiveUpdate};
-        use crate::hosts::managed_host::InternalOperationOutcome;
-        use crate::state::action::{Action, ActionOutcome, ActionReport, ServiceDo};
-        use crate::state::attribute::shell::command::CommandDesiredState;
+    fn recheck_reports_and_events_roundtrip_through_bytes() {
+        use crate::hosts::live::{AttributeVerdict, LiveEvent, LiveUpdate};
+        use crate::state::compliance::AttributeReport;
 
-        let command = Action::command(CommandDesiredState::new("true"), Become::None, None);
-        let reload = Action::service("nginx", ServiceDo::Reload, Become::None, None);
-        let outcomes = [
-            ActionOutcome::Ran {
-                triggered_by: vec!["config".to_string()],
-                outcome: InternalOperationOutcome::Failure("exit 3".to_string()),
-            },
-            ActionOutcome::WouldRun {
-                because: Vec::new(),
-            },
-            ActionOutcome::NotTriggered,
-            ActionOutcome::NotReached,
-            ActionOutcome::Cancelled,
+        let verdicts = [
+            Some(AttributeVerdict::Compliant),
+            Some(AttributeVerdict::NonCompliant { remediations: 2 }),
+            Some(AttributeVerdict::NonCompliantFatal {
+                details: "unsupported".to_string(),
+            }),
+            Some(AttributeVerdict::Failed {
+                error: "timed out".to_string(),
+            }),
+            None,
         ];
-        let reports: Vec<ActionReport> = outcomes
+        let reports: Vec<AttributeReport> = verdicts
             .iter()
             .enumerate()
-            .map(|(index, outcome)| ActionReport {
-                index,
-                name: format!("action {index}"),
-                operation: if index % 2 == 0 {
-                    command.operation()
-                } else {
-                    reload.operation()
-                },
-                ignore_errors: index == 1,
-                outcome: outcome.clone(),
+            .map(|(index, recheck)| {
+                let mut report = AttributeReport::new(index, format!("attribute {index}"));
+                report.recheck = recheck.clone();
+                report
             })
             .collect();
-        let result = sample(Ok(
-            ManagedHostStatus::remediated(Vec::new()).with_actions(reports)
-        ));
+        let mut reports = reports;
+        let now = Utc::now();
+        reports[0].check_output = Some("http … failed: status 503".to_string());
+        reports[0].runbook = Some(crate::runbook::RunbookReport {
+            runbook: "recycle".to_string(),
+            from: crate::runbook::RunFrom::Host,
+            trigger: crate::runbook::RunbookTrigger::Remediation {
+                attribute: "attribute 0".to_string(),
+            },
+            started_at: now,
+            finished_at: now,
+            actions: vec![crate::runbook::ActionReport {
+                index: 0,
+                name: "dump".to_string(),
+                exit_code: Some(3),
+                stdout: "out".to_string(),
+                stderr: "err".to_string(),
+                error: None,
+                continued: true,
+                started_at: now,
+                finished_at: now,
+            }],
+            exit_code: 0,
+            cancelled: false,
+            refused: None,
+        });
+        reports[1].remediation_limit_reached = Some(crate::runbook::LimitReached {
+            limit: 3,
+            failures: 3,
+            since: now,
+        });
+        reports[2].refused = Some("runbook drain needs a runner".to_string());
+        let mut history = crate::runbook::RemediationHistory::new();
+        history.failed("attribute 1", now);
+        let result = sample(Ok(ManagedHostStatus::remediated(Vec::new())
+            .with_attributes(reports)
+            .with_remediation_history(history)));
         let back =
             crate::task::RegentTaskReport::from_proto_bytes(&result.to_proto_bytes().unwrap())
                 .unwrap();
@@ -212,23 +234,44 @@ mod tests {
             serde_json::to_value(&back).unwrap()
         );
 
-        let events = [
-            LiveEvent::ActionStarted {
+        let one = LiveUpdate {
+            run_id: "key-1".into(),
+            host_id: "web-01".into(),
+            mode: Mode::Apply,
+            seq: 1,
+            at: Utc::now(),
+            event: LiveEvent::AttributeRechecked {
                 index: 1,
-                name: "reload".into(),
-                operation: reload.operation(),
+                verdict: AttributeVerdict::NonCompliant { remediations: 1 },
             },
-            LiveEvent::ActionFinished {
-                index: 1,
-                outcome: outcomes[0].clone(),
+        };
+        let back = LiveUpdate::from_proto_bytes(&one.to_proto_bytes().unwrap()).unwrap();
+        assert_eq!(format!("{one:?}"), format!("{back:?}"));
+        for event in [
+            LiveEvent::RunbookStarted {
+                attribute: Some(2),
+                runbook: "recycle".into(),
+                from: crate::runbook::RunFrom::Runner,
             },
-        ];
-        for (seq, event) in events.into_iter().enumerate() {
+            LiveEvent::RunbookActionFinished {
+                action: 1,
+                exit_code: None,
+                continued: true,
+            },
+            LiveEvent::RemediationLimitReached {
+                index: 0,
+                limit: crate::runbook::LimitReached {
+                    limit: 3,
+                    failures: 4,
+                    since: Utc::now(),
+                },
+            },
+        ] {
             let one = LiveUpdate {
                 run_id: "key-1".into(),
                 host_id: "web-01".into(),
                 mode: Mode::Apply,
-                seq: seq as u64 + 1,
+                seq: 2,
                 at: Utc::now(),
                 event,
             };

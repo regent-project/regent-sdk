@@ -91,7 +91,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::HostFacts;
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -151,6 +151,8 @@ impl Timeout for NodeExporterDesiredState {
         Duration::from_secs(300)
     }
 }
+
+impl RetryDelay for NodeExporterDesiredState {}
 
 impl NodeExporterDesiredState {
     /// Node Exporter installed in `version`, with its default flags

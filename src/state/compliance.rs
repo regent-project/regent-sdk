@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::attribute::RemediationsList;
+use crate::hosts::live::AttributeVerdict;
+use crate::runbook::{LimitReached, RemediationHistory, RunbookReport};
 use crate::{hosts::managed_host::InternalOperationOutcome, state::attribute::Remediation};
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -10,9 +12,14 @@ pub struct ManagedHostStatus {
     /// Steps an assessment could not check (see [`HostStatus::PartiallyAssessed`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unchecked: Vec<String>,
-    /// What became of the desired state's actions.
+    /// Attributes an Apply remediated or left non-compliant, with what
+    /// happened to them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    actions: Vec<crate::state::action::ActionReport>,
+    attributes: Vec<AttributeReport>,
+    /// The remediation failure counts after an Apply (see
+    /// [`crate::runbook::history`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remediation_history: Option<RemediationHistory>,
 }
 
 impl ManagedHostStatus {
@@ -21,7 +28,8 @@ impl ManagedHostStatus {
             state: HostStatus::Compliant,
             changes: None,
             unchecked: Vec::new(),
-            actions: Vec::new(),
+            attributes: Vec::new(),
+            remediation_history: None,
         }
     }
 
@@ -32,7 +40,8 @@ impl ManagedHostStatus {
             state: HostStatus::PartiallyAssessed,
             changes: None,
             unchecked,
-            actions: Vec::new(),
+            attributes: Vec::new(),
+            remediation_history: None,
         }
     }
 
@@ -43,20 +52,23 @@ impl ManagedHostStatus {
         self
     }
 
-    /// Add the reports of the desired state's actions.
-    pub fn with_actions(mut self, actions: Vec<crate::state::action::ActionReport>) -> Self {
-        self.actions = actions;
+    pub fn with_attributes(mut self, attributes: Vec<AttributeReport>) -> Self {
+        self.attributes = attributes;
         self
     }
 
-    pub fn actions(&self) -> &[crate::state::action::ActionReport] {
-        &self.actions
+    pub fn attributes(&self) -> &[AttributeReport] {
+        &self.attributes
     }
 
-    /// Actions that ran and failed, their errors not ignored: the run
-    /// "completed with failed actions" (compliance unchanged).
-    pub fn failed_actions(&self) -> Vec<&crate::state::action::ActionReport> {
-        self.actions.iter().filter(|a| a.failed()).collect()
+    pub fn with_remediation_history(mut self, history: RemediationHistory) -> Self {
+        self.remediation_history = Some(history);
+        self
+    }
+
+    /// The counts to give the next Apply (`None` for an Assess).
+    pub fn remediation_history(&self) -> Option<&RemediationHistory> {
+        self.remediation_history.as_ref()
     }
 
     pub fn non_compliant(remediations: Vec<Remediation>) -> Self {
@@ -69,7 +81,8 @@ impl ManagedHostStatus {
                     .collect(),
             ),
             unchecked: Vec::new(),
-            actions: Vec::new(),
+            attributes: Vec::new(),
+            remediation_history: None,
         }
     }
 
@@ -78,7 +91,8 @@ impl ManagedHostStatus {
             state: HostStatus::Remediated,
             changes: Some(actions),
             unchecked: Vec::new(),
-            actions: Vec::new(),
+            attributes: Vec::new(),
+            remediation_history: None,
         }
     }
 
@@ -87,7 +101,20 @@ impl ManagedHostStatus {
             state: HostStatus::Failed,
             changes: Some(actions),
             unchecked: Vec::new(),
-            actions: Vec::new(),
+            attributes: Vec::new(),
+            remediation_history: None,
+        }
+    }
+
+    /// An Apply that failed nothing but left an attribute non-compliant
+    /// (a check without remediation), with the changes it made.
+    pub fn left_non_compliant(actions: Vec<Change>) -> Self {
+        Self {
+            state: HostStatus::NonCompliant,
+            changes: Some(actions),
+            unchecked: Vec::new(),
+            attributes: Vec::new(),
+            remediation_history: None,
         }
     }
 
@@ -102,7 +129,8 @@ impl ManagedHostStatus {
             state: HostStatus::Cancelled,
             changes: Some(actions),
             unchecked: Vec::new(),
-            actions: Vec::new(),
+            attributes: Vec::new(),
+            remediation_history: None,
         }
     }
 
@@ -194,6 +222,45 @@ pub enum HostStatus {
     /// mode skips `command` / `shell` tasks. Never compliant; ranks between
     /// `Compliant` and `NonCompliant`. The embedded engine never reports it.
     PartiallyAssessed,
+}
+
+/// An attribute an Apply remediated or left non-compliant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttributeReport {
+    /// Position of the attribute in the desired state.
+    pub index: usize,
+    pub name: String,
+    /// What the re-check found; `None` when it did not run (`Recheck: false`,
+    /// a failed remediation, a cancelled run, nothing remediated).
+    pub recheck: Option<AttributeVerdict>,
+    /// What its check found when it was not compliant (a check's failure,
+    /// the remediations a runbook replaced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_output: Option<String>,
+    /// The runbook that remediated it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook: Option<RunbookReport>,
+    /// Not remediated: its remediation failed too many times in a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediation_limit_reached: Option<LimitReached>,
+    /// Not remediated, and why (a `From: Runner` runbook where no runner
+    /// exists).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
+}
+
+impl AttributeReport {
+    pub fn new(index: usize, name: String) -> Self {
+        Self {
+            index,
+            name,
+            recheck: None,
+            check_output: None,
+            runbook: None,
+            remediation_limit_reached: None,
+            refused: None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

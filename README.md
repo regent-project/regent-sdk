@@ -22,7 +22,7 @@
   - [Rust API](#rust-api)
   - [Live view and logs](#live-view-and-logs)
 - [Attribute Categories](#attribute-categories)
-- [Actions](#actions)
+- [Checks and runbooks](#checks-and-runbooks)
 - [Use Cases](#use-cases)
 - [Task Distribution](#task-distribution)
 - [Contributing](#contributing)
@@ -245,39 +245,65 @@ Available attribute modules for defining desired state:
 - **[`system`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/system/index.html)**: System resources (services, users, groups, cron, hostname)
 - **[`package`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/package/index.html)**: Package management (apt, yum/dnf, pacman, repositories)
 - **[`network`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/network/index.html)**: Network configuration (iptables)
-- **[`shell`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/shell/index.html)**: Guarded commands (`Exec`, with `Unless` or `Creates`)
+- **[`probe`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/probe/index.html)**: Checks (`HttpCheck`, `TcpCheck`, `CommandCheck`, `ProbeCheck`) and the `Liveness` of services and IIS application pools
 - **[`utilities`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/utilities/index.html)**: Utilities (line in file, debug, ping)
 - **[`ai`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/ai/index.html)**: AI integration (Ollama)
 - **[`observability`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/observability/index.html)**: Telemetry agents (Fluent Bit, Prometheus Node Exporter, OpenTelemetry Collector, Grafana Alloy)
+- **[`windows`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/windows/index.html)**: IIS application pools (`IisAppPool`) and sites (`IisSite`), Windows features (`WindowsFeature`); feature `windows`
 
 
-## Actions
+## Checks and runbooks
 
-Next to attributes, a desired state can hold
-[actions](https://docs.rs/regent-sdk/latest/regent_sdk/state/action/index.html):
-side effects without a check (reload, restart, cache flush), like Ansible's
-handlers. An action runs during an Apply when an attribute it names was
-changed in that run (`OnChange`), or at every Apply (`Always: true`); its
-outcome is reported but never changes the host's compliance.
+A desired state holds attributes only, and stays assessable. An Apply
+remediates each drifted attribute, then **re-checks** it (`Recheck: false`
+to skip); `Retries` / `Delay` give a slow application time to answer.
+Restarts after a change are declarative: `Service { …, ReloadOn: [nginx config] }`,
+`IisAppPool { …, RecycleOn: [myapp config] }`. A running service or IIS
+pool that does not answer is restarted or recycled through its `Liveness`
+(probes, then `OnFailure: Restart | Recycle | !Runbook {..}`).
+
+Side effects belong to
+[runbooks](https://docs.rs/regent-sdk/latest/regent_sdk/runbook/index.html):
+actions only (scripts in `Sh`, `Bash`, `Pwsh`, `PowerShell`, `Python`,
+`Cmd`; commands; service restarts; IIS pool recycles; HTTP requests), stopped at the first
+failure, success = exit code, run `From: Host` or `From: Runner`, with typed
+inputs reaching scripts as environment variables and a JSON file. An
+attribute names a runbook as its remediation; its own check still decides:
 
 ```yaml
+# desired state
 Attributes:
-  - Name: nginx config
-    Become: !Sudo
-    Detail: !LineInFile
-      FilePath: /etc/nginx/nginx.conf
-      Line: !Raw "worker_processes 4;"
-      State: !Present
-        Position: !InsertAfter EOF
-  - Name: reload nginx
-    Become: !Sudo
-    Action: !Service
-      Name: nginx
-      Do: Reload
-    OnChange: [nginx config]
+  - Name: myapp answers
+    Become: !None
+    Detail: !ProbeCheck
+      AnyOf:
+        - !Http { Url: 'http://localhost/myapp/api/ping?db=sales', Status: [200] }
+        - !Http { Url: 'http://localhost/myapp/api/ping?db=stock', Status: [200] }
+    Remediate: !Runbook { Name: restart-myapp, Inputs: { service: myapp } }
+    RemediationLimit: 3          # then stop remediating (0 = no limit)
+    Retries: 2
+    Delay: 10s
+
+# runbook
+Name: restart-myapp
+From: Host
+Inputs:
+  service: { Type: String, Required: true }
+Actions:
+  - Name: keep a trace
+    ContinueOnError: true
+    Detail: !Script
+      Interpreter: Bash
+      Inline: journalctl -u "$REGENT_INPUT_SERVICE" -n 200 > /var/tmp/myapp-hang.log
+  - Detail: !Service { Name: myapp, Do: Restart }
 ```
 
-See the `actions_yaml_api` / `actions_rust_api` examples.
+Give runbooks to the host (`ManagedHost::set_runbooks`) or the task
+(`RegentTask::with_runbooks`); the remediation failure counts go in with
+`set_remediation_history` / `with_remediation_history` and come back in the
+Apply's status.
+
+See the `hung_app_*`, `iis_app_*` (Windows, IIS) and `run_runbook_*` examples.
 
 ## Use Cases
 

@@ -40,7 +40,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -79,6 +79,8 @@ impl Timeout for HostnameDesiredState {
         Duration::from_secs(5)
     }
 }
+
+impl RetryDelay for HostnameDesiredState {}
 
 impl HostnameDesiredState {
     pub fn new(hostname: &str, method: Option<HostnameMethod>) -> HostnameDesiredState {

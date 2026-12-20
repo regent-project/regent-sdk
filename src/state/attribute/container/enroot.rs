@@ -135,7 +135,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
@@ -623,6 +623,8 @@ impl Timeout for EnrootDesiredState {
         Duration::from_secs(120)
     }
 }
+
+impl RetryDelay for EnrootDesiredState {}
 
 impl Check for EnrootDesiredState {
     fn check(&self) -> Result<(), RegentError> {

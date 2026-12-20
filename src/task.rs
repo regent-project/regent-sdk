@@ -24,6 +24,8 @@ use crate::{error::RegentError, hosts::managed_host::ManagedHostBuilder};
 use chrono::{DateTime, Utc};
 use nanoid::nanoid;
 use serde::{Deserialize, Serialize};
+
+use crate::runbook::{RemediationHistory, Runbook};
 /// Cancellation signal accepted by [`RegentTask::run_with_cancellation`]
 /// (re-exported from `tokio-util`, so callers need no extra dependency).
 pub use tokio_util::sync::CancellationToken;
@@ -53,6 +55,17 @@ pub struct RegentTask {
     state: EngineState,
     mode: Mode,
     idempotency_key: String,
+    /// The runbooks its attributes name (`Remediate: !Runbook`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    runbooks: Vec<Runbook>,
+    /// Remediation failure counts of earlier Applies (see
+    /// [`crate::runbook::history`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remediation_history: Option<RemediationHistory>,
+    /// `From: Runner` runbooks refused on the machine running the task;
+    /// not serialized.
+    #[serde(skip)]
+    runner_runbooks_refused: bool,
     /// Live mode of the run (see [`crate::hosts::live`]); not serialized.
     #[serde(skip)]
     live: Option<LiveMode>,
@@ -96,9 +109,35 @@ impl RegentTask {
             state: state.into(),
             mode,
             idempotency_key: random_key(),
+            runbooks: Vec::new(),
+            remediation_history: None,
+            runner_runbooks_refused: false,
             live: None,
             engine_settings: EngineSettings::default(),
         }
+    }
+
+    /// The runbooks its attributes name.
+    pub fn with_runbooks(mut self, runbooks: Vec<Runbook>) -> Self {
+        self.runbooks = runbooks;
+        self
+    }
+
+    pub fn runbooks(&self) -> &[Runbook] {
+        &self.runbooks
+    }
+
+    /// The remediation failure counts of earlier Applies; the report's
+    /// status gives the new ones.
+    pub fn with_remediation_history(mut self, history: RemediationHistory) -> Self {
+        self.remediation_history = Some(history);
+        self
+    }
+
+    /// Refuse `From: Runner` runbooks (where nothing plays the runner's part,
+    /// e.g. regops on its own). Not serialized.
+    pub fn refuse_runner_runbooks(&mut self) {
+        self.runner_runbooks_refused = true;
     }
 
     /// Set the engine settings of the machine running the task (e.g. where the
@@ -380,6 +419,13 @@ impl RegentTask {
                 .await?;
             if let Some(mode) = &self.live {
                 managed_host.enable_live(mode.sink.clone());
+            }
+            managed_host.set_runbooks(self.runbooks.clone());
+            if let Some(history) = &self.remediation_history {
+                managed_host.set_remediation_history(history.clone());
+            }
+            if self.runner_runbooks_refused {
+                managed_host.refuse_runner_runbooks();
             }
             managed_host.connect().await?;
             Ok::<_, RegentError>(managed_host)

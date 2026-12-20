@@ -24,16 +24,21 @@ impl AutomationEngine for Embedded {
     ) -> Result<ManagedHostStatus, RegentError> {
         match mode {
             Mode::Assess => {
-                context
-                    .host
-                    .assess_compliance_locked(state, true, context.cancel, context.run_id)
-                    .await
+                Box::pin(context.host.assess_compliance_locked(
+                    state,
+                    true,
+                    context.cancel,
+                    context.run_id,
+                ))
+                .await
             }
             Mode::Apply => {
-                context
-                    .host
-                    .apply_desired_state_locked(state, context.cancel, context.run_id)
-                    .await
+                Box::pin(context.host.apply_desired_state_locked(
+                    state,
+                    context.cancel,
+                    context.run_id,
+                ))
+                .await
             }
         }
     }

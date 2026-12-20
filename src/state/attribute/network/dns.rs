@@ -116,7 +116,7 @@
 use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
-use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, Timeout};
+use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -322,6 +322,8 @@ impl Timeout for DnsDesiredState {
         Duration::from_secs(5)
     }
 }
+
+impl RetryDelay for DnsDesiredState {}
 
 impl<Handler: Transport> AssessCompliance<Handler> for DnsDesiredState {
     async fn assess_compliance(
