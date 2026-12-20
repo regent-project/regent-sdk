@@ -106,21 +106,28 @@ impl Reporting for Collector {
             .await?
             .filter(|message| message.has_hello())
             .ok_or_else(|| Status::invalid_argument("the first message must be a Hello"))?;
-        if !hello.hello().accepts_tasks() {
-            return Err(Status::failed_precondition("tasks not accepted"));
+        let mut message = proto::GatewayMessage::new();
+        if hello.hello().accepts_tasks() {
+            let mut task = proto::RunTask::new();
+            task.set_key("run:c1:web-01:git/web");
+            task.set_mode("Apply");
+            task.set_assignment("git/web");
+            message.set_run_task(task);
+        } else if hello.hello().accepts_raw() {
+            let mut raw = proto::RunRaw::new();
+            raw.set_key("repl:s1:c1:web-01");
+            raw.set_command("uptime");
+            raw.set_timeout_ms(60_000);
+            message.set_run_raw(raw);
+        } else {
+            return Err(Status::failed_precondition("no work accepted"));
         }
         let (tx, rx) = tokio::sync::mpsc::channel(4);
-        let mut task = proto::RunTask::new();
-        task.set_key("run:c1:web-01:git/web");
-        task.set_mode("Apply");
-        task.set_assignment("git/web");
-        let mut message = proto::GatewayMessage::new();
-        message.set_run_task(task);
         tx.send(Ok(message)).await.unwrap();
         let answers = self.answers.clone();
         tokio::spawn(async move {
             while let Ok(Some(message)) = incoming.message().await {
-                let done = message.has_done();
+                let done = message.has_done() || message.has_raw_done();
                 answers.lock().unwrap().push(message);
                 if done {
                     break;
@@ -329,4 +336,71 @@ async fn the_channel_carries_tasks_and_answers() {
     assert_eq!(answers.len(), 2);
     assert_eq!(answers[0].accepted().key().to_string(), key);
     assert_eq!(answers[1].done().key().to_string(), key);
+}
+
+#[tokio::test]
+async fn the_channel_carries_raw_commands_and_their_end() {
+    use regent_sdk::hosts::raw::{RawExit, RawResult};
+
+    let (collector, address) = serve().await;
+    let mut client = ReportingClient::connect(format!("http://{address}"))
+        .await
+        .unwrap();
+
+    let (tx, rx) = tokio::sync::mpsc::channel(4);
+    let mut hello = proto::Hello::new();
+    hello.set_accepts_raw(true);
+    let mut message = proto::AgentMessage::new();
+    message.set_hello(hello);
+    tx.send(message).await.unwrap();
+    let mut incoming = client
+        .channel(tokio_stream::wrappers::ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner();
+
+    let work = incoming.message().await.unwrap().unwrap();
+    assert!(work.has_run_raw());
+    let key = work.run_raw().key().to_string();
+    assert_eq!(work.run_raw().command().to_string(), "uptime");
+
+    let mut accepted = proto::Accepted::new();
+    accepted.set_key(&key);
+    let mut message = proto::AgentMessage::new();
+    message.set_accepted(accepted);
+    tx.send(message).await.unwrap();
+    let mut output = proto::RawOutput::new();
+    output.set_key(&key);
+    output.set_seq(1);
+    output.set_data(b" 10:00:00 up 3 days\r\n".as_slice());
+    let mut message = proto::AgentMessage::new();
+    message.set_raw_output(output);
+    tx.send(message).await.unwrap();
+    let now = Utc::now();
+    let result = RawResult {
+        host_id: "web-01".to_string(),
+        started_at: now,
+        finished_at: now,
+        outcome: Ok(RawExit::Status(0)),
+        stopped: None,
+        output_bytes: 21,
+        terminal_refused: true,
+    };
+    let mut done = proto::RawDone::new();
+    done.set_key(&key);
+    done.set_result(result.to_proto());
+    let mut message = proto::AgentMessage::new();
+    message.set_raw_done(done);
+    tx.send(message).await.unwrap();
+
+    assert!(incoming.message().await.unwrap().is_none());
+    let answers = collector.answers.lock().unwrap();
+    assert_eq!(answers.len(), 3);
+    assert_eq!(answers[1].raw_output().seq(), 1);
+    let end = answers[2].raw_done();
+    assert_eq!(end.key().to_string(), key);
+    let back = RawResult::from_proto(&end.result().to_owned()).unwrap();
+    assert_eq!(back.outcome.unwrap(), RawExit::Status(0));
+    assert_eq!(back.output_bytes, 21);
+    assert!(back.terminal_refused);
 }

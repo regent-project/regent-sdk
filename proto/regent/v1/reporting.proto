@@ -167,6 +167,7 @@ message AgentMessage {
     Refused refused = 3;
     Done done = 4;
     RawOutput raw_output = 5;
+    RawDone raw_done = 6;
   }
 }
 
@@ -217,6 +218,14 @@ message RawOutput {
   // From 1.
   uint64 seq = 2;
   bytes data = 3;
+}
+
+// End of a raw command, after its last RawOutput: exit code, stop (time
+// limit, cancel), output size, terminal refused. Not sent through ReportRun:
+// the collector builds the command's report itself.
+message RawDone {
+  string key = 1;
+  RawResult result = 2;
 }
 
 message GatewayMessage {
