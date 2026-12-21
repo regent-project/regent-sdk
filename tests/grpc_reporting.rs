@@ -13,6 +13,7 @@ use regent_sdk::proto::grpc::reporting::reporting_server::{Reporting, ReportingS
 use regent_sdk::proto::grpc::tonic::{self, Request, Response, Status};
 use regent_sdk::state::compliance::ManagedHostStatus;
 use regent_sdk::task::{Mode, RegentTaskReport};
+use regent_sdk::{Runbook, RunbookCall};
 
 #[derive(Default, Clone)]
 struct Collector {
@@ -79,6 +80,7 @@ impl Reporting for Collector {
             assignment.set_assignment("git/web");
             assignment.set_revision("a1");
             assignment.set_engine_state_json(r#"{"Embedded":{"Attributes":[]}}"#);
+            assignment.set_runbooks_json(runbooks_json().as_str());
             let mut update = proto::DesiredStateUpdate::new();
             update.set_effective_revision(REVISION);
             update.assignments_mut().push(assignment);
@@ -111,7 +113,12 @@ impl Reporting for Collector {
             let mut task = proto::RunTask::new();
             task.set_key("run:c1:web-01:git/web");
             task.set_mode("Apply");
-            task.set_assignment("git/web");
+            task.set_runbooks_json(runbooks_json().as_str());
+            task.set_runbook_json(
+                serde_json::to_string(&RunbookCall::new("recycle"))
+                    .unwrap()
+                    .as_str(),
+            );
             message.set_run_task(task);
         } else if hello.hello().accepts_raw() {
             let mut raw = proto::RunRaw::new();
@@ -139,6 +146,14 @@ impl Reporting for Collector {
             tokio_stream::wrappers::ReceiverStream::new(rx),
         )))
     }
+}
+
+fn runbooks_json() -> String {
+    let runbook = Runbook::from_yaml(
+        "Name: recycle\nFrom: Host\nActions:\n  - Detail: !Command { Cmd: 'true' }\n",
+    )
+    .unwrap();
+    serde_json::to_string(&vec![runbook]).unwrap()
 }
 
 async fn serve() -> (Collector, std::net::SocketAddr) {
@@ -279,6 +294,9 @@ async fn the_desired_state_stream_resumes_from_a_revision() {
     let state: regent_sdk::EngineState =
         serde_json::from_str(&assignment.engine_state_json().to_string()).unwrap();
     assert!(matches!(state, regent_sdk::EngineState::Embedded(_)));
+    let runbooks: Vec<Runbook> =
+        serde_json::from_str(&assignment.runbooks_json().to_string()).unwrap();
+    assert_eq!(runbooks[0].name, "recycle");
     assert!(!update.has_pause());
 
     // Up to date: nothing comes
@@ -318,6 +336,12 @@ async fn the_channel_carries_tasks_and_answers() {
     assert!(work.has_run_task());
     let key = work.run_task().key().to_string();
     assert_eq!(work.run_task().mode(), "Apply");
+    let call: RunbookCall =
+        serde_json::from_str(&work.run_task().runbook_json().to_string()).unwrap();
+    assert_eq!(call.name, "recycle");
+    let runbooks: Vec<Runbook> =
+        serde_json::from_str(&work.run_task().runbooks_json().to_string()).unwrap();
+    assert_eq!(runbooks.len(), 1);
 
     let mut accepted = proto::Accepted::new();
     accepted.set_key(&key);

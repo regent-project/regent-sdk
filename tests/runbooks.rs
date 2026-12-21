@@ -458,3 +458,78 @@ async fn a_liveness_runbook_must_exist() {
         "{error:?}"
     );
 }
+
+#[tokio::test]
+async fn a_runbook_task_runs_it_on_its_own_and_reports_it() {
+    let scratch = Scratch::new("task");
+    let marker = scratch.path("ran");
+    let runbooks = vec![
+        Runbook::from_yaml(
+            "Name: touch\nFrom: Host\nInputs:\n  path: { Type: String, Required: true }\nActions:\n  - Detail: !Script { Interpreter: Sh, Inline: 'echo \"$REGENT_RUNBOOK $REGENT_MODE\"; touch \"$REGENT_INPUT_PATH\"' }\n",
+        )
+        .unwrap(),
+        Runbook::from_yaml("Name: fails\nFrom: Host\nActions:\n  - Detail: !Command { Cmd: 'exit 4' }\n")
+            .unwrap(),
+    ];
+    let call = RunbookCall::new("touch").with_input("path", InputValue::Text(marker.clone()));
+
+    let task = RegentTask::runbook(builder(), call.clone(), runbooks.clone())
+        .with_idempotency_key("rb:c1:touch:local");
+    let mut task: RegentTask =
+        serde_json::from_str(&serde_json::to_string(&task).unwrap()).unwrap();
+    assert_eq!(task.runbook_run(), Some(&call));
+    assert_eq!(task.mode(), Mode::Apply);
+    let report = task.run(None).await;
+    let status = report.host_status().unwrap();
+    assert!(status.is_remediated(), "{report:?}");
+    let runbook = status.runbook().unwrap();
+    assert_eq!(runbook.trigger, RunbookTrigger::Direct);
+    assert_eq!(runbook.actions[0].stdout.trim(), "touch Direct");
+    assert!(std::path::Path::new(&marker).exists());
+
+    let mut task = RegentTask::runbook(builder(), RunbookCall::new("fails"), runbooks.clone());
+    let report = task.run(None).await;
+    let status = report.host_status().unwrap();
+    assert!(status.is_failed(), "{report:?}");
+    assert_eq!(status.runbook().unwrap().exit_code, 4);
+
+    let mut task = RegentTask::runbook(builder(), RunbookCall::new("touch"), runbooks.clone());
+    let report = task.run(None).await;
+    assert!(
+        format!("{:?}", report.error()).contains("path"),
+        "a missing required input is refused: {report:?}"
+    );
+
+    let mut task = RegentTask::runbook(builder(), RunbookCall::new("nowhere"), runbooks);
+    let report = task.run(None).await;
+    assert!(
+        format!("{:?}", report.error()).contains("no runbook named nowhere"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_state_lists_the_runbooks_it_calls() {
+    let state = DesiredState::from_raw_yaml(
+        r#"---
+Attributes:
+  - Name: one
+    Become: !None
+    Detail: !CommandCheck { Cmd: 'true' }
+    Remediate: !Runbook { Name: recycle }
+  - Name: two
+    Become: !None
+    Detail: !CommandCheck { Cmd: 'true' }
+    Remediate: !Runbook { Name: drain }
+  - Name: three
+    Become: !None
+    Detail: !CommandCheck { Cmd: 'true' }
+    Remediate: !Runbook { Name: recycle }
+  - Name: four
+    Become: !None
+    Detail: !CommandCheck { Cmd: 'true' }
+"#,
+    )
+    .unwrap();
+    assert_eq!(state.runbook_names(), vec!["drain", "recycle"]);
+}

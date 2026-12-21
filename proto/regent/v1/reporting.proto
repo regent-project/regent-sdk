@@ -150,6 +150,9 @@ message AssignmentState {
   // collector's regent-sdk; the agent refuses a state it cannot decode with
   // the error StateNotUnderstood).
   string engine_state_json = 3;
+  // The runbooks its attributes call (`Remediate: !Runbook`, `OnFailure:
+  // !Runbook`): a list of `Runbook`, serde JSON; empty = none.
+  string runbooks_json = 4;
 }
 
 // Apply paused on the host: Apply passes run as Assess, until `until`.
@@ -257,6 +260,13 @@ message RunTask {
   bool live = 9;
   // Size limit of the run log sent with the report (0: no log).
   uint64 run_log_max_bytes = 10;
+  // The runbooks the state calls, or the one `runbook_json` names (see
+  // AssignmentState).
+  string runbooks_json = 11;
+  // Set for a runbook run on its own (`RegentTask::runbook`): the
+  // `RunbookCall`, serde JSON; `engine_state_json` is then empty and `mode`
+  // "Apply".
+  string runbook_json = 12;
 }
 
 // Run a raw command (ManagedHost::run_raw: a PTY, no host lock).

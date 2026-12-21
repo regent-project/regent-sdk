@@ -847,20 +847,7 @@ impl ManagedHost {
         let run_id = random_key();
         let span = run_span(&run_id, &self.id, Mode::Apply);
         async {
-            let Some(runbook) = runbook::find(&self.runbooks, &call.name).cloned() else {
-                return Err(RegentError::IncoherentDesiredState(format!(
-                    "no runbook named {}",
-                    call.name
-                )));
-            };
-            runbook.check()?;
-            runbook.resolve_inputs(&call.inputs)?;
-            if runbook.from == RunFrom::Runner && !self.runner_runbooks {
-                return Err(RegentError::IncoherentDesiredState(format!(
-                    "runbook {} runs From: Runner, refused here",
-                    runbook.name
-                )));
-            }
+            self.check_runbook_call(call)?;
             if !self.is_connected().await {
                 return Err(RegentError::NotConnectedToHost);
             }
@@ -869,35 +856,65 @@ impl ManagedHost {
                 _ = cancel.cancelled() => return Err(RegentError::AnyOtherError("cancelled".to_string())),
                 lock = self.acquire_host_lock(HostLockMode::Exclusive) => lock?,
             };
-            self.enable_secret_caching();
-            let redactor = self.redactor();
-            let live = self.live_context(&run_id, Mode::Apply, &redactor);
-            let mut handler = LiveHandler::new(&mut self.handler, live.as_ref());
-            let report = runbook_in_run(
-                &mut handler,
-                &RunbookSite {
-                    host_id: &self.id,
-                    vars: &self.vars,
-                    template: &self.context,
-                    host_facts: &self.host_facts,
-                    secrets: &self.secret_providers,
-                    run_id: &run_id,
-                    live: live.as_ref(),
-                    redactor: &redactor,
-                    cancel,
-                },
-                &runbook,
-                &call.inputs,
-                RunbookTrigger::Direct,
-                None,
-                None,
-            )
-            .await;
+            let report = self.run_runbook_locked(call, &run_id, cancel).await;
             host_lock.release().await;
-            Ok(report)
+            report
         }
         .instrument(span)
         .await
+    }
+
+    /// The runbook `call` names, if this host may run it with those inputs.
+    fn check_runbook_call(&self, call: &RunbookCall) -> Result<Runbook, RegentError> {
+        let Some(runbook) = runbook::find(&self.runbooks, &call.name).cloned() else {
+            return Err(RegentError::IncoherentDesiredState(format!(
+                "no runbook named {}",
+                call.name
+            )));
+        };
+        runbook.check()?;
+        runbook.resolve_inputs(&call.inputs)?;
+        if runbook.from == RunFrom::Runner && !self.runner_runbooks {
+            return Err(RegentError::IncoherentDesiredState(format!(
+                "runbook {} runs From: Runner, refused here",
+                runbook.name
+            )));
+        }
+        Ok(runbook)
+    }
+
+    /// Run a runbook directly, the exclusive host lock already held.
+    pub(crate) async fn run_runbook_locked(
+        &mut self,
+        call: &RunbookCall,
+        run_id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<RunbookReport, RegentError> {
+        let runbook = self.check_runbook_call(call)?;
+        self.enable_secret_caching();
+        let redactor = self.redactor();
+        let live = self.live_context(run_id, Mode::Apply, &redactor);
+        let mut handler = LiveHandler::new(&mut self.handler, live.as_ref());
+        Ok(runbook_in_run(
+            &mut handler,
+            &RunbookSite {
+                host_id: &self.id,
+                vars: &self.vars,
+                template: &self.context,
+                host_facts: &self.host_facts,
+                secrets: &self.secret_providers,
+                run_id,
+                live: live.as_ref(),
+                redactor: &redactor,
+                cancel,
+            },
+            &runbook,
+            &call.inputs,
+            RunbookTrigger::Direct,
+            None,
+            None,
+        )
+        .await)
     }
 
     /// Refuse an Apply naming runbooks this host does not have, or giving

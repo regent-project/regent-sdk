@@ -303,6 +303,10 @@ Give runbooks to the host (`ManagedHost::set_runbooks`) or the task
 `set_remediation_history` / `with_remediation_history` and come back in the
 Apply's status.
 
+A runbook also runs on its own: `ManagedHost::run_runbook`, or as a task
+(`RegentTask::runbook(builder, call, runbooks)`, an Apply under the
+exclusive host lock whose status carries the `RunbookReport`).
+
 See the `hung_app_*`, `iis_app_*` (Windows, IIS) and `run_runbook_*` examples.
 
 ## Use Cases

@@ -1256,6 +1256,7 @@ message ManagedHostStatus {
   repeated string unchecked = 3;
   repeated AttributeReport attributes = 5;
   RemediationHistory remediation_history = 6;
+  RunbookReport runbook = 7;
   reserved 4;
   reserved "actions";
 }

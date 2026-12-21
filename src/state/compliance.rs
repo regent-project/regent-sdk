@@ -20,6 +20,9 @@ pub struct ManagedHostStatus {
     /// [`crate::runbook::history`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remediation_history: Option<RemediationHistory>,
+    /// The runbook a runbook task ran (see [`crate::task::RegentTask::runbook`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runbook: Option<RunbookReport>,
 }
 
 impl ManagedHostStatus {
@@ -30,6 +33,7 @@ impl ManagedHostStatus {
             unchecked: Vec::new(),
             attributes: Vec::new(),
             remediation_history: None,
+            runbook: None,
         }
     }
 
@@ -42,6 +46,7 @@ impl ManagedHostStatus {
             unchecked,
             attributes: Vec::new(),
             remediation_history: None,
+            runbook: None,
         }
     }
 
@@ -66,6 +71,16 @@ impl ManagedHostStatus {
         self
     }
 
+    pub fn with_runbook(mut self, report: RunbookReport) -> Self {
+        self.runbook = Some(report);
+        self
+    }
+
+    /// The report of a runbook task's runbook.
+    pub fn runbook(&self) -> Option<&RunbookReport> {
+        self.runbook.as_ref()
+    }
+
     /// The counts to give the next Apply (`None` for an Assess).
     pub fn remediation_history(&self) -> Option<&RemediationHistory> {
         self.remediation_history.as_ref()
@@ -83,6 +98,7 @@ impl ManagedHostStatus {
             unchecked: Vec::new(),
             attributes: Vec::new(),
             remediation_history: None,
+            runbook: None,
         }
     }
 
@@ -93,6 +109,7 @@ impl ManagedHostStatus {
             unchecked: Vec::new(),
             attributes: Vec::new(),
             remediation_history: None,
+            runbook: None,
         }
     }
 
@@ -103,6 +120,7 @@ impl ManagedHostStatus {
             unchecked: Vec::new(),
             attributes: Vec::new(),
             remediation_history: None,
+            runbook: None,
         }
     }
 
@@ -115,6 +133,7 @@ impl ManagedHostStatus {
             unchecked: Vec::new(),
             attributes: Vec::new(),
             remediation_history: None,
+            runbook: None,
         }
     }
 
@@ -131,6 +150,7 @@ impl ManagedHostStatus {
             unchecked: Vec::new(),
             attributes: Vec::new(),
             remediation_history: None,
+            runbook: None,
         }
     }
 

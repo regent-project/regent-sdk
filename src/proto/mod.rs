@@ -223,9 +223,15 @@ mod tests {
         reports[2].refused = Some("runbook drain needs a runner".to_string());
         let mut history = crate::runbook::RemediationHistory::new();
         history.failed("attribute 1", now);
+        let direct = crate::runbook::RunbookReport {
+            trigger: crate::runbook::RunbookTrigger::Direct,
+            exit_code: 3,
+            ..reports[0].runbook.clone().unwrap()
+        };
         let result = sample(Ok(ManagedHostStatus::remediated(Vec::new())
             .with_attributes(reports)
-            .with_remediation_history(history)));
+            .with_remediation_history(history)
+            .with_runbook(direct)));
         let back =
             crate::task::RegentTaskReport::from_proto_bytes(&result.to_proto_bytes().unwrap())
                 .unwrap();

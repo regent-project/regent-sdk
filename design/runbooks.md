@@ -62,7 +62,7 @@ line between "what must be true" and "what to do" was blurred.
 Also agreed (2026-12-20, `TODO.md`): probes, `HttpCheck` / `TcpCheck`,
 `Liveness`, `Retries` / `Delay`, IIS attributes, `WindowsFeature` (§3).
 
-Each choice still to approve is marked **Proposed**; §11 lists them all.
+Items once marked *Proposed* were all approved with §11 (user, 2026-12-20).
 
 ## 2. Model
 
@@ -119,7 +119,7 @@ runbook reports "would run runbook `<name>`" in Assess.
   in an Assess); the report says "would reload if `nginx-config` changes".
 - Names must refer to **earlier** attributes of the same desired state
   (`check()` error otherwise). Across assignments (D29 add-up), a name
-  refers to the composed effective state (**Proposed**).
+  refers to the composed effective state.
 - Offered by restartable attributes: `Service`, `IisAppPool` (`RecycleOn`
   / `RestartOn`), containers (Docker, Podman) later.
 - A redelivered or repeated Apply does not reload again: the earlier
@@ -139,7 +139,7 @@ runbook reports "would run runbook `<name>`" in Assess.
 Groups: `AnyOf: [..]`, `AllOf: [..]`, `MinSuccess: n` + list; the probes of
 a group run in parallel. Probes run **on the host** through the transport
 (PowerShell on Windows, `curl` / `bash /dev/tcp` or similar on POSIX:
-**Proposed**, to check per OS family), so a runner and regops probe the same
+to check per OS family), so a runner and regops probe the same
 `localhost`. TLS options for `Http` (CA, insecure for lab use, SNI). The
 probe's output (which probe answered, status, time) goes into the report and
 the live view.
@@ -149,7 +149,7 @@ the live view.
 A probe as an attribute with **no built-in remediation**. Non-compliant in
 Assess when the probe fails; in Apply, it is remediated only if it names a
 runbook (`Remediate: !Runbook <name>`); otherwise it stays non-compliant
-(**Proposed**: reported as `NonCompliant`, not `Failed`, since nothing
+(reported as `NonCompliant`, not `Failed`, since nothing
 could be done). `CommandCheck` + a runbook replaces `Exec` (§7).
 
 ### 3.3 `Liveness` on restartable attributes
@@ -202,23 +202,23 @@ Generic attribute parameters, next to `Name`, `Become`, `Timeout`:
   `Web-Server`. Like DSC `WindowsFeature`, Ansible `win_feature`.
 
 Through the `WebAdministration` / `IISAdministration` PowerShell modules
-(**Proposed**; `appcmd` as fallback).
+(`appcmd` as fallback).
 
 ## 4. Remediation limit
 
 - **Counter per (host, attribute)**: consecutive failed remediations
   (remediation ran, re-check still non-compliant, or the remediation
   itself failed). **Reset** when the attribute is assessed compliant
-  (first assessment or re-check) (**Proposed**).
+  (first assessment or re-check).
 - When the counter reaches the limit, later Applies assess the attribute
   but do not remediate it: `NonCompliant`, with
   `remediation_limit_reached { limit, failures, since }` on the attribute's
-  result (report, proto, live view, UI). Notifier event (**Proposed**:
+  result (report, proto, live view, UI). Notifier event (
   `remediation_limit_reached`, plus `host_remediated` already agreed).
-- **Resuming** (**Proposed**): the counter resets by itself once the
+- **Resuming**: the counter resets by itself once the
   attribute is compliant (fixed by hand); a user can also reset it from
   regency (host page, `regencyctl`), audited.
-- **Where the counter lives** (**Proposed**): the SDK keeps no state
+- **Where the counter lives**: the SDK keeps no state
   between runs; it takes the current counts as an input of the run
   (`RemediationHistory`) and returns the updated ones in the report.
   - regops: a local file next to `state.json` (`/var/lib/regops/remediations.json`,
@@ -230,7 +230,7 @@ Through the `WebAdministration` / `IISAdministration` PowerShell modules
     agent-based host carry regops' counts (shown, never overwritten).
   - reg / regshell: no history (each run starts at 0), documented.
 - Ad hoc runs (D23) and REPL (D34) do not count and are not limited
-  (**Proposed**).
+ .
 
 ## 5. Runbooks
 
@@ -254,7 +254,7 @@ Actions:
     IisAppPool: { Name: '{{ inputs.pool }}', Do: Recycle }
 ```
 
-- **Actions** (**Proposed** list): `Script` (inline, uploaded or a file of
+- **Actions** : `Script` (inline, uploaded or a file of
   the source), `Command` (one line), `Service { Name, Do: Restart | Reload |
   Start | Stop }`, `IisAppPool { Name, Do: Recycle | Restart }`, `Http`
   (a request, useful `From: Runner`: load balancer, chat). No Ansible
@@ -280,7 +280,7 @@ Actions:
 - **`Runner`:** on the runner (controller side), with the runner's tools
   and network: load balancers, chat, monitoring APIs, `kubectl drain`,
   `scontrol`. Takes the exclusive host lock of the host it is about
-  (**Proposed**: so it never races an Apply on that host). For an
+  (so it never races an Apply on that host). For an
   agent-based host, a regency runner of the host's pool runs it.
   Standalone tools (reg, regops alone) run it locally, as the
   "controller".
@@ -290,7 +290,7 @@ Actions:
 **Decided (user, 2026-12-20):** the runbook chooses its interpreter;
 interpreters that cannot honour "first failing line stops it" are
 **allowed, never forbidden**, but the UI warns about it and recommends
-PowerShell 7 (`Pwsh`). The settings per interpreter stay **Proposed**.
+PowerShell 7 (`Pwsh`). The settings per interpreter stay as written.
 
 | Interpreter | How | Guarantee |
 |---|---|---|
@@ -314,7 +314,7 @@ User's question: the simplest way to reach them from a script; Tera?
 documented and exemplified** (one example per interpreter: sh, bash,
 PowerShell, Python; reading a flat value, a list from JSON, the check
 output of a remediation). Variable names, the context file and `Render`
-below stay **Proposed**.
+below stay as written.
 
 - Every runbook run gets, as environment variables:
   - `REGENT_HOST_ID`, `REGENT_RUNBOOK`, `REGENT_RUN_ID` (job key),
@@ -415,21 +415,26 @@ concepts ("you want a clear split? Regent").
   editor (code editor with syntax highlighting per interpreter, paste,
   upload of a script file), inputs form, history of runs.
 - **Jobs**: a runbook run is a job (D7 lifecycle), key
-  `rb:{trigger}:{runbook}:{host}` (**Proposed**; once per trigger by key,
+  `rb:{trigger}:{runbook}:{host}` ( once per trigger by key,
   D4/D8 dedup), stored in the monthly jobs / reports databases with a
   `runbook` marker; **never a host's colour**. Remediation runbooks are
   part of their Apply's job instead.
 - **Cedar**: `runbook.edit` (catalog writes of runbooks: running code on
   hosts), `runbook.run` (a direct run on a host selection). Shipped
-  templates (**Proposed**): admin both; enforcer `runbook.run`; operator
+  templates: admin both; enforcer `runbook.run`; operator
   neither. An Apply whose attribute names a runbook needs the Apply's right
   only (the runbook was accepted when the desired state was).
 - **Approvals** (D47): a direct run needs `runbook.run` +
   `apply.unattended`, or becomes an approval request with
-  `apply.request`; change freeze applies (D38/D47) (**Proposed**).
+  `apply.request`; change freeze applies (D38/D47).
 - **Audit** (D44) with before/after of runbook edits; **ticket** required
   under `require_ticket` (D44).
-- **Pause** (D45): a paused host runs no runbook (**Proposed**: like Apply).
+- **Pause** (D45): a paused host runs no runbook (like Apply).
+- **Decided with D64 (2026-12-21):** runbook names unique fleet-wide (a
+  name defined by two sources is flagged, no task for attributes naming
+  it); ad hoc runs in step 6 (other triggers: TODO-34); agent-based hosts
+  get runbooks through regent-sdk 0.34.0 (state stream and channel tasks);
+  CodeMirror 6 editor.
 - **Waves** (D59): the undecided per-host drain hooks become runbooks
   (pre / post per host) once triggers are decided (TODO-34).
 - **Ansible** (D48): unchanged (§5.6); runbooks run on Ansible-bound hosts
@@ -457,7 +462,7 @@ concepts ("you want a clear split? Regent").
   `ActionFinished` / `RunbookFinished` (the D46 action events move here).
 - Proto evolution rules: removed fields reserved, never reused.
 
-## 9. Order of work (**Proposed**)
+## 9. Order of work
 
 1. SDK: re-check by default, `Retries` / `Delay` / `Recheck`, actions out
    of desired states, `RestartOn` / `ReloadOn` on `Service` (clean break,
@@ -628,8 +633,7 @@ removed), `src/runbook/`:
   `ActionStarted` / `ActionFinished` stay reserved in the proto). All
   mirrored in the proto (regenerated; removed D46 fields reserved).
 - **Not structured yet:** per-probe results (a check's output is its
-  text); runbook runs as `RegentTask`s (direct runs are
-  `ManagedHost::run_runbook`; tasks wait for TODO-34's triggers).
+  text). Runbook runs as `RegentTask`s came in 0.34.0 (§13).
 - `Exec` removed; `tests/recheck.rs` and `tests/live_view.rs` use
   `CommandCheck` + runbooks; `tests/runbooks.rs`. The Windows wrapper has
   never run (like the probe script).
@@ -680,3 +684,24 @@ to be tried later):
 - Proto regenerated (additive). Examples `iis_app_{rust,yaml}_api`
   (`required-features = ["windows"]`); `tests/windows_attributes.rs` (YAML
   forms, refusal on Linux).
+
+## 13. Implementation notes (regent-sdk 0.34.0)
+
+What regency's step 6 needs from the SDK (D64):
+
+- **Runbook tasks:** `RegentTask::runbook(builder, RunbookCall, runbooks)`
+  (serialized field `runbook_run`, getter `runbook_run()`): an Apply that
+  runs the runbook on its own under the exclusive host lock
+  (`ManagedHost::run_runbook_locked`, trigger `Direct`, live events with the
+  task's key as run id). Status `Remediated` when the runbook succeeded,
+  `Failed` otherwise, `Cancelled` when cancelled, carrying the
+  `RunbookReport` (`ManagedHostStatus::runbook()`, proto field 7). A
+  missing runbook, a refused input or a refused `From: Runner` gives an
+  error report, like `run_runbook`.
+- `DesiredState::runbook_names()`: the runbooks a state calls, for the
+  builder of its task.
+- **Agent channel (D51):** `AssignmentState.runbooks_json` (4) on the
+  state stream, `RunTask.runbooks_json` (11) and `RunTask.runbook_json`
+  (12, a `RunbookCall` for a runbook task, `engine_state_json` then
+  empty). serde JSON, like the states: the gateway and the agent share
+  regency's SDK version window (D20).

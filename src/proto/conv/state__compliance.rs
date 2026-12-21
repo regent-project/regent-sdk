@@ -37,6 +37,9 @@ impl crate::proto::convert::IntoProtoValue for ManagedHostStatus {
         if let ::std::option::Option::Some(x0) = &self.remediation_history {
             m.set_remediation_history(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
         }
+        if let ::std::option::Option::Some(x0) = &self.runbook {
+            m.set_runbook(crate::proto::convert::IntoProtoValue::into_proto_value(x0));
+        }
         m
     }
 }
@@ -83,6 +86,12 @@ impl<'a> crate::proto::convert::FromProtoValue<'a> for ManagedHostStatus {
                 ),
                 ::std::option::Option::None => ::std::option::Option::None,
             },
+            runbook: match p.runbook_opt() {
+                ::std::option::Option::Some(x0) => ::std::option::Option::Some(
+                    crate::proto::convert::FromProtoValue::from_proto_value(x0)?,
+                ),
+                ::std::option::Option::None => ::std::option::Option::None,
+            },
         })
     }
 }
@@ -100,14 +109,16 @@ impl crate::proto::convert::ProtoSample for ManagedHostStatus {
                 attributes: ::std::vec![crate::proto::convert::first_sample()],
                 remediation_history: ::std::option::Option::Some(
                     crate::proto::convert::first_sample()
-                )
+                ),
+                runbook: ::std::option::Option::Some(crate::proto::convert::first_sample())
             },
             Self {
                 state: crate::proto::convert::first_sample(),
                 changes: ::std::option::Option::None,
                 unchecked: ::std::vec::Vec::new(),
                 attributes: ::std::vec::Vec::new(),
-                remediation_history: ::std::option::Option::None
+                remediation_history: ::std::option::Option::None,
+                runbook: ::std::option::Option::None
             }
         ]
     }

@@ -1555,6 +1555,7 @@
         "attributes": 5,
         "changes": 2,
         "remediation_history": 6,
+        "runbook": 7,
         "state": 1,
         "unchecked": 3
       },

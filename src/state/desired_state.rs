@@ -76,6 +76,19 @@ impl DesiredState {
         self.attributes.iter()
     }
 
+    /// The names of the runbooks its attributes call (`Remediate: !Runbook`,
+    /// `OnFailure: !Runbook`), sorted, each once: what a task of this state
+    /// needs in [`RegentTask::with_runbooks`](crate::task::RegentTask::with_runbooks).
+    pub fn runbook_names(&self) -> Vec<String> {
+        let names: std::collections::BTreeSet<String> = self
+            .attributes
+            .iter()
+            .flat_map(|attribute| attribute.runbook_calls())
+            .map(|call| call.name.clone())
+            .collect();
+        names.into_iter().collect()
+    }
+
     /// The attributes remediated by a `From: Runner` runbook of `runbooks`:
     /// never remediated where nothing plays the runner's part (regops on its
     /// own, see [`ManagedHost::refuse_runner_runbooks`](crate::ManagedHost::refuse_runner_runbooks)).

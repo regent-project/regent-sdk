@@ -25,7 +25,8 @@ use chrono::{DateTime, Utc};
 use nanoid::nanoid;
 use serde::{Deserialize, Serialize};
 
-use crate::runbook::{RemediationHistory, Runbook};
+use crate::runbook::{RemediationHistory, Runbook, RunbookCall, RunbookReport};
+use crate::state::DesiredState;
 /// Cancellation signal accepted by [`RegentTask::run_with_cancellation`]
 /// (re-exported from `tokio-util`, so callers need no extra dependency).
 pub use tokio_util::sync::CancellationToken;
@@ -62,6 +63,9 @@ pub struct RegentTask {
     /// [`crate::runbook::history`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remediation_history: Option<RemediationHistory>,
+    /// Set for a task running this runbook on its own (see [`RegentTask::runbook`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runbook_run: Option<RunbookCall>,
     /// `From: Runner` runbooks refused on the machine running the task;
     /// not serialized.
     #[serde(skip)]
@@ -111,10 +115,32 @@ impl RegentTask {
             idempotency_key: random_key(),
             runbooks: Vec::new(),
             remediation_history: None,
+            runbook_run: None,
             runner_runbooks_refused: false,
             live: None,
             engine_settings: EngineSettings::default(),
         }
+    }
+
+    /// A task running the runbook `call` names on its own, under the exclusive
+    /// host lock (an Apply, whatever the runbook does). `runbooks` must hold it.
+    /// Its report's status is `Remediated` when the runbook succeeded, else
+    /// `Failed` (or `Cancelled`), with the [`RunbookReport`] in
+    /// [`ManagedHostStatus::runbook`].
+    pub fn runbook(
+        managed_host_builder: ManagedHostBuilder,
+        call: RunbookCall,
+        runbooks: Vec<Runbook>,
+    ) -> Self {
+        let mut task = Self::from(managed_host_builder, DesiredState::new(), Mode::Apply)
+            .with_runbooks(runbooks);
+        task.runbook_run = Some(call);
+        task
+    }
+
+    /// The runbook this task runs on its own, if it is a runbook task.
+    pub fn runbook_run(&self) -> Option<&RunbookCall> {
+        self.runbook_run.as_ref()
     }
 
     /// The runbooks its attributes name.
@@ -441,6 +467,13 @@ impl RegentTask {
         let Some(mut host_lock) = managed_host.lock_for_run(self.mode, cancel).await? else {
             return Ok(ManagedHostStatus::cancelled(Vec::new()));
         };
+        if let Some(call) = &self.runbook_run {
+            let report = managed_host
+                .run_runbook_locked(call, &self.idempotency_key, cancel)
+                .await;
+            host_lock.release().await;
+            return report.map(runbook_status);
+        }
         let mut ctx = RunContext {
             host: &mut managed_host,
             builder: &self.managed_host_builder,
@@ -453,6 +486,17 @@ impl RegentTask {
         host_lock.release().await;
         result
     }
+}
+
+fn runbook_status(report: RunbookReport) -> ManagedHostStatus {
+    let status = if report.cancelled {
+        ManagedHostStatus::cancelled(Vec::new())
+    } else if report.succeeded() {
+        ManagedHostStatus::remediated(Vec::new())
+    } else {
+        ManagedHostStatus::failed(Vec::new())
+    };
+    status.with_runbook(report)
 }
 
 /// A random 16-character hexadecimal key (default idempotency keys, run ids).
