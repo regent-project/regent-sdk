@@ -705,3 +705,77 @@ What regency's step 6 needs from the SDK (D64):
   (12, a `RunbookCall` for a runbook task, `engine_state_json` then
   empty). serde JSON, like the states: the gateway and the agent share
   regency's SDK version window (D20).
+
+## 14. regent-sdk 0.35.0 (D65, user 2026-12-21: "all three")
+
+Three gaps left by regency's step 6.
+
+### 14.1 `From: Runner` runbooks of agent-based hosts (split execution)
+
+Today an agent (regops) refuses a `From: Runner` runbook: nothing plays the
+runner's part on the host. When the work comes from regency over the D51
+channel, a runner *is* waiting for it, so the agent can hand that runbook
+back to it.
+
+- **Delegate on the host side:** `runbook::RunnerDelegate` (trait, `Send +
+  Sync`, one async method `run(RunnerRunbookRequest) -> RunbookReport`);
+  `ManagedHost::delegate_runner_runbooks(Arc<dyn RunnerDelegate>)` and
+  `RegentTask::delegate_runner_runbooks(..)` (not serialized). With a
+  delegate, a `From: Runner` runbook (as a remediation or a runbook task)
+  goes to it instead of running here; the delegate wins over
+  `refuse_runner_runbooks`. The re-check and the remediation counts stay
+  on the host side, as for any remediation.
+- **The request carries no authority:** `RunnerRunbookRequest { run_id,
+  attribute: Option<{ index, name }>, check_output: Option<String> }`
+  (serde). The runbook, its inputs and the host vars are **not** in it: the
+  runner takes them from the task it sent (below), so a host can only ask
+  for what its task already allows. `check_output` is the host's text,
+  passed as `REGENT_CHECK_OUTPUT` like today (untrusted, as before).
+- **Runner side:** `RegentTask::run_runner_runbook(&self, &request,
+  Option<SecretProvidersPool>, Option<LiveSink>, CancellationToken) ->
+  RunbookReport`: finds the call in the task itself (the attribute at
+  `index` must have that `name` and call a `From: Runner` runbook;
+  without an attribute, the task must be a runbook task whose runbook is
+  `From: Runner`), resolves inputs (secrets with the runner's pool), runs
+  the runbook on this machine (as `From: Runner` runs today: local
+  transport, live view under the task's run id). Anything that does not
+  match gives a report refused with the reason, never a run.
+- **Channel (proto, additive):** `AgentMessage.runner_runbook = 7`
+  (`RunnerRunbook { key, request_id, request_json }`) and
+  `GatewayMessage.runner_runbook_done = 4` (`RunnerRunbookDone { key,
+  request_id, report_json }`), `RunbookReport` as serde JSON like the
+  states. An agent whose channel drops while it waits gets a refused report
+  ("the runner is gone") and the attribute stays non-compliant.
+- Passes the agent runs by itself (Git state, or regency's state stream
+  without a task) have no runner: refused as today.
+
+### 14.2 Remediation counts sent with channel tasks
+
+`RunTask.remediation_history_json = 13` (`RemediationHistory`, serde JSON;
+empty = none): regency's counts for the host and assignment, as runners get
+them in `RegentTask::with_remediation_history`. The agent uses them instead
+of its local counts for that task (its own passes keep the local ones), so
+a reset in regency reaches agent-based hosts too.
+
+### 14.3 Runbooks on an inventory
+
+`ConnectedInventory::{set_runbooks, refuse_runner_runbooks, run_runbook}`
+(every host; `run_runbook(&RunbookCall, &CancellationToken) ->
+HashMap<host_id, Result<RunbookReport, RegentError>>`, in parallel, each
+under its host's exclusive lock), so reg drops its own connection code.
+
+### 14.4 Implementation notes (regent-sdk 0.35.0)
+
+- The request names the runbook too (`RunnerRunbookRequest.runbook`): an
+  attribute may call two runbooks (`Remediate` and `Liveness`'s
+  `OnFailure`). The runner matches the attribute **by position** only and
+  takes its name from its own copy of the state (the name in the request
+  is informative).
+- On the runner, the run uses a stand-in `ManagedHost` (the task's host id
+  and vars, local handler, never connected); live events carry the task's
+  key as run id, like the host's own.
+- A cancellation while the runner runs it gives a cancelled report on the
+  host's side at once (the runner's own run follows the task's cancel).
+- `tests/runner_delegate.rs`: remediation and runbook task through a
+  delegate (a runner copy of the task that went through serde), forged
+  requests refused, inventory runs.

@@ -53,6 +53,27 @@ impl ActionReport {
 }
 
 impl RunbookReport {
+    /// A run that did not start, and why.
+    pub fn refused(
+        runbook: &str,
+        from: RunFrom,
+        trigger: RunbookTrigger,
+        why: impl Into<String>,
+    ) -> Self {
+        let now = Utc::now();
+        Self {
+            runbook: runbook.to_string(),
+            from,
+            trigger,
+            started_at: now,
+            finished_at: now,
+            actions: Vec::new(),
+            exit_code: 1,
+            cancelled: false,
+            refused: Some(why.into()),
+        }
+    }
+
     pub fn succeeded(&self) -> bool {
         self.exit_code == 0 && !self.cancelled && self.refused.is_none()
     }

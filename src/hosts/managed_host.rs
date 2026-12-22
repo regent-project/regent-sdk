@@ -35,8 +35,8 @@ use crate::hosts::transports::Transport;
 use crate::hosts::transports::ssh2::Ssh2AuthReference;
 use crate::hosts::transports::sshoq::{SshoqAuthReference, SshoqConnectionParams, SshoqTlsConfig};
 use crate::runbook::{
-    self, InputValue, RemediationHistory, RunFrom, Runbook, RunbookCall, RunbookReport,
-    RunbookTrigger,
+    self, AttributeRef, InputValue, RemediationHistory, RunFrom, Runbook, RunbookCall,
+    RunbookReport, RunbookTrigger, RunnerDelegate, RunnerRunbookRequest,
 };
 use crate::secrets::SecretProvidersPool;
 use crate::secrets::redact::Redactor;
@@ -598,6 +598,8 @@ pub struct ManagedHost {
     remediation_history: RemediationHistory,
     /// Whether `From: Runner` runbooks may run (false: regops alone).
     runner_runbooks: bool,
+    /// Where `From: Runner` runbooks run instead of here (D65).
+    runner_delegate: Option<std::sync::Arc<dyn RunnerDelegate>>,
 }
 
 impl Clone for ManagedHost {
@@ -616,6 +618,7 @@ impl Clone for ManagedHost {
             runbooks: self.runbooks.clone(),
             remediation_history: self.remediation_history.clone(),
             runner_runbooks: self.runner_runbooks,
+            runner_delegate: self.runner_delegate.clone(),
         }
     }
 }
@@ -657,6 +660,7 @@ impl ManagedHost {
             runbooks: Vec::new(),
             remediation_history: RemediationHistory::new(),
             runner_runbooks: true,
+            runner_delegate: None,
         }
     }
 
@@ -699,6 +703,7 @@ impl ManagedHost {
             runbooks: Vec::new(),
             remediation_history: RemediationHistory::new(),
             runner_runbooks: true,
+            runner_delegate: None,
         }
     }
 
@@ -837,6 +842,17 @@ impl ManagedHost {
         self.runner_runbooks = false;
     }
 
+    /// Hand `From: Runner` runbooks to `delegate` (an agent asking the runner
+    /// that sent its task, D65); wins over
+    /// [`ManagedHost::refuse_runner_runbooks`].
+    pub fn delegate_runner_runbooks(&mut self, delegate: std::sync::Arc<dyn RunnerDelegate>) {
+        self.runner_delegate = Some(delegate);
+    }
+
+    fn may_run_runner_runbooks(&self) -> bool {
+        self.runner_runbooks || self.runner_delegate.is_some()
+    }
+
     /// Run a runbook on its own (trigger `Direct`), under the exclusive host
     /// lock.
     pub async fn run_runbook(
@@ -864,6 +880,47 @@ impl ManagedHost {
         .await
     }
 
+    /// A `From: Runner` runbook of a host reached through an agent, run on
+    /// this machine for that host (D65): this `ManagedHost` stands for the
+    /// host (its id and vars) and is never connected.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn run_runner_runbook_here(
+        &mut self,
+        runbook: &Runbook,
+        inputs: &BTreeMap<String, InputValue>,
+        trigger: RunbookTrigger,
+        check_output: Option<String>,
+        attribute_index: Option<usize>,
+        run_id: &str,
+        cancel: &CancellationToken,
+    ) -> RunbookReport {
+        self.enable_secret_caching();
+        let redactor = self.redactor();
+        let live = self.live_context(run_id, Mode::Apply, &redactor);
+        let mut handler = LiveHandler::new(&mut self.handler, live.as_ref());
+        runbook_in_run(
+            &mut handler,
+            &RunbookSite {
+                host_id: &self.id,
+                vars: &self.vars,
+                template: &self.context,
+                host_facts: &None,
+                secrets: &self.secret_providers,
+                run_id,
+                live: live.as_ref(),
+                redactor: &redactor,
+                cancel,
+                delegate: None,
+            },
+            runbook,
+            inputs,
+            trigger,
+            check_output,
+            attribute_index,
+        )
+        .await
+    }
+
     /// The runbook `call` names, if this host may run it with those inputs.
     fn check_runbook_call(&self, call: &RunbookCall) -> Result<Runbook, RegentError> {
         let Some(runbook) = runbook::find(&self.runbooks, &call.name).cloned() else {
@@ -874,7 +931,7 @@ impl ManagedHost {
         };
         runbook.check()?;
         runbook.resolve_inputs(&call.inputs)?;
-        if runbook.from == RunFrom::Runner && !self.runner_runbooks {
+        if runbook.from == RunFrom::Runner && !self.may_run_runner_runbooks() {
             return Err(RegentError::IncoherentDesiredState(format!(
                 "runbook {} runs From: Runner, refused here",
                 runbook.name
@@ -907,6 +964,7 @@ impl ManagedHost {
                 live: live.as_ref(),
                 redactor: &redactor,
                 cancel,
+                delegate: self.runner_delegate.as_deref(),
             },
             &runbook,
             &call.inputs,
@@ -1584,7 +1642,7 @@ impl ManagedHost {
                                                 let Some(runbook) = runbook::find(&self.runbooks, &operation.runbook) else {
                                                     return Err(RegentError::IncoherentDesiredState(format!("no runbook named {}", operation.runbook)));
                                                 };
-                                                if runbook.from == RunFrom::Runner && !self.runner_runbooks {
+                                                if runbook.from == RunFrom::Runner && !(self.runner_runbooks || self.runner_delegate.is_some()) {
                                                     let reason = format!("runbook {} needs a runner (From: Runner)", runbook.name);
                                                     warn!(target: "run", reason, "Remediation refused");
                                                     return Ok(LoopControl::Refused {
@@ -1614,6 +1672,7 @@ impl ManagedHost {
                                                             live,
                                                             redactor: &redactor,
                                                             cancel,
+                                                            delegate: self.runner_delegate.as_deref(),
                                                         },
                                                         &runbook,
                                                         &operation.inputs,
@@ -1900,10 +1959,11 @@ struct RunbookSite<'a> {
     live: Option<&'a LiveContext>,
     redactor: &'a Redactor,
     cancel: &'a CancellationToken,
+    delegate: Option<&'a dyn RunnerDelegate>,
 }
 
 /// Run `runbook`: `From: Host` through `host` (the host's transport, live
-/// view included), `From: Runner` on this machine.
+/// view included), `From: Runner` on this machine or by the delegate.
 async fn runbook_in_run<H: Transport>(
     host: &mut H,
     site: &RunbookSite<'_>,
@@ -1938,21 +1998,53 @@ async fn runbook_in_run<H: Transport>(
             )
             .await
         }
-        RunFrom::Runner => {
-            let mut local = LocalTransport::from(WhichUser::CurrentUser);
-            let mut handler = LiveHandler::new(&mut local, site.live);
-            runbook::run::run(
-                invocation,
-                &mut handler,
-                runbook::run::runner_target(),
-                &None,
-                site.secrets,
-                site.live,
-                site.redactor,
-                site.cancel,
-            )
-            .await
-        }
+        RunFrom::Runner => match site.delegate {
+            Some(delegate) => {
+                let request = RunnerRunbookRequest {
+                    run_id: site.run_id.to_string(),
+                    runbook: runbook.name.clone(),
+                    attribute: match (&invocation.trigger, attribute_index) {
+                        (RunbookTrigger::Remediation { attribute }, Some(index)) => {
+                            Some(AttributeRef {
+                                index,
+                                name: attribute.clone(),
+                            })
+                        }
+                        _ => None,
+                    },
+                    check_output: invocation.check_output.clone(),
+                };
+                tokio::select! {
+                    biased;
+                    _ = site.cancel.cancelled() => {
+                        let mut report = RunbookReport::refused(
+                            &runbook.name,
+                            runbook.from,
+                            invocation.trigger.clone(),
+                            "cancelled while the runner ran it",
+                        );
+                        report.cancelled = true;
+                        report
+                    }
+                    report = delegate.run(request) => report,
+                }
+            }
+            None => {
+                let mut local = LocalTransport::from(WhichUser::CurrentUser);
+                let mut handler = LiveHandler::new(&mut local, site.live);
+                runbook::run::run(
+                    invocation,
+                    &mut handler,
+                    runbook::run::runner_target(),
+                    &None,
+                    site.secrets,
+                    site.live,
+                    site.redactor,
+                    site.cancel,
+                )
+                .await
+            }
+        },
     }
 }
 

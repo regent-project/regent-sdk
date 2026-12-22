@@ -171,6 +171,7 @@ message AgentMessage {
     Done done = 4;
     RawOutput raw_output = 5;
     RawDone raw_done = 6;
+    RunnerRunbook runner_runbook = 7;
   }
 }
 
@@ -231,12 +232,33 @@ message RawDone {
   RawResult result = 2;
 }
 
+// A `From: Runner` runbook of a running task, for the runner that sent the
+// task to run (split execution). The runner decides from its task alone what
+// runs; it answers with RunnerRunbookDone.
+message RunnerRunbook {
+  // The task's key.
+  string key = 1;
+  // Pairs the answer with the request (several may be in flight).
+  uint64 request_id = 2;
+  // `RunnerRunbookRequest`, serde JSON.
+  string request_json = 3;
+}
+
 message GatewayMessage {
   oneof kind {
     RunTask run_task = 1;
     RunRaw run_raw = 2;
     Cancel cancel = 3;
+    RunnerRunbookDone runner_runbook_done = 4;
   }
+}
+
+// The runner's answer to a RunnerRunbook.
+message RunnerRunbookDone {
+  string key = 1;
+  uint64 request_id = 2;
+  // `RunbookReport`, serde JSON.
+  string report_json = 3;
 }
 
 // Run a task: the agent builds its own RegentTask (localhost) from these.
@@ -267,6 +289,10 @@ message RunTask {
   // `RunbookCall`, serde JSON; `engine_state_json` is then empty and `mode`
   // "Apply".
   string runbook_json = 12;
+  // Remediation failure counts of earlier Applies of this host and
+  // assignment (`RemediationHistory`, serde JSON; empty = none): the agent
+  // uses them instead of its own for this task.
+  string remediation_history_json = 13;
 }
 
 // Run a raw command (ManagedHost::run_raw: a PTY, no host lock).

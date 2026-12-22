@@ -75,6 +75,7 @@
 //! are always rendered, like attributes' parameters.
 
 pub mod action;
+pub mod delegate;
 pub mod history;
 pub mod report;
 pub(crate) mod run;
@@ -94,6 +95,7 @@ pub use action::{
     ActionDetail, HttpAction, IisAppPoolAction, Interpreter, PoolDo, RunbookAction, ScriptAction,
     ServiceAction, ServiceDo,
 };
+pub use delegate::{AttributeRef, RunnerDelegate, RunnerRunbookRequest};
 pub use history::{LimitReached, RemediationCount, RemediationHistory};
 pub use report::{ActionReport, RunbookReport, RunbookTrigger};
 

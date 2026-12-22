@@ -10,10 +10,12 @@ use crate::hosts::live::LiveSink;
 use crate::hosts::managed_host::ManagedHost;
 use crate::hosts::managed_host::ManagedHostBuilder;
 use crate::hosts::transports::Connection;
+use crate::runbook::{Runbook, RunbookCall, RunbookReport};
 use crate::secrets::SecretProvider;
 use crate::secrets::SecretProvidersPool;
 use crate::state::compliance::HostStatus;
 use crate::state::compliance::ManagedHostStatus;
+use crate::task::CancellationToken;
 
 #[allow(unused)]
 use tracing::{Level, debug, error, info, span, trace, warn};
@@ -236,6 +238,47 @@ impl ConnectedInventory {
         for managed_host in self.hosts.values_mut() {
             managed_host.disable_live();
         }
+    }
+
+    /// The runbooks the hosts' desired states may name, and that
+    /// [`ConnectedInventory::run_runbook`] runs (every host).
+    pub fn set_runbooks(&mut self, runbooks: Vec<Runbook>) {
+        for managed_host in self.hosts.values_mut() {
+            managed_host.set_runbooks(runbooks.clone());
+        }
+    }
+
+    /// Refuse `From: Runner` runbooks on every host (see
+    /// [`ManagedHost::refuse_runner_runbooks`]).
+    pub fn refuse_runner_runbooks(&mut self) {
+        for managed_host in self.hosts.values_mut() {
+            managed_host.refuse_runner_runbooks();
+        }
+    }
+
+    /// Run the runbook `call` names on its own on every host, in parallel, each
+    /// under its host's exclusive lock.
+    pub async fn run_runbook(
+        &mut self,
+        call: &RunbookCall,
+        cancel: &CancellationToken,
+    ) -> HashMap<String, Result<RunbookReport, RegentError>> {
+        let hosts = std::mem::take(&mut self.hosts);
+        let mut set = JoinSet::new();
+        for (host_id, mut managed_host) in hosts {
+            let call = call.clone();
+            let cancel = cancel.clone();
+            set.spawn(async move {
+                let report = managed_host.run_runbook(&call, &cancel).await;
+                (host_id, managed_host, report)
+            });
+        }
+        let mut reports = HashMap::new();
+        for (host_id, managed_host, report) in set.join_all().await {
+            self.hosts.insert(host_id.clone(), managed_host);
+            reports.insert(host_id, report);
+        }
+        reports
     }
 
     // TODO : is it worth it to make this parallel through tokio tasks ?

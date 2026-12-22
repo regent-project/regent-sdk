@@ -25,8 +25,14 @@ use chrono::{DateTime, Utc};
 use nanoid::nanoid;
 use serde::{Deserialize, Serialize};
 
-use crate::runbook::{RemediationHistory, Runbook, RunbookCall, RunbookReport};
+use crate::hosts::managed_host::ManagedHost;
+use crate::hosts::transports::Handler;
+use crate::runbook::{
+    RemediationHistory, RunFrom, Runbook, RunbookCall, RunbookReport, RunbookTrigger,
+    RunnerDelegate, RunnerRunbookRequest,
+};
 use crate::state::DesiredState;
+use crate::{LocalTransport, WhichUser};
 /// Cancellation signal accepted by [`RegentTask::run_with_cancellation`]
 /// (re-exported from `tokio-util`, so callers need no extra dependency).
 pub use tokio_util::sync::CancellationToken;
@@ -70,6 +76,9 @@ pub struct RegentTask {
     /// not serialized.
     #[serde(skip)]
     runner_runbooks_refused: bool,
+    /// Where `From: Runner` runbooks go instead (D65); not serialized.
+    #[serde(skip)]
+    runner_delegate: Option<std::sync::Arc<dyn RunnerDelegate>>,
     /// Live mode of the run (see [`crate::hosts::live`]); not serialized.
     #[serde(skip)]
     live: Option<LiveMode>,
@@ -117,6 +126,7 @@ impl RegentTask {
             remediation_history: None,
             runbook_run: None,
             runner_runbooks_refused: false,
+            runner_delegate: None,
             live: None,
             engine_settings: EngineSettings::default(),
         }
@@ -164,6 +174,118 @@ impl RegentTask {
     /// e.g. regops on its own). Not serialized.
     pub fn refuse_runner_runbooks(&mut self) {
         self.runner_runbooks_refused = true;
+    }
+
+    /// Hand `From: Runner` runbooks to `delegate` (an agent asking the runner
+    /// that sent its task, D65); wins over
+    /// [`RegentTask::refuse_runner_runbooks`]. Not serialized.
+    pub fn delegate_runner_runbooks(&mut self, delegate: std::sync::Arc<dyn RunnerDelegate>) {
+        self.runner_delegate = Some(delegate);
+    }
+
+    /// On the runner that sent this task to an agent: run the `From: Runner`
+    /// runbook the agent asks for (D65). What runs comes from this task only
+    /// (the runbook, its inputs, the host's vars); the request only says which
+    /// call of the task and the check's output. A request this task does not
+    /// allow gives a refused report.
+    pub async fn run_runner_runbook(
+        &self,
+        request: &RunnerRunbookRequest,
+        optional_secret_provider: Option<SecretProvidersPool>,
+        live: Option<LiveSink>,
+        cancel: CancellationToken,
+    ) -> RunbookReport {
+        let (call, trigger, index) = match self.runner_call(request) {
+            Ok(found) => found,
+            Err(why) => {
+                return RunbookReport::refused(
+                    &request.runbook,
+                    RunFrom::Runner,
+                    RunbookTrigger::Direct,
+                    why,
+                );
+            }
+        };
+        let Some(runbook) = crate::runbook::find(&self.runbooks, &call.name) else {
+            return RunbookReport::refused(
+                &call.name,
+                RunFrom::Runner,
+                trigger,
+                format!("no runbook named {} in the task", call.name),
+            );
+        };
+        if runbook.from != RunFrom::Runner {
+            return RunbookReport::refused(
+                &call.name,
+                runbook.from,
+                trigger,
+                format!("runbook {} does not run From: Runner", call.name),
+            );
+        }
+        let mut stand_in = ManagedHost::new(
+            self.managed_host_builder.id.clone(),
+            &self.managed_host_builder.id,
+            Handler::localhost(LocalTransport::from(WhichUser::CurrentUser)),
+            self.managed_host_builder.host_vars.clone(),
+            None,
+            optional_secret_provider,
+        );
+        if self.live.is_some() || live.is_some() {
+            stand_in.enable_live(live);
+        }
+        stand_in
+            .run_runner_runbook_here(
+                runbook,
+                &call.inputs,
+                trigger,
+                request.check_output.clone(),
+                index,
+                &self.idempotency_key,
+                &cancel,
+            )
+            .await
+    }
+
+    fn runner_call(
+        &self,
+        request: &RunnerRunbookRequest,
+    ) -> Result<(RunbookCall, RunbookTrigger, Option<usize>), String> {
+        let Some(attribute) = &request.attribute else {
+            return match &self.runbook_run {
+                Some(call) if call.name == request.runbook => {
+                    Ok((call.clone(), RunbookTrigger::Direct, None))
+                }
+                _ => Err(format!(
+                    "this task does not run runbook {} on its own",
+                    request.runbook
+                )),
+            };
+        };
+        let EngineState::Embedded(state) = &self.state else {
+            return Err("this task has no attributes".to_string());
+        };
+        let Some(found) = state.attributes.get(attribute.index) else {
+            return Err(format!("this task has no attribute #{}", attribute.index));
+        };
+        let Some(call) = found
+            .runbook_calls()
+            .into_iter()
+            .find(|call| call.name == request.runbook)
+        else {
+            return Err(format!(
+                "attribute #{} ({}) does not call runbook {}",
+                attribute.index,
+                found.name(),
+                request.runbook
+            ));
+        };
+        Ok((
+            call.clone(),
+            RunbookTrigger::Remediation {
+                attribute: found.name(),
+            },
+            Some(attribute.index),
+        ))
     }
 
     /// Set the engine settings of the machine running the task (e.g. where the
@@ -452,6 +574,9 @@ impl RegentTask {
             }
             if self.runner_runbooks_refused {
                 managed_host.refuse_runner_runbooks();
+            }
+            if let Some(delegate) = &self.runner_delegate {
+                managed_host.delegate_runner_runbooks(delegate.clone());
             }
             managed_host.connect().await?;
             Ok::<_, RegentError>(managed_host)
