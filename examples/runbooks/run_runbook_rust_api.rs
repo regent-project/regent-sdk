@@ -37,9 +37,8 @@ async fn main() {
     .unwrap();
     managed_host.connect().await.unwrap();
 
-    let input = |r#type, required, default| InputDecl {
+    let input = |r#type, default| InputDecl {
         r#type,
-        required,
         default,
         description: None,
     };
@@ -47,12 +46,11 @@ async fn main() {
         name: "announce".to_string(),
         from: RunFrom::Runner,
         inputs: BTreeMap::from([
-            ("webhook".to_string(), input(InputType::Secret, true, None)),
+            ("webhook".to_string(), input(InputType::Secret, None)),
             (
                 "pool".to_string(),
                 input(
                     InputType::String,
-                    false,
                     Some(InputValue::Text("MyAppPool".to_string())),
                 ),
             ),

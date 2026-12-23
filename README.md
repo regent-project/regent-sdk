@@ -288,14 +288,14 @@ Attributes:
 Name: restart-myapp
 From: Host
 Inputs:
-  service: { Type: String, Required: true }
+  service: { Type: String }
 Actions:
   - Name: keep a trace
     ContinueOnError: true
     Detail: !Script
       Interpreter: Bash
       Inline: journalctl -u "$REGENT_INPUT_SERVICE" -n 200 > /var/tmp/myapp-hang.log
-  - Detail: !Service { Name: myapp, Do: Restart }
+  - Detail: !Service { Name: '{{ inputs.service }}', Do: Restart }
 ```
 
 Give runbooks to the host (`ManagedHost::set_runbooks`) or the task

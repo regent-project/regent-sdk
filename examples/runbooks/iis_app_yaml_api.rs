@@ -38,7 +38,7 @@ Connection: !Ssh2
 Name: trace-then-recycle
 From: Host
 Inputs:
-  pool: { Type: String, Required: true }
+  pool: { Type: String }
   trace_dir: { Type: String, Default: 'C:\regent\traces' }
 Actions:
   - Name: keep a trace

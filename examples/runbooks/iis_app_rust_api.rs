@@ -54,9 +54,8 @@ async fn main() {
     .unwrap();
     managed_host.connect().await.unwrap();
 
-    let string = |required: bool, default: Option<&str>| InputDecl {
+    let string = |default: Option<&str>| InputDecl {
         r#type: InputType::String,
-        required,
         default: default.map(|d| InputValue::Text(d.to_string())),
         description: None,
     };
@@ -64,11 +63,8 @@ async fn main() {
         name: "trace-then-recycle".to_string(),
         from: RunFrom::Host,
         inputs: BTreeMap::from([
-            ("pool".to_string(), string(true, None)),
-            (
-                "trace_dir".to_string(),
-                string(false, Some("C:\\regent\\traces")),
-            ),
+            ("pool".to_string(), string(None)),
+            ("trace_dir".to_string(), string(Some("C:\\regent\\traces"))),
         ]),
         timeout: None,
         actions: vec![

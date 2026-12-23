@@ -63,7 +63,7 @@ fn scratch(test: &str) -> std::path::PathBuf {
 fn runbooks(marker: &str) -> Vec<Runbook> {
     vec![
         Runbook::from_yaml(&format!(
-            "Name: fix\nFrom: Runner\nInputs:\n  tag: {{ Type: String, Required: true }}\nActions:\n  - Detail: !Command {{ Cmd: 'echo \"$REGENT_HOST_ID $REGENT_VAR_ROLE $REGENT_INPUT_TAG $REGENT_MODE $REGENT_ATTRIBUTE\" > {marker}' }}\n"
+            "Name: fix\nFrom: Runner\nInputs:\n  tag: {{ Type: String }}\nActions:\n  - Detail: !Command {{ Cmd: 'echo \"$REGENT_HOST_ID $REGENT_VAR_ROLE $REGENT_INPUT_TAG $REGENT_MODE $REGENT_ATTRIBUTE\" > {marker}' }}\n"
         ))
         .unwrap(),
         Runbook::from_yaml("Name: on-host\nFrom: Host\nActions:\n  - Detail: !Command { Cmd: 'true' }\n")

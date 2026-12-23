@@ -42,7 +42,7 @@ const RUNBOOK: &str = r#"
 Name: trace-then-recycle
 From: Host
 Inputs:
-  pool: { Type: String, Required: true }
+  pool: { Type: String }
 Actions:
   - Name: recycle
     Detail: !IisAppPool { Name: '{{ inputs.pool }}', Do: Recycle }

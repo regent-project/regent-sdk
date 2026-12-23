@@ -42,7 +42,7 @@ async fn host() -> ManagedHost {
     host.connect().await.unwrap();
     host.set_runbooks(vec![
         Runbook::from_yaml(
-            "Name: touch\nFrom: Host\nInputs:\n  path: { Type: String, Required: true }\nActions:\n  - Detail: !Command { Cmd: 'touch \"$REGENT_INPUT_PATH\"' }\n",
+            "Name: touch\nFrom: Host\nInputs:\n  path: { Type: String }\nActions:\n  - Detail: !Command { Cmd: 'touch \"$REGENT_INPUT_PATH\"' }\n",
         )
         .unwrap(),
         Runbook::from_yaml("Name: nothing\nFrom: Host\nActions:\n  - Detail: !Command { Cmd: 'true' }\n")

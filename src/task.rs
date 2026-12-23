@@ -525,9 +525,12 @@ impl RegentTask {
             &self.managed_host_builder.id,
             self.mode,
         );
-        self.execute_in_run(optional_secret_provider, cancel)
-            .instrument(span)
-            .await
+        // boxed: callers would otherwise reach rustc's query depth limit
+        Box::pin(
+            self.execute_in_run(optional_secret_provider, cancel)
+                .instrument(span),
+        )
+        .await
     }
 
     async fn execute_in_run(

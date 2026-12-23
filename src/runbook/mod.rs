@@ -8,7 +8,7 @@
 //! Name: dump-then-recycle
 //! From: Host                      # Host | Runner, mandatory
 //! Inputs:
-//!   pool: { Type: String, Required: true }
+//!   pool: { Type: String }
 //!   dump_dir: { Type: String, Default: 'D:\dumps' }
 //! Timeout: 10m
 //! Actions:
@@ -56,7 +56,7 @@
 //!
 //! ```powershell
 //! # Pwsh / PowerShell
-//! $context = Get-Content $env:REGENT_CONTEXT_FILE | ConvertFrom-Json
+//! $context = Get-Content -Raw -Encoding UTF8 $env:REGENT_CONTEXT_FILE | ConvertFrom-Json
 //! Restart-WebAppPool -Name $env:REGENT_INPUT_POOL
 //! $context.inputs.databases | ForEach-Object { Write-Output $_ }
 //! ```
@@ -66,6 +66,13 @@
 //! import json, os
 //! context = json.load(open(os.environ["REGENT_CONTEXT_FILE"]))
 //! print(context["check_output"])
+//! ```
+//!
+//! ```bat
+//! rem Cmd: only the last exit code counts; !NAME! keeps `&` in a value inert
+//! @echo off
+//! setlocal EnableDelayedExpansion
+//! "%windir%\System32\inetsrv\appcmd.exe" recycle apppool "!REGENT_INPUT_POOL!" || exit /b 1
 //! ```
 //!
 //! Over SSH the variables are set by the command line itself: root and the
@@ -131,17 +138,54 @@ pub enum RunFrom {
     Runner,
 }
 
+/// An input without a `Default` is required, as a CloudFormation parameter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+#[serde(rename_all = "PascalCase", from = "WrittenInputDecl")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct InputDecl {
     pub r#type: InputType,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub required: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<InputValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+}
+
+impl InputDecl {
+    pub fn is_required(&self) -> bool {
+        self.default.is_none()
+    }
+}
+
+/// `Required` (before 0.36.0) is accepted and ignored, so that stored
+/// runbooks and those sent by an older regency stay readable.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct WrittenInputDecl {
+    r#type: InputType,
+    #[serde(default, rename = "Required")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    _required: Option<bool>,
+    #[serde(default)]
+    default: Option<InputValue>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+impl From<WrittenInputDecl> for InputDecl {
+    fn from(written: WrittenInputDecl) -> Self {
+        let WrittenInputDecl {
+            r#type,
+            _required: _,
+            default,
+            description,
+        } = written;
+        Self {
+            r#type,
+            default,
+            description,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,10 +365,7 @@ impl Runbook {
         let mut resolved = BTreeMap::new();
         for (name, decl) in &self.inputs {
             let Some(value) = given.get(name).or(decl.default.as_ref()) else {
-                if decl.required {
-                    return refuse(&self.name, format!("input {name} is required"));
-                }
-                continue;
+                return refuse(&self.name, format!("input {name} is required"));
             };
             let value = coerce(decl.r#type, value).map_err(|why| {
                 RegentError::IncoherentDesiredState(format!(
@@ -426,7 +467,7 @@ mod tests {
 Name: dump-then-restart
 From: Host
 Inputs:
-  pool: { Type: String, Required: true }
+  pool: { Type: String }
   retries: { Type: Number, Default: 2 }
   verbose: { Type: Bool, Default: false }
   dbs: { Type: List, Default: [sales, stock] }
@@ -451,6 +492,29 @@ Actions:
         let again: Runbook =
             yaml_serde::from_str(&yaml_serde::to_string(&runbook).unwrap()).unwrap();
         assert_eq!(again, runbook);
+    }
+
+    #[test]
+    fn an_input_without_default_is_required() {
+        let runbook = Runbook::from_yaml(
+            "Name: x\nFrom: Host\nInputs:\n  a: { Type: String }\n  b: { Type: String, Required: false }\n  c: { Type: String, Default: z }\nActions:\n  - Detail: !Command { Cmd: 'true' }\n",
+        )
+        .unwrap();
+        let given = |names: &[&str]| {
+            names
+                .iter()
+                .map(|n| (n.to_string(), InputValue::Text("v".into())))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert!(runbook.resolve_inputs(&given(&["a"])).is_err());
+        assert!(runbook.resolve_inputs(&given(&["b"])).is_err());
+        let resolved = runbook.resolve_inputs(&given(&["a", "b"])).unwrap();
+        assert_eq!(resolved["c"], InputValue::Text("z".into()));
+        assert!(
+            !yaml_serde::to_string(&runbook)
+                .unwrap()
+                .contains("Required")
+        );
     }
 
     #[test]

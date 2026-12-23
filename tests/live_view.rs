@@ -35,7 +35,7 @@ fn runbooks() -> Vec<Runbook> {
         )
         .unwrap(),
         Runbook::from_yaml(
-            "Name: secret\nFrom: Host\nInputs:\n  token: { Type: Secret, Required: true }\nActions:\n  - Detail: !Command { Cmd: 'echo \"token=$REGENT_INPUT_TOKEN\"' }\n",
+            "Name: secret\nFrom: Host\nInputs:\n  token: { Type: Secret }\nActions:\n  - Detail: !Command { Cmd: 'echo \"token=$REGENT_INPUT_TOKEN\"' }\n",
         )
         .unwrap(),
     ]

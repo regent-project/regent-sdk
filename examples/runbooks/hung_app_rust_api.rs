@@ -46,7 +46,6 @@ async fn main() {
             "service".to_string(),
             InputDecl {
                 r#type: InputType::String,
-                required: true,
                 default: None,
                 description: None,
             },

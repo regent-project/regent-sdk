@@ -67,7 +67,7 @@ async fn a_script_sees_its_inputs_host_and_context() {
 Name: show
 From: Host
 Inputs:
-  pool: { Type: String, Required: true }
+  pool: { Type: String }
   dbs: { Type: List, Default: [sales, stock] }
   count: { Type: Number, Default: 3 }
 Actions:
@@ -169,7 +169,7 @@ async fn python_reads_the_context_file() {
 Name: py
 From: Host
 Inputs:
-  dbs: { Type: List, Required: true }
+  dbs: { Type: List }
 Actions:
   - Detail: !Script
       Interpreter: Python
@@ -195,7 +195,7 @@ Actions:
 async fn timeouts_and_refused_inputs() {
     let mut host = host(&[
         "Name: slow\nFrom: Host\nTimeout: 1s\nActions:\n  - Detail: !Command { Cmd: 'sleep 5' }\n",
-        "Name: typed\nFrom: Host\nInputs:\n  n: { Type: Number, Required: true }\nActions:\n  - Detail: !Command { Cmd: 'true' }\n",
+        "Name: typed\nFrom: Host\nInputs:\n  n: { Type: Number }\nActions:\n  - Detail: !Command { Cmd: 'true' }\n",
     ])
     .await;
 
@@ -344,7 +344,7 @@ Attributes:
     ))
     .unwrap();
     let runbook = Runbook::from_yaml(
-        "Name: fix\nFrom: Host\nInputs:\n  path: { Type: String, Required: true }\nActions:\n  - Detail: !Script { Interpreter: Sh, Inline: 'echo \"$REGENT_ATTRIBUTE: $REGENT_CHECK_OUTPUT\"; touch \"$REGENT_INPUT_PATH\"' }\n",
+        "Name: fix\nFrom: Host\nInputs:\n  path: { Type: String }\nActions:\n  - Detail: !Script { Interpreter: Sh, Inline: 'echo \"$REGENT_ATTRIBUTE: $REGENT_CHECK_OUTPUT\"; touch \"$REGENT_INPUT_PATH\"' }\n",
     )
     .unwrap();
 
@@ -465,7 +465,7 @@ async fn a_runbook_task_runs_it_on_its_own_and_reports_it() {
     let marker = scratch.path("ran");
     let runbooks = vec![
         Runbook::from_yaml(
-            "Name: touch\nFrom: Host\nInputs:\n  path: { Type: String, Required: true }\nActions:\n  - Detail: !Script { Interpreter: Sh, Inline: 'echo \"$REGENT_RUNBOOK $REGENT_MODE\"; touch \"$REGENT_INPUT_PATH\"' }\n",
+            "Name: touch\nFrom: Host\nInputs:\n  path: { Type: String }\nActions:\n  - Detail: !Script { Interpreter: Sh, Inline: 'echo \"$REGENT_RUNBOOK $REGENT_MODE\"; touch \"$REGENT_INPUT_PATH\"' }\n",
         )
         .unwrap(),
         Runbook::from_yaml("Name: fails\nFrom: Host\nActions:\n  - Detail: !Command { Cmd: 'exit 4' }\n")

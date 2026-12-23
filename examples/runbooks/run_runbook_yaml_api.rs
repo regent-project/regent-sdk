@@ -37,7 +37,7 @@ Connection: !Ssh2
 Name: announce
 From: Runner
 Inputs:
-  webhook: { Type: Secret, Required: true }
+  webhook: { Type: Secret }
   pool: { Type: String, Default: MyAppPool }
 Actions:
   - Detail: !Script

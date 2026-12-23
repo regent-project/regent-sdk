@@ -36,7 +36,7 @@ Connection: !Ssh2
 Name: restart-myapp
 From: Host
 Inputs:
-  service: { Type: String, Required: true }
+  service: { Type: String }
 Actions:
   - Name: keep a trace
     ContinueOnError: true

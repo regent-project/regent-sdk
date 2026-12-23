@@ -241,7 +241,7 @@ Through the `WebAdministration` / `IISAdministration` PowerShell modules
 Name: dump-then-recycle
 From: Host                      # Host | Runner, mandatory, no default
 Inputs:
-  pool: { Type: String, Required: true }
+  pool: { Type: String }
   dump_dir: { Type: String, Default: 'D:\dumps' }
 Timeout: 10m
 Actions:
@@ -348,7 +348,8 @@ below stay as written.
   rendered, like attributes' parameters today (no shell involved).
 - **Typed inputs (decided, user, 2026-12-20):** each declared input has a
   `Type`: `String`, `Number`, `Bool`, `List` (of strings) or `Secret`;
-  plus `Required`, `Default`, `Description`. Values are checked before the
+  plus `Default`, `Description`; without a `Default` an input is
+  required (since 0.36.0; `Required` is gone). Values are checked before the
   run (a wrong value refuses the run, nothing is started), and the UI builds
   the run form from the declarations (like Rundeck options and GitHub's
   `workflow_dispatch` inputs). In the environment: numbers and bools as
