@@ -153,9 +153,13 @@ impl RegentTask {
         self.runbook_run.as_ref()
     }
 
-    /// The runbooks its attributes name.
+    /// The runbooks its attributes name, kept without their documentation
+    /// ([`Runbook::without_documentation`]).
     pub fn with_runbooks(mut self, runbooks: Vec<Runbook>) -> Self {
-        self.runbooks = runbooks;
+        self.runbooks = runbooks
+            .into_iter()
+            .map(Runbook::without_documentation)
+            .collect();
         self
     }
 

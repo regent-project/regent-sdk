@@ -7,8 +7,8 @@ use regent_sdk::secrets::{SecretProvider, SecretProvidersPool, SecretProvidersPo
 use regent_sdk::{DesiredState, ManagedHost, ManagedHostBuilder, Runbook};
 use std::time::{Duration, Instant};
 
-/// A secret given to a runbook, which prints it: it shows up in the command
-/// setting it, in the output, hence in the outcome's details and in the logs.
+/// A secret given to a runbook, which prints it: it shows up in the output,
+/// hence in the outcome's details and in the logs.
 const SECRET: &str = "/proc/s3cr3t-value";
 
 const STATE: &str = r#"---
@@ -161,10 +161,10 @@ async fn reach_streams_commands_while_they_run() {
             .any(|event| matches!(event, LiveEvent::RunbookFinished { exit_code: 0 }))
     );
 
-    // The secret is hidden in the command, its output and the outcome's details
+    // The command shown is the runbook's own; the secret is hidden everywhere
     assert!(events.iter().any(|event| matches!(
         event,
-        LiveEvent::CommandStarted { exec_id: 4, command } if command.contains(REDACTED)
+        LiveEvent::CommandStarted { exec_id: 4, command } if command == "echo \"token=$REGENT_INPUT_TOKEN\""
     )));
     assert!(events.iter().any(|event| matches!(
         event,

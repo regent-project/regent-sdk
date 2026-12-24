@@ -41,6 +41,9 @@ async fn main() {
 
     let restart_myapp = Runbook {
         name: "restart-myapp".to_string(),
+        description: Some("Restart the application when it hangs".to_string()),
+        runbook_url: None,
+        guide: None,
         from: RunFrom::Host,
         inputs: BTreeMap::from([(
             "service".to_string(),
@@ -52,15 +55,10 @@ async fn main() {
         )]),
         timeout: None,
         actions: vec![
-            RunbookAction::new(ActionDetail::Script(ScriptAction {
-                interpreter: Interpreter::Bash,
-                inline: Some(
-                    "echo \"$REGENT_ATTRIBUTE: $REGENT_CHECK_OUTPUT\"\njournalctl -u \"$REGENT_INPUT_SERVICE\" -n 200 > \"/var/tmp/$REGENT_INPUT_SERVICE-hang.log\"\n"
-                        .to_string(),
-                ),
-                file: None,
-                render: false,
-            }))
+            RunbookAction::new(ActionDetail::Script(ScriptAction::inline(
+Interpreter::Bash,
+"echo \"$REGENT_ATTRIBUTE: $REGENT_CHECK_OUTPUT\"\njournalctl -u \"$REGENT_INPUT_SERVICE\" -n 200 > \"/var/tmp/$REGENT_INPUT_SERVICE-hang.log\"\n",
+)))
             .named("keep a trace")
             .with_become(Become::Sudo)
             .continue_on_error(),

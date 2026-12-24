@@ -8,16 +8,18 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::RegentError;
+use crate::hosts::command::CommandResult;
 use crate::hosts::facts::HostFacts;
 #[cfg(feature = "windows")]
 use crate::hosts::facts::OsKind;
 use crate::hosts::live::{LiveContext, LiveEvent};
 use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::privilege::Become;
 use crate::hosts::transports::{Transport, shell_quote};
-use crate::runbook::script::{self, Target};
+use crate::runbook::script::{self, Script, Target};
 use crate::runbook::{
     ActionDetail, ActionReport, InputValue, Interpreter, Runbook, RunbookAction, RunbookReport,
-    RunbookTrigger, input_value,
+    RunbookTrigger, ScriptFile, input_value,
 };
 use crate::secrets::SecretProvidersPool;
 use crate::secrets::redact::Redactor;
@@ -25,6 +27,8 @@ use crate::state::attribute::Remediation;
 
 /// Kept of each output stream: its end.
 const MAX_STREAM_BYTES: usize = 64 * 1024;
+
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Invocation<'a> {
     pub runbook: &'a Runbook,
@@ -77,6 +81,8 @@ struct Prepared {
     env: Vec<(String, String)>,
     context_json: String,
     template: tera::Context,
+    /// Without the `Secret` inputs: arguments show in `ps`.
+    args_template: tera::Context,
 }
 
 async fn prepare(
@@ -129,10 +135,14 @@ async fn prepare(
     let mut template = invocation.template.clone();
     template.insert("host_id", invocation.host_id);
     template.insert("inputs", &json_inputs);
+    let mut args_template = template.clone();
+    json_inputs.retain(|name, _| !matches!(inputs.get(name), Some(InputValue::Secret(_))));
+    args_template.insert("inputs", &json_inputs);
     Ok(Prepared {
         env,
         context_json: context.to_string(),
         template,
+        args_template,
     })
 }
 
@@ -143,23 +153,61 @@ fn render(text: &str, template: &tera::Context) -> Result<String, String> {
     tera::Tera::one_off(text, template, false).map_err(|e| format!("template: {e}"))
 }
 
-/// The action with its keys rendered; a script's text only with `Render`.
-fn rendered(action: &RunbookAction, template: &tera::Context) -> Result<RunbookAction, String> {
-    let mut plain = action.clone();
-    let mut kept_script = None;
-    if let ActionDetail::Script(script) = &mut plain.detail {
-        let text = script.inline.take();
-        kept_script = if script.render {
-            text.map(|text| render(&text, template)).transpose()?
-        } else {
-            text
-        };
+fn render_keys(value: &mut serde_json::Value, template: &tera::Context) -> Result<(), String> {
+    match value {
+        serde_json::Value::String(text) => *text = render(text, template)?,
+        serde_json::Value::Array(items) => {
+            for item in items {
+                render_keys(item, template)?;
+            }
+        }
+        serde_json::Value::Object(entries) => {
+            for item in entries.values_mut() {
+                render_keys(item, template)?;
+            }
+        }
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {}
     }
-    let serialized = serde_json::to_string(&plain).map_err(|e| e.to_string())?;
-    let mut rendered: RunbookAction =
-        serde_json::from_str(&render(&serialized, template)?).map_err(|e| e.to_string())?;
-    if let ActionDetail::Script(script) = &mut rendered.detail {
-        script.inline = kept_script;
+    Ok(())
+}
+
+/// The action with its keys rendered; a script's text only with `Render`.
+fn rendered(
+    action: &RunbookAction,
+    template: &tera::Context,
+    args_template: &tera::Context,
+) -> Result<RunbookAction, String> {
+    let mut plain = action.clone();
+    let guide = plain.guide.take();
+    let mut script_parts = None;
+    if let ActionDetail::Script(script) = &mut plain.detail {
+        let mut inline = script.inline.take();
+        let mut files = std::mem::take(&mut script.files);
+        if script.render {
+            inline = inline.map(|text| render(&text, template)).transpose()?;
+            if let Some(entrypoint) = &script.entrypoint
+                && let Some(file) = files.get_mut(entrypoint)
+            {
+                let text = file.text().ok_or("Render: the script is not text")?;
+                *file = ScriptFile::new(render(text, template)?.into_bytes(), file.is_executable());
+            }
+        }
+        let args = std::mem::take(&mut script.args)
+            .iter()
+            .map(|arg| render(arg, args_template))
+            .collect::<Result<Vec<_>, _>>()?;
+        script_parts = Some((inline, files, args));
+    }
+    let mut keys = serde_json::to_value(&plain).map_err(|e| e.to_string())?;
+    render_keys(&mut keys, template)?;
+    let mut rendered: RunbookAction = serde_json::from_value(keys).map_err(|e| e.to_string())?;
+    rendered.guide = guide;
+    if let (ActionDetail::Script(script), Some((inline, files, args))) =
+        (&mut rendered.detail, script_parts)
+    {
+        script.inline = inline;
+        script.files = files;
+        script.args = args;
     }
     Ok(rendered)
 }
@@ -182,41 +230,202 @@ impl Ran {
     }
 }
 
-async fn run_script<H: Transport>(
+/// Run `command` (`sh`, or a PowerShell script) on `target`.
+async fn execute<H: Transport>(
     transport: &mut H,
     target: Target,
-    action: &RunbookAction,
-    interpreter: Interpreter,
-    text: &str,
-    prepared: &Prepared,
-) -> Ran {
-    let command = match script::build(
-        target,
-        interpreter,
-        text,
-        &prepared.env,
-        &prepared.context_json,
-    ) {
-        Ok(command) => command,
-        Err(why) => return Ran::error(why),
-    };
-    let result = match target {
+    command: &str,
+    r#become: &Become,
+) -> Result<CommandResult, RegentError> {
+    match target {
         Target::Posix => {
             transport
-                .run_command(
-                    &format!("sh -c {}", shell_quote(&command)),
-                    &action.r#become,
-                )
+                .run_command(&format!("sh -c {}", shell_quote(command)), r#become)
                 .await
         }
         #[cfg(feature = "windows")]
-        Target::Windows => crate::hosts::windows::run_powershell(transport, &command).await,
+        Target::Windows => crate::hosts::windows::run_powershell(transport, command).await,
         #[cfg(not(feature = "windows"))]
         Target::Windows => Err(RegentError::AttributeError(
             "runbooks on Windows need regent-sdk's windows feature".to_string(),
         )),
+    }
+}
+
+/// The temporary directories of a run on its target, one per user it acts
+/// as: root never runs a file the login user could change.
+struct RunDirs {
+    target: Target,
+    dirs: Vec<(Become, String)>,
+    scripts: usize,
+}
+
+impl RunDirs {
+    fn new(target: Target) -> Self {
+        Self {
+            target,
+            dirs: Vec::new(),
+            scripts: 0,
+        }
+    }
+
+    async fn dir<H: Transport>(
+        &mut self,
+        transport: &mut H,
+        r#become: &Become,
+    ) -> Result<String, String> {
+        let r#become = match self.target {
+            Target::Posix => r#become.clone(),
+            Target::Windows => Become::None,
+        };
+        if let Some((_, dir)) = self.dirs.iter().find(|(user, _)| *user == r#become) {
+            return Ok(dir.clone());
+        }
+        let result = execute(transport, self.target, script::open(self.target), &r#become)
+            .await
+            .map_err(|e| e.to_string())?;
+        let dir = Some(&result)
+            .filter(|result| result.return_code == 0)
+            .and_then(|result| script::opened(&result.stdout))
+            .ok_or_else(|| {
+                format!(
+                    "no temporary directory: {} {}",
+                    result.stdout.trim(),
+                    result.stderr.trim()
+                )
+            })?;
+        self.dirs.push((r#become, dir.clone()));
+        Ok(dir)
+    }
+
+    /// Write what `script` needs; the command running it.
+    async fn prepare<H: Transport>(
+        &mut self,
+        transport: &mut H,
+        r#become: &Become,
+        script: &Script<'_>,
+        prepared: &Prepared,
+    ) -> Result<String, String> {
+        // the shared directory belongs to the login user, root may use it
+        let separator = match self.target {
+            Target::Posix => '/',
+            Target::Windows => '\\',
+        };
+        let shared = self.dir(transport, &Become::None).await?;
+        let base = self.dir(transport, r#become).await?;
+        let mut env = prepared.env.clone();
+        env.push((
+            "REGENT_RUN_DIR".to_string(),
+            format!("{shared}{separator}shared"),
+        ));
+        self.scripts += 1;
+        let plan = script::plan(
+            self.target,
+            &format!("{base}{separator}{}", self.scripts),
+            script,
+            &env,
+            &prepared.context_json,
+        )?;
+        match self.target {
+            Target::Posix => {
+                for command in script::posix_writes(&plan.files) {
+                    let result = execute(transport, self.target, &command, r#become)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    if result.return_code != 0 {
+                        return Err(format!(
+                            "cannot write the script's files: {} {}",
+                            result.stdout.trim(),
+                            result.stderr.trim()
+                        ));
+                    }
+                }
+            }
+            Target::Windows => write_windows(transport, &plan.files).await?,
+        }
+        Ok(plan.command)
+    }
+
+    async fn close<H: Transport>(&mut self, transport: &mut H) {
+        transport.show_commands(false);
+        // root's first: it may have written in the shared directory
+        while let Some((r#become, dir)) = self
+            .dirs
+            .iter()
+            .position(|(r#become, _)| *r#become != Become::None)
+            .map(|at| self.dirs.remove(at))
+            .or_else(|| self.dirs.pop())
+        {
+            let mut command = script::close(self.target, &dir);
+            if r#become != Become::None {
+                for (_, other) in &self.dirs {
+                    command = format!("{command}\n{}", script::close(self.target, other));
+                }
+            }
+            let closed = tokio::time::timeout(
+                CLOSE_TIMEOUT,
+                execute(transport, self.target, &command, &r#become),
+            )
+            .await;
+            if !matches!(closed, Ok(Ok(_))) {
+                tracing::warn!(dir, "runbook directory not deleted");
+            }
+        }
+        transport.show_commands(true);
+    }
+}
+
+#[cfg(feature = "windows")]
+async fn write_windows<H: Transport>(
+    transport: &mut H,
+    files: &[script::Planned],
+) -> Result<(), String> {
+    let parents: std::collections::BTreeSet<&str> = files
+        .iter()
+        .filter_map(|file| file.path.rsplit_once('\\').map(|(parent, _)| parent))
+        .collect();
+    for parent in parents {
+        let command = format!(
+            "New-Item -ItemType Directory -Force -Path {} | Out-Null",
+            crate::hosts::windows::ps_quote(parent)
+        );
+        let result = execute(transport, Target::Windows, &command, &Become::None)
+            .await
+            .map_err(|e| e.to_string())?;
+        if result.return_code != 0 {
+            return Err(format!("{parent}: {}", result.stderr.trim()));
+        }
+    }
+    for file in files {
+        crate::hosts::windows::write_file(transport, &file.path, &file.content).await?;
+    }
+    Ok(())
+}
+
+#[cfg(not(feature = "windows"))]
+async fn write_windows<H: Transport>(
+    _transport: &mut H,
+    _files: &[script::Planned],
+) -> Result<(), String> {
+    Err("runbooks on Windows need regent-sdk's windows feature".to_string())
+}
+
+async fn run_script<H: Transport>(
+    transport: &mut H,
+    dirs: &mut RunDirs,
+    r#become: &Become,
+    script: &Script<'_>,
+    prepared: &Prepared,
+) -> Ran {
+    transport.show_commands(false);
+    let command = dirs.prepare(transport, r#become, script, prepared).await;
+    transport.show_commands(true);
+    let command = match command {
+        Ok(command) => command,
+        Err(why) => return Ran::error(why),
     };
-    match result {
+    transport.describe_next_command(script.describe());
+    match execute(transport, dirs.target, &command, r#become).await {
         Ok(result) => Ran {
             exit_code: Some(result.return_code),
             stdout: result.stdout,
@@ -229,7 +438,7 @@ async fn run_script<H: Transport>(
 
 async fn run_action<H: Transport>(
     transport: &mut H,
-    target: Target,
+    dirs: &mut RunDirs,
     action: &RunbookAction,
     prepared: &Prepared,
     host_facts: &Option<HostFacts>,
@@ -237,30 +446,21 @@ async fn run_action<H: Transport>(
     timeout: Duration,
 ) -> Ran {
     match &action.detail {
-        ActionDetail::Script(script) => match &script.inline {
-            Some(text) => {
-                run_script(
-                    transport,
-                    target,
-                    action,
-                    script.interpreter,
-                    text,
-                    prepared,
-                )
-                .await
-            }
-            None => Ran::error("the script's File was not loaded (Runbook::from_file)"),
+        ActionDetail::Script(script) => match Script::of(script) {
+            Ok(script) => run_script(transport, dirs, &action.r#become, &script, prepared).await,
+            Err(why) => Ran::error(why),
         },
         ActionDetail::Command(command) => {
             let cmd = match command.cmd().clone().inner_raw(secrets).await {
                 Ok(cmd) => cmd,
                 Err(e) => return Ran::error(e.to_string()),
             };
-            let interpreter = match target {
+            let interpreter = match dirs.target {
                 Target::Posix => Interpreter::Sh,
                 Target::Windows => Interpreter::PowerShell,
             };
-            run_script(transport, target, action, interpreter, &cmd, prepared).await
+            let script = Script::inline(&interpreter, &cmd);
+            run_script(transport, dirs, &action.r#become, &script, prepared).await
         }
         ActionDetail::Http(http) => {
             let url = match http.url.clone().inner_raw(secrets).await {
@@ -281,8 +481,10 @@ async fn run_action<H: Transport>(
                 },
                 None => None,
             };
-            let (interpreter, text) = script::http(target, http, &url, &headers, body.as_deref());
-            run_script(transport, target, action, interpreter, &text, prepared).await
+            let (interpreter, text) =
+                script::http(dirs.target, http, &url, &headers, body.as_deref());
+            let script = Script::inline(&interpreter, &text);
+            run_script(transport, dirs, &action.r#become, &script, prepared).await
         }
         ActionDetail::Service(service) => {
             operate(
@@ -380,6 +582,7 @@ pub(crate) async fn run<H: Transport>(
         }
     };
 
+    let mut dirs = RunDirs::new(target);
     for (index, action) in runbook.actions.iter().enumerate() {
         if cancel.is_cancelled() {
             report.cancelled = true;
@@ -399,11 +602,11 @@ pub(crate) async fn run<H: Transport>(
                 humantime_serde::re::humantime::format_duration(runbook.timeout())
             ))
         } else {
-            match rendered(action, &prepared.template) {
+            match rendered(action, &prepared.template, &prepared.args_template) {
                 Ok(action) => match tokio::time::timeout(
                     limit,
                     run_action(
-                        transport, target, &action, &prepared, host_facts, secrets, limit,
+                        transport, &mut dirs, &action, &prepared, host_facts, secrets, limit,
                     ),
                 )
                 .await
@@ -450,6 +653,7 @@ pub(crate) async fn run<H: Transport>(
             break;
         }
     }
+    dirs.close(transport).await;
     if report.cancelled && report.exit_code == 0 {
         report.exit_code = 1;
     }
@@ -469,11 +673,12 @@ mod tests {
         let mut template = tera::Context::new();
         template.insert("host_id", "web-1");
         let action: RunbookAction = yaml_serde::from_str(
-            "Detail: !Script { Interpreter: Bash, Inline: 'echo {{ host_id }} ${#a}' }\nName: 'fix {{ host_id }}'\n",
+            "Detail: !Script { Interpreter: Bash, Inline: 'echo {{ host_id }} ${#a}' }\nName: 'fix {{ host_id }}'\nGuide: 'see {{ this }}'\n",
         )
         .unwrap();
-        let plain = rendered(&action, &template).unwrap();
+        let plain = rendered(&action, &template, &template).unwrap();
         assert_eq!(plain.name.as_deref(), Some("fix web-1"));
+        assert_eq!(plain.guide.as_deref(), Some("see {{ this }}"));
         let ActionDetail::Script(script) = &plain.detail else {
             panic!()
         };
@@ -483,10 +688,28 @@ mod tests {
             "Detail: !Script { Interpreter: Bash, Render: true, Inline: 'echo {{ host_id }}' }\n",
         )
         .unwrap();
-        let ActionDetail::Script(script) = rendered(&action, &template).unwrap().detail else {
+        let ActionDetail::Script(script) = rendered(&action, &template, &template).unwrap().detail
+        else {
             panic!()
         };
         assert_eq!(script.inline.as_deref(), Some("echo web-1"));
+    }
+
+    #[test]
+    fn rendered_values_stay_values() {
+        let mut template = tera::Context::new();
+        template.insert("dir", r#"D:\dumps","ContinueOnError":true,"x":"it's"#);
+        let action: RunbookAction =
+            yaml_serde::from_str("Detail: !Command { Cmd: 'dir {{ dir }}' }\n").unwrap();
+        let plain = rendered(&action, &template, &template).unwrap();
+        assert!(!plain.continue_on_error);
+        let ActionDetail::Command(command) = &plain.detail else {
+            panic!()
+        };
+        assert_eq!(
+            command.cmd().to_string(),
+            r#"dir D:\dumps","ContinueOnError":true,"x":"it's"#
+        );
     }
 
     #[test]

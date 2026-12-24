@@ -533,3 +533,153 @@ Attributes:
     .unwrap();
     assert_eq!(state.runbook_names(), vec!["drain", "recycle"]);
 }
+
+/// A repository of existing scripts, as a team brings it.
+fn scripts(scratch: &Scratch) -> Runbook {
+    use std::os::unix::fs::PermissionsExt;
+    for (path, content, mode) in [
+        (
+            "tools/purge.sh",
+            "#!/bin/bash\n. \"$(dirname \"$0\")/lib/common.sh\"\ngrep nothing /dev/null\nsay \"$@\"\ncat config/list.txt\n./tools/bin/helper\npwd\n",
+            0o644,
+        ),
+        (
+            "tools/lib/common.sh",
+            "say() { for a in \"$@\"; do echo \"<$a>\"; done; }\n",
+            0o644,
+        ),
+        ("tools/bin/helper", "#!/bin/sh\necho helped\n", 0o755),
+        ("tools/lib/common_test.sh", "exit 1\n", 0o644),
+        ("config/list.txt", "it's listed\n", 0o644),
+    ] {
+        let path = scratch.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    std::fs::write(scratch.0.join("config/data.bin"), [0u8, 159, 146, 150]).unwrap();
+    std::fs::write(
+        scratch.0.join("purge.yaml"),
+        r#"
+Name: purge
+From: Host
+Inputs:
+  what: { Type: String }
+Actions:
+  - Detail: !Script
+      Interpreter: Bash
+      Entrypoint: tools/purge.sh
+      Include: ['tools/**', 'config/*']
+      Exclude: ['*_test.sh']
+      Args: ['--what', '{{ inputs.what }}']
+      StopOnError: false
+"#,
+    )
+    .unwrap();
+    Runbook::from_file(&scratch.0.join("purge.yaml")).unwrap()
+}
+
+#[tokio::test]
+async fn an_existing_script_runs_with_its_files_unchanged() {
+    let scratch = Scratch::new("files");
+    let runbook = scripts(&scratch);
+    let script = runbook.scripts().next().unwrap();
+    assert_eq!(
+        script.files.keys().collect::<Vec<_>>(),
+        [
+            "config/data.bin",
+            "config/list.txt",
+            "tools/bin/helper",
+            "tools/lib/common.sh",
+            "tools/purge.sh"
+        ]
+    );
+    let mut host = host(&[]).await;
+    host.set_runbooks(vec![runbook]);
+
+    // quotes, spaces and a would-be command stay one argument
+    let what = "it's \"a\" $(touch x); b";
+    let report = run(
+        &mut host,
+        RunbookCall::new("purge").with_input("what", InputValue::Text(what.into())),
+    )
+    .await;
+
+    assert!(report.succeeded(), "{report:#?}");
+    assert_eq!(report.actions[0].name, "tools/purge.sh");
+    let lines: Vec<&str> = report.actions[0].stdout.lines().collect();
+    assert_eq!(lines[0], "<--what>");
+    assert_eq!(lines[1], format!("<{what}>"));
+    assert_eq!(lines[2], "it's listed");
+    assert_eq!(lines[3], "helped");
+    assert!(lines[4].ends_with("/files"), "{lines:?}");
+    let base = PathBuf::from(lines[4]);
+    let base = base.parent().unwrap().parent().unwrap();
+    assert!(base.display().to_string().contains("regent-runbook"));
+    assert!(!base.exists(), "deleted after the run");
+}
+
+#[tokio::test]
+async fn large_scripts_and_the_shared_directory() {
+    let scratch = Scratch::new("large");
+    // above the 128 KiB an argument may have, full of quotes
+    let mut large = String::from("total=0\n");
+    for line in 0..20_000 {
+        large.push_str(&format!("total=$((total+1)) # it's line '{line}'\n"));
+    }
+    large.push_str("echo $total > \"$REGENT_RUN_DIR/total\"\n");
+    assert!(large.len() > 500_000);
+    std::fs::write(scratch.0.join("large.sh"), large).unwrap();
+    std::fs::write(
+        scratch.0.join("large.yaml"),
+        "Name: large\nFrom: Runner\nActions:\n  - Detail: !Script { Interpreter: Sh, Entrypoint: large.sh }\n  - Detail: !Command { Cmd: 'cat \"$REGENT_RUN_DIR/total\"; umask; echo $REGENT_RUN_DIR' }\n",
+    )
+    .unwrap();
+    let mut host = host(&[]).await;
+    host.set_runbooks(vec![
+        Runbook::from_file(&scratch.0.join("large.yaml")).unwrap(),
+    ]);
+
+    let report = run(&mut host, RunbookCall::new("large")).await;
+
+    assert!(report.succeeded(), "{report:#?}");
+    let lines: Vec<&str> = report.actions[1].stdout.lines().collect();
+    assert_eq!(lines[0], "20000");
+    let own = std::process::Command::new("sh")
+        .args(["-c", "umask"])
+        .output()
+        .unwrap();
+    assert_eq!(lines[1], String::from_utf8_lossy(&own.stdout).trim());
+    assert!(!std::path::Path::new(lines[2]).exists());
+}
+
+#[tokio::test]
+async fn other_interpreters_working_directory_and_missing_content() {
+    let scratch = Scratch::new("other");
+    let dir = scratch.path("");
+    let mut host = host(&[
+        &format!(
+            "Name: awk\nFrom: Host\nActions:\n  - Detail: !Script {{ Interpreter: !Other {{ Program: cat }}, Inline: 'as is' }}\n  - Detail: !Script {{ Interpreter: Sh, Inline: pwd, WorkingDirectory: '{dir}' }}\n  - Detail: !Script {{ Interpreter: !Other {{ Program: no-such-program }}, Inline: x }}\n"
+        ),
+        "Name: unread\nFrom: Host\nActions:\n  - Detail: !Script { Interpreter: Sh, Source: infra, Entrypoint: a.sh }\n",
+    ])
+    .await;
+
+    let report = run(&mut host, RunbookCall::new("awk")).await;
+    assert_eq!(report.actions[0].stdout, "as is");
+    assert_eq!(
+        report.actions[1].stdout.trim(),
+        dir.trim_end_matches('/'),
+        "{report:#?}"
+    );
+    assert_eq!(report.exit_code, 127);
+
+    let report = run(&mut host, RunbookCall::new("unread")).await;
+    assert!(
+        report.actions[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("source infra")),
+        "{report:#?}"
+    );
+}

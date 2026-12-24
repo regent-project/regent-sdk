@@ -1,11 +1,12 @@
 //! What a runbook's actions do.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::hosts::privilege::Become;
+use crate::runbook::files::{self, ScriptFile};
 use crate::state::attribute::Remediation;
 use crate::state::attribute::shell::command::CommandDesiredState;
 use crate::state::attribute::system::service::{ServiceInternalOperation, ServiceOperation};
@@ -20,6 +21,9 @@ use crate::state::desired_state::Parameter;
 pub struct RunbookAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// For people, in Markdown, about this step. Never run nor rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<String>,
     #[serde(default = "no_become", skip_serializing_if = "is_no_become")]
     pub r#become: Become,
     /// Go on with the next action when this one fails (kept in the report,
@@ -67,16 +71,198 @@ pub struct ScriptAction {
     pub interpreter: Interpreter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline: Option<String>,
-    /// A file next to the runbook, read when the runbook is loaded
-    /// ([`Runbook::from_file`](super::Runbook::from_file)).
+    /// The Git source holding `Entrypoint`, resolved by a control plane
+    /// (regency); without it, files are next to the runbook.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
-    /// Render the script with Tera before running it.
+    pub source: Option<String>,
+    /// Tag or commit of `Source` (default: its branch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r#ref: Option<String>,
+    /// The script's file, instead of `Inline`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrypoint: Option<String>,
+    /// Other files it needs ([`files`](super::files): patterns).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// The content of `Entrypoint` and its files, by path, once read
+    /// ([`Runbook::load_files`](super::Runbook::load_files),
+    /// [`ScriptAction::resolve`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub files: BTreeMap<String, ScriptFile>,
+    /// One element = one argument, rendered with Tera, never split by a
+    /// shell. `Secret` inputs are refused (arguments show in `ps`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// `false`: run the script as written, its exit code decides.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub stop_on_error: bool,
+    /// Relative to the script's files (default: their root), or absolute.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_directory: Option<String>,
+    /// Render the script (not its other files) with Tera before running it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub render: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(value: &bool) -> bool {
+    *value
+}
+
+impl ScriptAction {
+    fn new(interpreter: Interpreter) -> Self {
+        Self {
+            interpreter,
+            inline: None,
+            source: None,
+            r#ref: None,
+            entrypoint: None,
+            include: Vec::new(),
+            exclude: Vec::new(),
+            files: BTreeMap::new(),
+            args: Vec::new(),
+            stop_on_error: true,
+            working_directory: None,
+            render: false,
+        }
+    }
+
+    pub fn inline(interpreter: Interpreter, text: &str) -> Self {
+        Self {
+            inline: Some(text.to_string()),
+            ..Self::new(interpreter)
+        }
+    }
+
+    pub fn entrypoint(interpreter: Interpreter, path: &str) -> Self {
+        Self {
+            entrypoint: Some(path.to_string()),
+            ..Self::new(interpreter)
+        }
+    }
+
+    pub fn with_args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.args = args.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Its text or the content of its files is there: it can run.
+    pub fn is_resolved(&self) -> bool {
+        match &self.entrypoint {
+            Some(entrypoint) => self.files.contains_key(entrypoint),
+            None => self.inline.is_some(),
+        }
+    }
+
+    /// Among `available` (paths), the files this script takes
+    /// ([`files::select`](super::files::select)).
+    pub fn select<'a>(
+        &self,
+        available: impl IntoIterator<Item = &'a str>,
+    ) -> Result<BTreeSet<String>, String> {
+        let entrypoint = self.entrypoint.as_deref().ok_or("no Entrypoint")?;
+        files::select(entrypoint, &self.include, &self.exclude, available)
+    }
+
+    /// Give the content of the files [`select`](Self::select) named.
+    pub fn resolve(&mut self, files: BTreeMap<String, ScriptFile>) -> Result<(), String> {
+        let previous = std::mem::replace(&mut self.files, files);
+        self.check().inspect_err(|_| self.files = previous)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let Self {
+            interpreter,
+            inline,
+            source,
+            r#ref,
+            entrypoint,
+            include,
+            exclude,
+            files,
+            args: _,
+            stop_on_error: _,
+            working_directory,
+            render: _,
+        } = self;
+        if let Interpreter::Other { program } = interpreter
+            && (program.trim().is_empty() || program.contains(['\n', '\0']))
+        {
+            return Err("Interpreter Other needs a Program".to_string());
+        }
+        match (inline, entrypoint) {
+            (Some(_), Some(_)) => return Err("give Inline or Entrypoint, not both".to_string()),
+            (None, None) => return Err("a Script needs Inline or Entrypoint".to_string()),
+            (Some(_), None) => {
+                if source.is_some()
+                    || !include.is_empty()
+                    || !exclude.is_empty()
+                    || !files.is_empty()
+                {
+                    return Err("Source, Include and Exclude go with Entrypoint".to_string());
+                }
+                if working_directory
+                    .as_deref()
+                    .is_some_and(|dir| !is_absolute(dir))
+                {
+                    return Err(
+                        "WorkingDirectory must be absolute for an Inline script".to_string()
+                    );
+                }
+            }
+            (None, Some(entrypoint)) => {
+                files::check_path(entrypoint).map_err(|why| format!("Entrypoint {why}"))?;
+                if let Some(dir) = working_directory
+                    && !is_absolute(dir)
+                    && dir != "."
+                {
+                    files::check_path(dir).map_err(|why| format!("WorkingDirectory {why}"))?;
+                }
+                for (path, file) in files {
+                    files::check_path(path)?;
+                    file.bytes().map_err(|why| format!("{path}: {why}"))?;
+                }
+                if let Some(dir) = working_directory
+                    && !is_absolute(dir)
+                    && dir != "."
+                    && !files.is_empty()
+                    && !files
+                        .keys()
+                        .any(|path| path.starts_with(&format!("{dir}/")))
+                {
+                    return Err(format!(
+                        "WorkingDirectory {dir} holds no file of the script"
+                    ));
+                }
+                if !files.is_empty() && !files.contains_key(entrypoint) {
+                    return Err(format!("the content of Entrypoint {entrypoint} is missing"));
+                }
+            }
+        }
+        if r#ref.is_some() && source.is_none() {
+            return Err("Ref goes with Source".to_string());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn is_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    path.starts_with('/')
+        || path.starts_with("\\\\")
+        || (bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Interpreter {
     /// `sh -e`.
@@ -92,6 +278,10 @@ pub enum Interpreter {
     Python,
     /// `cmd.exe`.
     Cmd,
+    /// `<program> <script> <args>`: `!Other { Program: perl }`, a name on
+    /// `PATH` or an absolute path.
+    #[serde(rename_all = "PascalCase")]
+    Other { program: String },
 }
 
 impl Interpreter {
@@ -104,7 +294,11 @@ impl Interpreter {
             Interpreter::Cmd => Some(
                 "cmd.exe does not stop at a failing line: only the script's final exit code counts; Pwsh (PowerShell 7.3+) is recommended",
             ),
-            Interpreter::Sh | Interpreter::Bash | Interpreter::Pwsh | Interpreter::Python => None,
+            Interpreter::Sh
+            | Interpreter::Bash
+            | Interpreter::Pwsh
+            | Interpreter::Python
+            | Interpreter::Other { program: _ } => None,
         }
     }
 
@@ -114,6 +308,7 @@ impl Interpreter {
             Interpreter::Pwsh | Interpreter::PowerShell => ".ps1",
             Interpreter::Python => ".py",
             Interpreter::Cmd => ".cmd",
+            Interpreter::Other { program: _ } => "",
         }
     }
 }
@@ -185,6 +380,7 @@ impl RunbookAction {
     pub fn new(detail: ActionDetail) -> Self {
         Self {
             name: None,
+            guide: None,
             r#become: Become::None,
             continue_on_error: false,
             timeout: None,
@@ -194,6 +390,11 @@ impl RunbookAction {
 
     pub fn named(mut self, name: &str) -> Self {
         self.name = Some(name.to_string());
+        self
+    }
+
+    pub fn with_guide(mut self, markdown: &str) -> Self {
+        self.guide = Some(markdown.to_string());
         self
     }
 
@@ -218,7 +419,11 @@ impl RunbookAction {
             return name.clone();
         }
         match &self.detail {
-            ActionDetail::Script(script) => format!("{:?} script", script.interpreter),
+            ActionDetail::Script(script) => match (&script.entrypoint, &script.interpreter) {
+                (Some(entrypoint), _) => entrypoint.clone(),
+                (None, Interpreter::Other { program }) => format!("{program} script"),
+                (None, interpreter) => format!("{interpreter:?} script"),
+            },
             ActionDetail::Command(_) => "Command".to_string(),
             ActionDetail::Service(service) => format!("{:?} {}", service.r#do, service.name),
             ActionDetail::Http(http) => format!("{} {}", http.method, http.url),
@@ -233,11 +438,7 @@ impl RunbookAction {
             return Err("Timeout must be above zero".to_string());
         }
         match &self.detail {
-            ActionDetail::Script(script) => match (&script.inline, &script.file) {
-                (Some(_), None) | (None, Some(_)) => Ok(()),
-                (Some(_), Some(_)) => Err("give Inline or File, not both".to_string()),
-                (None, None) => Err("a Script needs Inline or File".to_string()),
-            },
+            ActionDetail::Script(script) => script.check(),
             ActionDetail::Command(command) => match command.cmd() {
                 Parameter::Clear(cmd) if cmd.trim().is_empty() => {
                     Err("a Command needs a Cmd".to_string())

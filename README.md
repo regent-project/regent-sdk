@@ -298,6 +298,26 @@ Actions:
   - Detail: !Service { Name: '{{ inputs.service }}', Do: Restart }
 ```
 
+An existing script runs as it is, with the files it needs:
+
+```yaml
+Name: purge-logs
+Description: Delete old application logs
+RunbookUrl: https://wiki.example.com/purge-logs
+Guide: |                               # for people, in Markdown; never run
+  **If it fails:** check the free space with `df -h /var`.
+From: Host
+Inputs:
+  days: { Type: Number, Default: 7 }
+Actions:
+  - Detail: !Script
+      Interpreter: Bash                # or Python, Pwsh, !Other { Program: perl }...
+      Entrypoint: tools/purge.sh       # relative to the runbook's file
+      Include: ['tools/lib/**']
+      Args: ['--days', '{{ inputs.days }}']
+      StopOnError: false               # its exit code decides
+```
+
 Give runbooks to the host (`ManagedHost::set_runbooks`) or the task
 (`RegentTask::with_runbooks`); the remediation failure counts go in with
 `set_remediation_history` / `with_remediation_history` and come back in the

@@ -61,6 +61,9 @@ async fn main() {
     };
     let trace_then_recycle = Runbook {
         name: "trace-then-recycle".to_string(),
+        description: Some("Keep a trace of the hang, then recycle the pool".to_string()),
+        runbook_url: None,
+        guide: None,
         from: RunFrom::Host,
         inputs: BTreeMap::from([
             ("pool".to_string(), string(None)),
@@ -68,12 +71,10 @@ async fn main() {
         ]),
         timeout: None,
         actions: vec![
-            RunbookAction::new(ActionDetail::Script(ScriptAction {
-                interpreter: Interpreter::PowerShell,
-                inline: Some(TRACE.to_string()),
-                file: None,
-                render: false,
-            }))
+            RunbookAction::new(ActionDetail::Script(ScriptAction::inline(
+                Interpreter::PowerShell,
+                TRACE,
+            )))
             .named("keep a trace")
             .continue_on_error(),
             RunbookAction::new(ActionDetail::IisAppPool(IisAppPoolAction {

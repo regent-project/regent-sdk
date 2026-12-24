@@ -16,7 +16,9 @@
 //!     ContinueOnError: true       # a hung app may make the dump fail
 //!     Detail: !Script
 //!       Interpreter: Pwsh         # Sh | Bash | Pwsh | PowerShell | Python | Cmd
-//!       File: scripts/dump.ps1    # or Inline: |
+//!       Entrypoint: scripts/dump.ps1   # or Inline: |
+//!       Include: ['scripts/lib/**']    # files it needs, see [`files`]
+//!       Args: ['-Pool', '{{ inputs.pool }}']
 //!   - Name: restart
 //!     Detail: !Service { Name: myapp, Do: Restart }
 //! ```
@@ -30,9 +32,29 @@
 //!   `Pwsh` with `$ErrorActionPreference = 'Stop'` and
 //!   `$PSNativeCommandUseErrorActionPreference`. `PowerShell` (5.1) does not
 //!   stop on a failing native command, `Cmd` not at all: see
-//!   [`Interpreter::warning`].
+//!   [`Interpreter::warning`]. `StopOnError: false` on a `Script` runs it as
+//!   written, for scripts made without this rule: its exit code decides.
 //! - **Inputs** are typed (`String`, `Number`, `Bool`, `List`, `Secret`) and
 //!   checked before anything runs.
+//!
+//! # The human part
+//!
+//! `Description`, `RunbookUrl` (an existing procedure, as Prometheus'
+//! `runbook_url`) and `Guide` (Markdown, on the runbook and on each action)
+//! document it next to its commands. They never run and are not sent with
+//! tasks ([`Runbook::without_documentation`]).
+//!
+//! ```yaml
+//! Name: recycle-myapp
+//! Description: Recycle the application pool when the app hangs
+//! RunbookUrl: https://wiki.example.com/myapp/hang
+//! Guide: |
+//!   **If it fails:** restart IIS, then call the application team.
+//! From: Host
+//! Actions:
+//!   - Guide: Users lose their session here.
+//!     Detail: !IisAppPool { Name: MyApp, Do: Recycle }
+//! ```
 //!
 //! # What a script sees
 //!
@@ -47,6 +69,9 @@
 //! | `REGENT_VAR_<NAME>` | each host variable |
 //! | `REGENT_ATTRIBUTE`, `REGENT_CHECK_OUTPUT` | for a remediation: the attribute and what its check found |
 //! | `REGENT_CONTEXT_FILE` | a JSON file with all of the above, typed (deleted after the action) |
+//! | `REGENT_RUN_DIR` | a directory shared by the run's actions, to pass files on (deleted at its end) |
+//!
+//! `Args` are given as they are, one element = one argument.
 //!
 //! ```sh
 //! # Sh / Bash
@@ -75,14 +100,20 @@
 //! "%windir%\System32\inetsrv\appcmd.exe" recycle apppool "!REGENT_INPUT_POOL!" || exit /b 1
 //! ```
 //!
-//! Over SSH the variables are set by the command line itself: root and the
-//! same user can read them in the process environment while it runs.
+//! Scripts, their files and the variables are written to a private temporary
+//! directory of the target, deleted after the action; it can stay behind if
+//! the connection is lost meanwhile. Root and the same user can read the
+//! variables in the process environment while it runs.
+//!
+//! An `Entrypoint` starts in the root of its files (`WorkingDirectory` to
+//! change it), an `Inline` script in the login directory.
 //! `Render: true` on a `Script` renders it with Tera first (`host_id`,
 //! `inputs`, host variables); the other action keys (`Cmd`, `Name`, `Url`…)
 //! are always rendered, like attributes' parameters.
 
 pub mod action;
 pub mod delegate;
+pub mod files;
 pub mod history;
 pub mod report;
 pub(crate) mod run;
@@ -103,6 +134,7 @@ pub use action::{
     ServiceAction, ServiceDo,
 };
 pub use delegate::{AttributeRef, RunnerDelegate, RunnerRunbookRequest};
+pub use files::ScriptFile;
 pub use history::{LimitReached, RemediationCount, RemediationHistory};
 pub use report::{ActionReport, RunbookReport, RunbookTrigger};
 
@@ -114,6 +146,16 @@ pub const DEFAULT_RUNBOOK_TIMEOUT: Duration = Duration::from_secs(600);
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Runbook {
     pub name: String,
+    /// What it does, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The procedure in an external documentation (wiki, Git…).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runbook_url: Option<String>,
+    /// For people, in Markdown: when to use it, what to check, what to do if
+    /// it fails. Never run nor rendered with Tera.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guide: Option<String>,
     /// Where it runs, mandatory.
     pub from: RunFrom,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -275,8 +317,8 @@ impl Runbook {
         Ok(runbook)
     }
 
-    /// Read a runbook file; each `Script` `File` is read (relative to the
-    /// runbook's directory) into `Inline`.
+    /// Read a runbook file and the files its scripts name (relative to the
+    /// runbook's directory).
     pub fn from_file(path: &Path) -> Result<Self, RegentError> {
         let raw = std::fs::read_to_string(path).map_err(|e| {
             RegentError::IncoherentDesiredState(format!("runbook {}: {e}", path.display()))
@@ -286,24 +328,63 @@ impl Runbook {
         Ok(runbook)
     }
 
-    /// Replace each `Script` `File` (relative to `base`) by its content.
+    /// Read each script's `Entrypoint` and the files it includes, relative
+    /// to `base`. A `Source` is for a control plane: refused here.
     pub fn load_files(&mut self, base: &Path) -> Result<(), RegentError> {
-        for action in &mut self.actions {
-            if let ActionDetail::Script(script) = &mut action.detail
-                && let Some(file) = script.file.take()
-            {
-                let path = base.join(&file);
-                let content = std::fs::read_to_string(&path).map_err(|e| {
-                    RegentError::IncoherentDesiredState(format!(
-                        "runbook {}: script {}: {e}",
-                        self.name,
-                        path.display()
-                    ))
-                })?;
-                script.inline = Some(content);
+        let name = self.name.clone();
+        for script in self.scripts_mut() {
+            let Some(entrypoint) = script.entrypoint.clone() else {
+                continue;
+            };
+            if let Some(source) = &script.source {
+                return refuse(
+                    &name,
+                    format!("script {entrypoint}: Source {source} is only known to regency"),
+                );
             }
+            files::read_local(base, &entrypoint, &script.include, &script.exclude)
+                .and_then(|files| script.resolve(files))
+                .or_else(|why| refuse(&name, format!("script {entrypoint}: {why}")))?;
         }
         Ok(())
+    }
+
+    /// What runs, without the text for people: what a task carries, and what
+    /// to compare to know whether a runbook does something else.
+    pub fn without_documentation(mut self) -> Self {
+        self.description = None;
+        self.runbook_url = None;
+        self.guide = None;
+        for decl in self.inputs.values_mut() {
+            decl.description = None;
+        }
+        for action in &mut self.actions {
+            action.guide = None;
+        }
+        self
+    }
+
+    pub fn scripts(&self) -> impl Iterator<Item = &ScriptAction> {
+        self.actions
+            .iter()
+            .filter_map(|action| match &action.detail {
+                ActionDetail::Script(script) => Some(script),
+                _ => None,
+            })
+    }
+
+    pub fn scripts_mut(&mut self) -> impl Iterator<Item = &mut ScriptAction> {
+        self.actions
+            .iter_mut()
+            .filter_map(|action| match &mut action.detail {
+                ActionDetail::Script(script) => Some(script),
+                _ => None,
+            })
+    }
+
+    /// Every script's content is there ([`ScriptAction::is_resolved`]).
+    pub fn is_resolved(&self) -> bool {
+        self.scripts().all(ScriptAction::is_resolved)
     }
 
     pub fn timeout(&self) -> Duration {
@@ -319,6 +400,14 @@ impl Runbook {
         }
         if self.timeout.is_some_and(|t| t.is_zero()) {
             return refuse(&self.name, "Timeout must be above zero");
+        }
+        if let Some(url) = &self.runbook_url
+            && !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return refuse(
+                &self.name,
+                format!("RunbookUrl must start with https:// or http://: {url}"),
+            );
         }
         for (name, decl) in &self.inputs {
             if !valid_input_name(name) {
@@ -349,6 +438,28 @@ impl Runbook {
                     action.name()
                 ))
             })?;
+        }
+        let secrets = self
+            .inputs
+            .iter()
+            .filter(|(_, decl)| decl.r#type == InputType::Secret);
+        for (secret, _) in secrets {
+            let named = format!("inputs.{secret}");
+            let used = self.scripts().flat_map(|script| &script.args).any(|arg| {
+                arg.match_indices(&named).any(|(at, _)| {
+                    !arg[at + named.len()..]
+                        .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            });
+            if used {
+                return refuse(
+                    &self.name,
+                    format!(
+                        "input {secret} is a Secret: not in Args (visible in ps), read ${} instead",
+                        script::env_name("REGENT_INPUT_", secret)
+                    ),
+                );
+            }
         }
         Ok(())
     }
@@ -589,13 +700,69 @@ Actions:
     }
 
     #[test]
+    fn documentation_is_for_people_only() {
+        let documented = "Name: x\nDescription: d\nRunbookUrl: https://wiki/x\nGuide: '**{{ no }}**'\nFrom: Host\nInputs:\n  a: { Type: String, Description: i }\nActions:\n  - Guide: careful\n    Detail: !Command { Cmd: 'true' }\n";
+        let runbook = Runbook::from_yaml(documented).unwrap();
+        assert_eq!(runbook.guide.as_deref(), Some("**{{ no }}**"));
+        assert_eq!(runbook.actions[0].guide.as_deref(), Some("careful"));
+        let plain = Runbook::from_yaml(
+            "Name: x\nFrom: Host\nInputs:\n  a: { Type: String }\nActions:\n  - Detail: !Command { Cmd: 'true' }\n",
+        )
+        .unwrap();
+        assert_ne!(runbook, plain);
+        assert_eq!(runbook.without_documentation(), plain);
+        assert!(
+            Runbook::from_yaml(&documented.replace("https://wiki/x", "javascript:alert(1)"))
+                .is_err()
+        );
+        assert!(
+            Runbook::from_yaml("Name: x\nFrom: Host\nGuide: only text\nActions: []\n").is_err()
+        );
+    }
+
+    #[test]
+    fn script_keys_are_checked() {
+        let script = |keys: &str| {
+            Runbook::from_yaml(&format!(
+                "Name: x\nFrom: Host\nInputs:\n  key: {{ Type: Secret }}\n  key_id: {{ Type: String }}\nActions:\n  - Detail: !Script {{ {keys} }}\n"
+            ))
+        };
+        for good in [
+            "Interpreter: Bash, Source: infra, Ref: v2, Entrypoint: tools/a.sh, Include: ['lib/**']",
+            "Interpreter: !Other { Program: perl }, Entrypoint: a.pl, WorkingDirectory: lib",
+            "Interpreter: Sh, Inline: 'true', Args: ['{{ inputs.key_id }}'], StopOnError: false",
+            "Interpreter: Sh, Inline: 'true', WorkingDirectory: /srv",
+        ] {
+            let runbook = script(good).unwrap();
+            let again: Runbook =
+                yaml_serde::from_str(&yaml_serde::to_string(&runbook).unwrap()).unwrap();
+            assert_eq!(again, runbook, "{good}");
+        }
+        for bad in [
+            "Interpreter: Bash, Entrypoint: ../a.sh",
+            "Interpreter: Bash, Entrypoint: a.sh, Inline: 'true'",
+            "Interpreter: Bash, Entrypoint: a.sh, Ref: v2",
+            "Interpreter: Bash, Inline: 'true', Include: ['lib/**']",
+            "Interpreter: Bash, Inline: 'true', WorkingDirectory: lib",
+            "Interpreter: !Other { Program: '' }, Inline: 'true'",
+            "Interpreter: Sh, Inline: 'true', Args: ['{{ inputs.key }}']",
+            "Interpreter: Bash, File: a.sh",
+        ] {
+            assert!(script(bad).is_err(), "{bad}");
+        }
+        let unresolved = script("Interpreter: Bash, Source: infra, Entrypoint: a.sh").unwrap();
+        assert!(!unresolved.is_resolved());
+        assert!(unresolved.clone().load_files(Path::new(".")).is_err());
+    }
+
+    #[test]
     fn script_files_are_read() {
         let dir = std::env::temp_dir().join(format!("regent-runbook-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
         std::fs::write(dir.join("scripts/fix.sh"), "echo fixed\n").unwrap();
         std::fs::write(
             dir.join("fix.yaml"),
-            "Name: fix\nFrom: Host\nActions:\n  - Detail: !Script { Interpreter: Sh, File: scripts/fix.sh }\n",
+            "Name: fix\nFrom: Host\nActions:\n  - Detail: !Script { Interpreter: Sh, Entrypoint: scripts/fix.sh }\n",
         )
         .unwrap();
         let runbook = Runbook::from_file(&dir.join("fix.yaml")).unwrap();
@@ -603,8 +770,11 @@ Actions:
         let ActionDetail::Script(script) = &runbook.actions[0].detail else {
             panic!("{runbook:?}");
         };
-        assert_eq!(script.inline.as_deref(), Some("echo fixed\n"));
-        assert_eq!(script.file, None);
+        assert_eq!(script.files["scripts/fix.sh"].text(), Some("echo fixed\n"));
+        assert!(runbook.is_resolved());
+        let sent: Runbook =
+            serde_json::from_str(&serde_json::to_string(&runbook).unwrap()).unwrap();
+        assert_eq!(sent, runbook);
     }
 }
 

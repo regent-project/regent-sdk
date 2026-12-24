@@ -44,6 +44,9 @@ async fn main() {
     };
     let announce = Runbook {
         name: "announce".to_string(),
+        description: Some("Announce a maintenance".to_string()),
+        runbook_url: None,
+        guide: None,
         from: RunFrom::Runner,
         inputs: BTreeMap::from([
             ("webhook".to_string(), input(InputType::Secret, None)),
@@ -56,15 +59,12 @@ async fn main() {
             ),
         ]),
         timeout: None,
-        actions: vec![RunbookAction::new(ActionDetail::Script(ScriptAction {
-            interpreter: Interpreter::Bash,
-            inline: Some(
-                "jq -n --arg text \"Recycling $REGENT_INPUT_POOL on $REGENT_HOST_ID\" '{text: $text}' |\n  curl -sSf -H 'Content-Type: application/json' --data-binary @- \"$REGENT_INPUT_WEBHOOK\"\n"
-                    .to_string(),
+        actions: vec![RunbookAction::new(ActionDetail::Script(
+            ScriptAction::inline(
+                Interpreter::Bash,
+                "jq -n --arg text \"Recycling $REGENT_INPUT_POOL on $REGENT_HOST_ID\" '{text: $text}' |\n  curl -sSf -H 'Content-Type: application/json' --data-binary @- \"$REGENT_INPUT_WEBHOOK\"\n",
             ),
-            file: None,
-            render: false,
-        }))],
+        ))],
     };
     announce.check().unwrap();
     managed_host.set_runbooks(vec![announce]);

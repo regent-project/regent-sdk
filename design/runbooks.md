@@ -249,7 +249,7 @@ Actions:
     ContinueOnError: true       # a hung app may make the dump fail
     Script:
       Interpreter: Pwsh         # Sh | Bash | Pwsh | PowerShell | Python | Cmd
-      File: scripts/dump.ps1    # or Inline: |
+      Entrypoint: scripts/dump.ps1   # or Inline: | (section 15)
   - Name: recycle
     IisAppPool: { Name: '{{ inputs.pool }}', Do: Recycle }
 ```
@@ -780,3 +780,47 @@ under its host's exclusive lock), so reg drops its own connection code.
 - `tests/runner_delegate.rs`: remediation and runbook task through a
   delegate (a runner copy of the task that went through serde), forged
   requests refused, inventory runs.
+
+## 15. Scripts with their files (regent-sdk 0.37.0, D66)
+
+Design: `regency/design/git-scripts.md`. `Script { Interpreter, Inline |
+Entrypoint, Source, Ref, Include, Exclude, Args, StopOnError,
+WorkingDirectory, Render }`; `File` is gone. What the code chose:
+
+- `runbook::files`: patterns (`select`, also for regency's sourcesync) and
+  `ScriptFile` (text, or base64; executable bit kept). In `Include`, hidden
+  files are only taken when the pattern writes the dot, as in a shell.
+  `ScriptAction::files` holds the content once read; `Runbook::is_resolved`.
+  `Source` is refused by `load_files`: only a control plane resolves it.
+- **Running (replaces section 12's single command):** a private directory
+  per user the run acts as (login user, root), created on first use and
+  deleted at the end; files are written there in commands below Linux's 128
+  KiB per argument, then `sh <dir>/<n>/run` sets the environment and starts
+  the interpreter. Root's scripts are in root's directory, so the login user
+  cannot change them. Cost: about three more round trips per runbook, one
+  per action.
+- The environment is no longer in the command line. Scripts run with the
+  user's own umask (it was 077).
+- **Live view:** the preparation is not shown; the command shown is the
+  script's text, or `bash tools/purge.sh --days 7`
+  (`Transport::{show_commands, describe_next_command}`).
+- **PowerShell:** the lines making a script stop come after its `param(...)`
+  block (they came first, which broke such scripts). A script made of
+  `begin` / `process` / `end` blocks needs `StopOnError: false`.
+- **Keys** are rendered one by one (the action was rendered as one JSON
+  text): a value holding `"` or `\` no longer breaks the action or adds keys
+  to it.
+- `Cmd`: arguments `cmd.exe` would interpret (`&`, `|`, `%`…) are refused.
+- Windows: files go in 2 KB chunks (`cmd` takes 8,191 characters), one
+  PowerShell start each: slow above some tens of KB. **Never run on
+  Windows**, as the rest of its runbook support.
+
+### 15.1 Documentation (user, 2026-12-24)
+
+For SREs a runbook is first a procedure for people. `Runbook` gains
+`Description`, `RunbookUrl` (http / https) and `Guide` (Markdown),
+`RunbookAction` gains `Guide`: teams with a wiki give the link, the others
+write the text next to the commands. The text belongs to an action (no
+separate entry), never runs, is not rendered with Tera, and `RegentTask`
+drops it. At least one action stays required, and nothing waits for a
+person between actions.

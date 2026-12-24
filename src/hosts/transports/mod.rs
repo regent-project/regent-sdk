@@ -207,6 +207,13 @@ pub trait Transport: Sized {
         Ok(result)
     }
 
+    /// Whether the commands that follow show in the live view (default: yes).
+    /// Off while the SDK prepares files, for instance.
+    fn show_commands(&mut self, _shown: bool) {}
+
+    /// What the live view shows for the next command, instead of its text.
+    fn describe_next_command(&mut self, _description: String) {}
+
     /// Run `line` as typed, in a pseudo-terminal of size `pty` (see
     /// [`crate::hosts::raw`]), giving its output bytes to `on_output` as they
     /// come. When `interrupt` is cancelled, Ctrl+C is written to the terminal;

@@ -984,11 +984,18 @@ impl LineSplitter<'_> {
 pub(crate) struct LiveHandler<'a, H: Transport> {
     inner: &'a mut H,
     live: Option<&'a LiveContext>,
+    shown: bool,
+    description: Option<String>,
 }
 
 impl<'a, H: Transport> LiveHandler<'a, H> {
     pub(crate) fn new(inner: &'a mut H, live: Option<&'a LiveContext>) -> Self {
-        Self { inner, live }
+        Self {
+            inner,
+            live,
+            shown: true,
+            description: None,
+        }
     }
 }
 
@@ -1012,6 +1019,14 @@ impl LiveContext {
 }
 
 impl<H: Transport> Transport for LiveHandler<'_, H> {
+    fn show_commands(&mut self, shown: bool) {
+        self.shown = shown;
+    }
+
+    fn describe_next_command(&mut self, description: String) {
+        self.description = Some(description);
+    }
+
     async fn connect(&mut self, endpoint: &str) -> Result<(), RegentError> {
         self.inner.connect(endpoint).await
     }
@@ -1039,10 +1054,12 @@ impl<H: Transport> Transport for LiveHandler<'_, H> {
         command: &str,
         r#become: &Become,
     ) -> Result<CommandResult, RegentError> {
-        let Some(live) = self.live else {
+        let Some(live) = self.live.filter(|_| self.shown) else {
             return self.inner.run_command(command, r#become).await;
         };
-        let (exec_id, redaction) = live.command_started(command).await;
+        let description = self.description.take();
+        let shown = description.as_deref().unwrap_or(command);
+        let (exec_id, redaction) = live.command_started(shown).await;
         let mut lines = LineSplitter::new(live, &redaction, exec_id);
         let result = self
             .inner
@@ -1057,10 +1074,12 @@ impl<H: Transport> Transport for LiveHandler<'_, H> {
 
     #[cfg(feature = "windows")]
     async fn run_windows_command(&mut self, command: &str) -> Result<CommandResult, RegentError> {
-        let Some(live) = self.live else {
+        let Some(live) = self.live.filter(|_| self.shown) else {
             return self.inner.run_windows_command(command).await;
         };
-        let (exec_id, redaction) = live.command_started(command).await;
+        let description = self.description.take();
+        let shown = description.as_deref().unwrap_or(command);
+        let (exec_id, redaction) = live.command_started(shown).await;
         let mut lines = LineSplitter::new(live, &redaction, exec_id);
         let result = self
             .inner
