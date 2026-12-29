@@ -59,6 +59,7 @@ use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
 use crate::state::attribute::Transport;
 use crate::state::attribute::package::PackageState;
+use crate::state::attribute::shared::query;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -98,11 +99,11 @@ pub enum PacmanDesiredState {
 impl Timeout for PacmanDesiredState {
     fn default_timeout(&self) -> Duration {
         match self {
-            Self::SystemUpgrade => Duration::from_secs(300),
+            Self::SystemUpgrade => Duration::from_secs(1800),
             Self::PackageState {
                 package: _,
                 state: _,
-            } => Duration::from_secs(60),
+            } => Duration::from_secs(600),
         }
     }
 }
@@ -196,7 +197,8 @@ impl<Handler: Transport> AssessCompliance<Handler> for PacmanDesiredState {
                 package,
                 state: desired_state,
             } => {
-                let package_is_currently_installed = is_package_installed(transport, package).await;
+                let package_is_currently_installed =
+                    is_package_installed(transport, package).await?;
 
                 match (package_is_currently_installed, desired_state) {
                     (true, PackageState::Present) => {}
@@ -291,16 +293,16 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for PacmanOperation {
             PacmanInternalOperation::Upgrade => ("pacman -Syu".to_string(), &self.r#become, None),
         };
 
-        let cmd_result = transport.run_command(cmd.as_str(), r#become).await.unwrap();
+        let cmd_result = transport.run_command(cmd.as_str(), r#become).await?;
 
         if cmd_result.return_code == 0 {
             if let Some(pkg_name) = &package_name {
                 let verification_result = match &self.operation {
                     PacmanInternalOperation::Install(_) => {
-                        is_package_installed(transport, pkg_name).await
+                        is_package_installed(transport, pkg_name).await?
                     }
                     PacmanInternalOperation::Remove(_) => {
-                        !is_package_installed(transport, pkg_name).await
+                        !is_package_installed(transport, pkg_name).await?
                     }
                     PacmanInternalOperation::Upgrade => {
                         // System-wide operation - no per-package post-verification
@@ -337,16 +339,17 @@ impl PacmanOperation {
     }
 }
 
-async fn is_package_installed<Handler: Transport>(transport: &mut Handler, package: &str) -> bool {
-    let test = transport
-        .run_command(
-            format!("LC_ALL=en_US.UTF-8 pacman -Q -i {}", package).as_str(),
-            &Become::None,
-        )
-        .await
-        .unwrap();
-
-    test.return_code == 0
+async fn is_package_installed<Handler: Transport>(
+    transport: &mut Handler,
+    package: &str,
+) -> Result<bool, RegentError> {
+    let test = query(
+        transport,
+        &format!("LC_ALL=en_US.UTF-8 pacman -Q -i {}", package),
+        &Become::None,
+    )
+    .await?;
+    Ok(test.return_code == 0)
 }
 
 #[cfg(test)]

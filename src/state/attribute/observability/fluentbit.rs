@@ -28,7 +28,7 @@
 //!
 //! Whether Fluent Bit runs is managed by the `Service` attribute (unit `fluent-bit`).
 //!
-//! **Prerequisites:** `curl` (or `wget`) and, for apt, `gpg` to install the repository key.
+//! **Prerequisites:** `curl` (or `wget`); for apt, `gnupg` is installed when `gpg` is missing.
 //!
 //! # Examples
 //!

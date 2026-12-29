@@ -58,7 +58,9 @@ use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
 use crate::state::attribute::Transport;
+use crate::state::attribute::container::container_spec::quoted_command;
 use crate::state::attribute::package::PackageState;
+use crate::state::attribute::shared::query;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -98,11 +100,11 @@ pub enum AptDesiredState {
 impl Timeout for AptDesiredState {
     fn default_timeout(&self) -> Duration {
         match self {
-            Self::SystemUpToDate => Duration::from_secs(300),
+            Self::SystemUpToDate => Duration::from_secs(1800),
             Self::PackageState {
                 package: _,
                 state: _,
-            } => Duration::from_secs(60),
+            } => Duration::from_secs(600),
         }
     }
 }
@@ -242,7 +244,8 @@ impl<Handler: Transport> AssessCompliance<Handler> for AptDesiredState {
                 package,
                 state: desired_state,
             } => {
-                let package_is_currently_installed = is_package_installed(transport, package).await;
+                let package_is_currently_installed =
+                    is_package_installed(transport, package, desired_state).await?;
 
                 match (package_is_currently_installed, desired_state) {
                     (true, PackageState::Present) => {}
@@ -383,16 +386,16 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for AptOperation {
             ),
         };
 
-        let cmd_result = transport.run_command(cmd.as_str(), r#become).await.unwrap();
+        let cmd_result = transport.run_command(cmd.as_str(), r#become).await?;
 
         if cmd_result.return_code == 0 {
             if let Some(pkg_name) = &package_name {
                 let verification_result = match &self.operation {
                     AptInternalOperation::Install(_) => {
-                        is_package_installed(transport, pkg_name).await
+                        is_package_installed(transport, pkg_name, &PackageState::Present).await?
                     }
                     AptInternalOperation::Remove(_) => {
-                        !is_package_installed(transport, pkg_name).await
+                        !is_package_installed(transport, pkg_name, &PackageState::Absent).await?
                     }
                     AptInternalOperation::Upgrade => {
                         // System-wide operation - no per-package post-verification
@@ -430,19 +433,49 @@ impl AptOperation {
     }
 }
 
-async fn is_package_installed<Handler: Transport>(transport: &mut Handler, package: &str) -> bool {
-    let test = transport
-        .run_command(format!("dpkg -s {}", package).as_str(), &Become::None)
-        .await
-        .unwrap();
+/// `dpkg -s` also exits 0 for a package removed without its configuration
+/// (`rc`) or half installed: enough for `Absent`, which purges it, not for
+/// `Present`.
+fn installed_check_command(package: &str, wanted: &PackageState) -> String {
+    match wanted {
+        PackageState::Present => format!(
+            "{} | grep -q '^.i '",
+            quoted_command(&["dpkg-query", "-W", "-f=${db:Status-Abbrev}\\n", package])
+        ),
+        PackageState::Absent => quoted_command(&["dpkg", "-s", package]),
+    }
+}
 
-    test.return_code == 0
+async fn is_package_installed<Handler: Transport>(
+    transport: &mut Handler,
+    package: &str,
+    wanted: &PackageState,
+) -> Result<bool, RegentError> {
+    let test = query(
+        transport,
+        &installed_check_command(package, wanted),
+        &Become::None,
+    )
+    .await?;
+    Ok(test.return_code == 0)
 }
 
 #[cfg(test)]
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn a_removed_package_with_its_configuration_is_not_installed() {
+        assert_eq!(
+            installed_check_command("nginx", &PackageState::Present),
+            "'dpkg-query' '-W' '-f=${db:Status-Abbrev}\\n' 'nginx' | grep -q '^.i '"
+        );
+        assert_eq!(
+            installed_check_command("nginx", &PackageState::Absent),
+            "'dpkg' '-s' 'nginx'"
+        );
+    }
 
     #[test]
     fn parsing_apt_module_block_from_yaml_str() {

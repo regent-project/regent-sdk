@@ -219,7 +219,18 @@ impl AgentRepository {
                 let key = format!("{}/key", tmp);
                 let mut outcome = download(transport, key_url, &key, r#become).await;
                 if is_success(&outcome) {
-                    let mut commands = vec![quoted_command(&["mkdir", "-p", parent(keyring)])];
+                    let mut commands = Vec::new();
+                    if *dearmor
+                        && !transport
+                            .is_this_command_available("gpg", r#become)
+                            .await
+                            .map_err(as_remediation_error)?
+                    {
+                        commands.extend(
+                            PackageFamily::Apt.install_commands(&["gnupg".to_string()], false),
+                        );
+                    }
+                    commands.push(quoted_command(&["mkdir", "-p", parent(keyring)]));
                     commands.push(if *dearmor {
                         quoted_command(&[
                             "gpg",

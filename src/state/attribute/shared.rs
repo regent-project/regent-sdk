@@ -40,7 +40,7 @@ impl PackageFamily {
         }
     }
 
-    /// Command telling (through its return code) whether a repository mentioning `url` is defined
+    /// Command listing the files defining a repository that mentions `url`
     pub(crate) fn repository_check_command(&self, url: &str) -> String {
         let mut args = vec!["grep", "-rlsF", url];
         args.extend(self.repository_locations());
@@ -662,7 +662,9 @@ pub(crate) async fn is_repository_configured<Handler: Transport>(
         r#become,
     )
     .await?;
-    Ok(result.return_code == 0 && !result.stdout.trim().is_empty())
+    // grep exits 2 when a location is missing (Debian 12+ has no
+    // /etc/apt/sources.list), even if it found the repository in another one
+    Ok(!result.stdout.trim().is_empty())
 }
 
 pub(crate) async fn unit_state<Handler: Transport>(

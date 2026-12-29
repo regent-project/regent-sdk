@@ -58,7 +58,9 @@ use crate::state::attribute::Become;
 use crate::state::attribute::Remediation;
 use crate::state::attribute::RemediationsList;
 use crate::state::attribute::Transport;
+use crate::state::attribute::container::container_spec::quoted_command;
 use crate::state::attribute::package::PackageState;
+use crate::state::attribute::shared::query;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -98,11 +100,11 @@ pub enum YumDnfDesiredState {
 impl Timeout for YumDnfDesiredState {
     fn default_timeout(&self) -> Duration {
         match self {
-            Self::SystemUpToDate => Duration::from_secs(300),
+            Self::SystemUpToDate => Duration::from_secs(1800),
             Self::PackageState {
                 package: _,
                 state: _,
-            } => Duration::from_secs(60),
+            } => Duration::from_secs(600),
         }
     }
 }
@@ -205,13 +207,8 @@ impl<Handler: Transport> AssessCompliance<Handler> for YumDnfDesiredState {
                 package,
                 state: desired_state,
             } => {
-                let package_is_currently_installed = is_package_installed(
-                    transport,
-                    &package_manager,
-                    package.clone(),
-                    r#become.clone(),
-                )
-                .await;
+                let package_is_currently_installed =
+                    is_package_installed(transport, package, desired_state).await?;
 
                 match (package_is_currently_installed, desired_state) {
                     (true, PackageState::Present) => {}
@@ -316,28 +313,16 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for YumDnfOperation {
             ),
         };
 
-        let cmd_result = transport.run_command(cmd.as_str(), r#become).await.unwrap();
+        let cmd_result = transport.run_command(cmd.as_str(), r#become).await?;
 
         if cmd_result.return_code == 0 {
             if let Some(pkg_name) = &package_name {
                 let verification_result = match &self.operation {
                     YumDnfInternalOperation::Install(_) => {
-                        is_package_installed(
-                            transport,
-                            &self.package_manager,
-                            pkg_name.clone(),
-                            self.r#become.clone(),
-                        )
-                        .await
+                        is_package_installed(transport, pkg_name, &PackageState::Present).await?
                     }
                     YumDnfInternalOperation::Remove(_) => {
-                        !is_package_installed(
-                            transport,
-                            &self.package_manager,
-                            pkg_name.clone(),
-                            self.r#become.clone(),
-                        )
-                        .await
+                        !is_package_installed(transport, pkg_name, &PackageState::Absent).await?
                     }
                     YumDnfInternalOperation::Upgrade => {
                         // System-wide operation - no per-package post-verification
@@ -379,32 +364,61 @@ impl YumDnfOperation {
     }
 }
 
+/// Asks the rpm database: `dnf list installed X` exits 0 with dnf5 when X is
+/// only available, and refreshes the repositories first. A package wanted
+/// `Present` may be named by something it provides, as for `dnf install`; one
+/// wanted `Absent` by its own name only.
+fn installed_check_command(package: &str, wanted: &PackageState) -> String {
+    if package.contains(['*', '?', '[']) {
+        return format!(
+            "test -n \"$({})\"",
+            quoted_command(&["rpm", "-qa", package])
+        );
+    }
+    let by_name = quoted_command(&["rpm", "-q", package]);
+    match wanted {
+        PackageState::Present => format!(
+            "{by_name} || {}",
+            quoted_command(&["rpm", "-q", "--whatprovides", package])
+        ),
+        PackageState::Absent => by_name,
+    }
+}
+
 async fn is_package_installed<Handler: Transport>(
     transport: &mut Handler,
-    package_manager: &RedHatFlavoredPackageManager,
-    package_name: String,
-    r#become: Become,
-) -> bool {
-    let test = transport
-        .run_command(
-            format!(
-                "{} list installed {}",
-                package_manager.command_name(),
-                package_name
-            )
-            .as_str(),
-            &r#become,
-        )
-        .await
-        .unwrap();
-
-    test.return_code == 0
+    package: &str,
+    wanted: &PackageState,
+) -> Result<bool, RegentError> {
+    let test = query(
+        transport,
+        &installed_check_command(package, wanted),
+        &Become::None,
+    )
+    .await?;
+    Ok(test.return_code == 0)
 }
 
 #[cfg(test)]
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn the_rpm_database_tells_what_is_installed() {
+        assert_eq!(
+            installed_check_command("httpd", &PackageState::Present),
+            "'rpm' '-q' 'httpd' || 'rpm' '-q' '--whatprovides' 'httpd'"
+        );
+        assert_eq!(
+            installed_check_command("httpd", &PackageState::Absent),
+            "'rpm' '-q' 'httpd'"
+        );
+        assert_eq!(
+            installed_check_command("php*", &PackageState::Absent),
+            "test -n \"$('rpm' '-qa' 'php*')\""
+        );
+    }
 
     #[test]
     fn parsing_yumdnf_module_block_from_yaml_str() {

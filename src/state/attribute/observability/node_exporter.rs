@@ -28,7 +28,7 @@
 //! `prometheus-node-exporter` package of Debian and Ubuntu listens on the same port: remove it
 //! (`Apt` attribute) when using this attribute.
 //!
-//! **Prerequisites:** `curl` (or `wget`), `tar` and access to `github.com`.
+//! **Prerequisites:** `curl` (or `wget`) and access to `github.com`; `tar` is installed when missing.
 //!
 //! # Examples
 //!
@@ -105,8 +105,8 @@ use crate::state::attribute::observability::{
     write_unit_files,
 };
 use crate::state::attribute::shared::{
-    UnitEnablement, download, is_success, make_temp_dir, query, remove_temp_dir, run_step,
-    run_steps, unit_state,
+    UnitEnablement, download, host_package_family, is_success, make_temp_dir, query,
+    remove_temp_dir, run_step, run_steps, unit_state,
 };
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
@@ -590,6 +590,23 @@ async fn install<Handler: Transport>(
     };
     let tarball = format!("{}/node_exporter.tar.gz", tmp);
     let mut outcome = download(transport, &tarball_url(version, arch), &tarball, r#become).await;
+    // minimal images (Amazon Linux 2023) have no tar
+    if is_success(&outcome)
+        && !transport
+            .is_this_command_available("tar", r#become)
+            .await
+            .map_err(as_remediation_error)?
+        && let Some(family) = host_package_family(transport, r#become)
+            .await
+            .map_err(as_remediation_error)?
+    {
+        outcome = run_steps(
+            transport,
+            &family.install_commands(&["tar".to_string()], false),
+            r#become,
+        )
+        .await;
+    }
     if is_success(&outcome) {
         outcome = run_steps(
             transport,
