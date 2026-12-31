@@ -308,7 +308,7 @@ impl Check for LineInFileDesiredState {
 
 impl Timeout for LineInFileDesiredState {
     fn default_timeout(&self) -> Duration {
-        Duration::from_secs(1)
+        Duration::from_secs(5)
     }
 }
 
@@ -971,7 +971,7 @@ impl LineInFileOperation {
 
 impl Timeout for LineInFileOperation {
     fn default_timeout(&self) -> Duration {
-        Duration::from_secs(1)
+        Duration::from_secs(5)
     }
 }
 
