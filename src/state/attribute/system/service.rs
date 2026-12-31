@@ -588,51 +588,26 @@ impl<Handler: Transport> AssessCompliance<Handler> for ServiceDesiredState {
                         }
 
                         match windows_service_is_enabled(transport, name).await {
-                            Ok(current_service_enabling) => {
-                                match (current_service_enabling, *enabled) {
-                                    (ServiceEnablingStatus::Enabled, true)
-                                    | (ServiceEnablingStatus::Disabled, false) => {}
-                                    (ServiceEnablingStatus::Enabled, false) => {
-                                        remediations.push(Remediation::Service(
-                                            ServiceOperation::from(
-                                                ServiceInternalOperation::Disable(name.clone()),
-                                                r#become.clone(),
-                                            ),
-                                        ));
-                                        remediations.push(Remediation::Service(
-                                            ServiceOperation::from(
-                                                ServiceInternalOperation::Enable(name.clone()),
-                                                r#become.clone(),
-                                            ),
-                                        ));
-                                    }
-                                    (ServiceEnablingStatus::Disabled, true) => {
-                                        remediations.push(Remediation::Service(
-                                            ServiceOperation::from(
-                                                ServiceInternalOperation::Enable(name.clone()),
-                                                r#become.clone(),
-                                            ),
-                                        ));
-                                    }
-                                    (ServiceEnablingStatus::ServiceNotFound, _desired_state) => {
-                                        return Ok(
-                                            AttributeComplianceAssessment::NonCompliantFatal(
-                                                "service not found".to_string(),
-                                            ),
-                                        );
-                                    }
-                                    (
-                                        ServiceEnablingStatus::UnsupportedCase(details),
-                                        _desired_state,
-                                    ) => {
-                                        return Ok(
-                                            AttributeComplianceAssessment::NonCompliantFatal(
-                                                details.to_string(),
-                                            ),
-                                        );
-                                    }
+                            Ok(current_service_enabling) => match current_service_enabling {
+                                ServiceEnablingStatus::Enabled => remediations.extend(
+                                    enabling_operation(name, true, *enabled, r#become)
+                                        .map(Remediation::Service),
+                                ),
+                                ServiceEnablingStatus::Disabled => remediations.extend(
+                                    enabling_operation(name, false, *enabled, r#become)
+                                        .map(Remediation::Service),
+                                ),
+                                ServiceEnablingStatus::ServiceNotFound => {
+                                    return Ok(AttributeComplianceAssessment::NonCompliantFatal(
+                                        "service not found".to_string(),
+                                    ));
                                 }
-                            }
+                                ServiceEnablingStatus::UnsupportedCase(details) => {
+                                    return Ok(AttributeComplianceAssessment::NonCompliantFatal(
+                                        details.to_string(),
+                                    ));
+                                }
+                            },
                             Err(error_details) => {
                                 return Err(RegentError::FailedTaskDryRun(format!(
                                     "Unable to check service activity : {error_details}"
@@ -700,51 +675,26 @@ impl<Handler: Transport> AssessCompliance<Handler> for ServiceDesiredState {
                         }
 
                         match service_is_enabled(transport, name).await {
-                            Ok(current_service_enabling) => {
-                                match (current_service_enabling, *enabled) {
-                                    (ServiceEnablingStatus::Enabled, true)
-                                    | (ServiceEnablingStatus::Disabled, false) => {}
-                                    (ServiceEnablingStatus::Enabled, false) => {
-                                        remediations.push(Remediation::Service(
-                                            ServiceOperation::from(
-                                                ServiceInternalOperation::Disable(name.clone()),
-                                                r#become.clone(),
-                                            ),
-                                        ));
-                                        remediations.push(Remediation::Service(
-                                            ServiceOperation::from(
-                                                ServiceInternalOperation::Enable(name.clone()),
-                                                r#become.clone(),
-                                            ),
-                                        ));
-                                    }
-                                    (ServiceEnablingStatus::Disabled, true) => {
-                                        remediations.push(Remediation::Service(
-                                            ServiceOperation::from(
-                                                ServiceInternalOperation::Enable(name.clone()),
-                                                r#become.clone(),
-                                            ),
-                                        ));
-                                    }
-                                    (ServiceEnablingStatus::ServiceNotFound, _desired_state) => {
-                                        return Ok(
-                                            AttributeComplianceAssessment::NonCompliantFatal(
-                                                "service not found".to_string(),
-                                            ),
-                                        );
-                                    }
-                                    (
-                                        ServiceEnablingStatus::UnsupportedCase(details),
-                                        _desired_state,
-                                    ) => {
-                                        return Ok(
-                                            AttributeComplianceAssessment::NonCompliantFatal(
-                                                details.to_string(),
-                                            ),
-                                        );
-                                    }
+                            Ok(current_service_enabling) => match current_service_enabling {
+                                ServiceEnablingStatus::Enabled => remediations.extend(
+                                    enabling_operation(name, true, *enabled, r#become)
+                                        .map(Remediation::Service),
+                                ),
+                                ServiceEnablingStatus::Disabled => remediations.extend(
+                                    enabling_operation(name, false, *enabled, r#become)
+                                        .map(Remediation::Service),
+                                ),
+                                ServiceEnablingStatus::ServiceNotFound => {
+                                    return Ok(AttributeComplianceAssessment::NonCompliantFatal(
+                                        "service not found".to_string(),
+                                    ));
                                 }
-                            }
+                                ServiceEnablingStatus::UnsupportedCase(details) => {
+                                    return Ok(AttributeComplianceAssessment::NonCompliantFatal(
+                                        details.to_string(),
+                                    ));
+                                }
+                            },
                             Err(error_details) => {
                                 return Err(RegentError::FailedTaskDryRun(format!(
                                     "Unable to check service activity : {error_details}"
@@ -977,6 +927,20 @@ impl<Handler: Transport> ApplyDesiredState<Handler> for ServiceOperation {
     }
 }
 
+fn enabling_operation(
+    name: &str,
+    currently_enabled: bool,
+    enabled: bool,
+    r#become: &Become,
+) -> Option<ServiceOperation> {
+    let operation = match (currently_enabled, enabled) {
+        (true, true) | (false, false) => return None,
+        (true, false) => ServiceInternalOperation::Disable(name.to_string()),
+        (false, true) => ServiceInternalOperation::Enable(name.to_string()),
+    };
+    Some(ServiceOperation::from(operation, r#become.clone()))
+}
+
 async fn service_is_active<Handler: Transport>(
     transport: &mut Handler,
     name: &str,
@@ -1164,6 +1128,24 @@ mod tests {
         assert_eq!(
             ServiceDesiredState::disabled("nginx"),
             ServiceDesiredState::enabled("nginx", false)
+        );
+    }
+
+    #[test]
+    fn enabling_takes_one_operation_at_most() {
+        let planned = |currently_enabled, enabled| {
+            enabling_operation("cron", currently_enabled, enabled, &Become::Sudo)
+        };
+        let operation = |operation| Some(ServiceOperation::from(operation, Become::Sudo));
+        assert_eq!(planned(true, true), None);
+        assert_eq!(planned(false, false), None);
+        assert_eq!(
+            planned(true, false),
+            operation(ServiceInternalOperation::Disable("cron".to_string()))
+        );
+        assert_eq!(
+            planned(false, true),
+            operation(ServiceInternalOperation::Enable("cron".to_string()))
         );
     }
 
