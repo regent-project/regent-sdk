@@ -591,15 +591,15 @@ impl Transport for Ssh2Transport {
                             ));
                         }
 
+                        // `<mode> <size> <name>`
                         let file_size: usize;
-                        if let Ok(size) = parts[0].parse() {
+                        if let Ok(size) = parts[1].parse() {
                             file_size = size;
                         } else {
                             return Err(RegentError::FailedToGetFile(
                                 "Invalid file size integer in header".to_string(),
                             ));
                         }
-                        let filename = parts[1].to_string();
 
                         // 6. Send ACK to validate the header and start the binary stream
                         if let Err(e) = channel.data(Cursor::new(&[0x00][..])).await {
