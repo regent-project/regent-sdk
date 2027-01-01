@@ -22,6 +22,7 @@
   - [Rust API](#rust-api)
   - [Live view and logs](#live-view-and-logs)
 - [Attribute Categories](#attribute-categories)
+- [Distant hosts](#distant-hosts)
 - [Checks and runbooks](#checks-and-runbooks)
 - [Use Cases](#use-cases)
 - [Task Distribution](#task-distribution)
@@ -250,6 +251,21 @@ Available attribute modules for defining desired state:
 - **[`ai`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/ai/index.html)**: AI integration (Ollama)
 - **[`observability`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/observability/index.html)**: Telemetry agents (Fluent Bit, Prometheus Node Exporter, OpenTelemetry Collector, Grafana Alloy)
 - **[`windows`](https://docs.rs/regent-sdk/latest/regent_sdk/state/attribute/windows/index.html)**: IIS application pools (`IisAppPool`) and sites (`IisSite`), Windows features (`WindowsFeature`); feature `windows`
+
+
+## Distant hosts
+
+The read-only commands of the most common attributes are sent to a host
+together, so an assessment depends little on the network's latency. Nothing to
+set up; to change its limits or turn it off, per host (inventory):
+
+```yaml
+- Id: web-01
+  Endpoint: web-01:22
+  AnswerPool: { CommandsPerScript: 200, SilenceTimeout: 30s }   # defaults; `null`: off
+```
+
+See [`hosts::pool`](https://docs.rs/regent-sdk/latest/regent_sdk/hosts/pool/index.html).
 
 
 ## Checks and runbooks

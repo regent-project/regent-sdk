@@ -24,9 +24,7 @@ use crate::hosts::live::{
     AttributeVerdict, LiveContext, LiveEvent, LiveHandler, LiveMode, LiveSink,
 };
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
-use crate::hosts::pool::{
-    AnswerPool, AnswerPoolSettings, ApplyPool, PooledAttribute, PooledTransport,
-};
+use crate::hosts::pool::{AnswerPoolSettings, PooledAttribute, PooledTransport, RunPool};
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
@@ -1317,22 +1315,6 @@ impl ManagedHost {
         result
     }
 
-    async fn fill_answer_pool(
-        &mut self,
-        attributes: &[Result<Attribute, RegentError>],
-    ) -> Option<AnswerPool> {
-        let settings = self.answer_pool.as_ref()?;
-        let commands: Vec<_> = attributes
-            .iter()
-            .flatten()
-            .flat_map(|attribute| attribute.pool_commands(&self.host_facts))
-            .collect();
-        let listed = commands.len();
-        let pool = AnswerPool::fill(&mut self.handler, commands, settings).await;
-        debug!(target: "run", listed, answered = pool.len(), "Answer pool filled");
-        Some(pool)
-    }
-
     pub(crate) async fn assess_compliance_locked(
         &mut self,
         desired_state: &DesiredState,
@@ -1361,15 +1343,10 @@ impl ManagedHost {
             .iter()
             .map(|attribute| attribute.consider_context(&self.context))
             .collect();
-        let pool = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                info!(target: "run", "Assessment cancelled");
-                emit(LiveEvent::Cancelled);
-                return Ok(ManagedHostStatus::cancelled(Vec::new()));
-            }
-            pool = self.fill_answer_pool(&rendered) => pool,
-        };
+        let mut run_pool = RunPool::new(
+            self.answer_pool.as_ref(),
+            pooled_attributes(&rendered, &self.host_facts),
+        );
 
         for (index, (attribute, rendered)) in
             desired_state.attributes.iter().zip(rendered).enumerate()
@@ -1381,13 +1358,14 @@ impl ManagedHost {
 
             // We execute the entire loop iteration inside an instrumented async block for tracing consistency
             let iteration = async {
+                let pool = run_pool.at(index, &mut self.handler).await;
+                let mut pooled = PooledTransport::new(&mut self.handler, pool);
                 emit(LiveEvent::AttributeStarted {
                     index,
                     name: attribute.name(),
                 });
-                let mut pooled = PooledTransport::new(&mut self.handler, pool.as_ref());
                 let mut handler = LiveHandler::new(&mut pooled, live);
-                match rendered {
+                let assessed = match rendered {
                     Ok(context_aware_attribute) => {
                         let assessment = assess_retrying(
                             &context_aware_attribute,
@@ -1463,7 +1441,10 @@ impl ManagedHost {
                         });
                         Err(details)
                     }
-                }
+                };
+                let outdated = pooled.is_forgotten();
+                run_pool.done(index, false, outdated);
+                assessed
             }
             .instrument(attribute_span); // <-- Captures EVERYTHING inside the async block
 
@@ -1625,21 +1606,9 @@ impl ManagedHost {
             .iter()
             .map(|attribute| attribute.consider_context(&self.context))
             .collect();
-        let mut apply_pool = ApplyPool::new(
+        let mut run_pool = RunPool::new(
             self.answer_pool.as_ref(),
-            rendered
-                .iter()
-                .map(|attribute| match attribute {
-                    Ok(attribute) => PooledAttribute {
-                        commands: attribute.pool_commands(&self.host_facts),
-                        may_change_the_host: attribute.assessment_may_change_the_host(),
-                    },
-                    Err(_) => PooledAttribute {
-                        commands: Vec::new(),
-                        may_change_the_host: false,
-                    },
-                })
-                .collect(),
+            pooled_attributes(&rendered, &self.host_facts),
         );
 
         for (index, (attribute, rendered)) in
@@ -1658,7 +1627,7 @@ impl ManagedHost {
                     cancelled = true;
                     break;
                 }
-                pool = apply_pool.at(index, &mut self.handler) => pool,
+                pool = run_pool.at(index, &mut self.handler) => pool,
             };
             let mut pooled = PooledTransport::new(&mut self.handler, pool);
 
@@ -1978,7 +1947,7 @@ impl ManagedHost {
                     check_output: _,
                 })
             );
-            apply_pool.done(index, remediated_now, outdated);
+            run_pool.done(index, remediated_now, outdated);
 
             // Process loop control and state changes outside of the tracing block context
             match iteration_result {
@@ -2319,6 +2288,25 @@ fn with_triggered(
         remediations.push(remediation);
     }
     RemediationsList::from(remediations).map(AttributeComplianceAssessment::NonCompliant)
+}
+
+fn pooled_attributes(
+    rendered: &[Result<Attribute, RegentError>],
+    host_facts: &Option<HostFacts>,
+) -> Vec<PooledAttribute> {
+    rendered
+        .iter()
+        .map(|attribute| match attribute {
+            Ok(attribute) => PooledAttribute {
+                commands: attribute.pool_commands(host_facts),
+                may_change_the_host: attribute.assessment_may_change_the_host(),
+            },
+            Err(_) => PooledAttribute {
+                commands: Vec::new(),
+                may_change_the_host: false,
+            },
+        })
+        .collect()
 }
 
 /// Assess `attribute`, again up to `Retries` times (`Delay` apart) while it

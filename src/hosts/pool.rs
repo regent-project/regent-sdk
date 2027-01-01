@@ -6,7 +6,7 @@
 //! absent from the pool: its caller runs it on the host itself.
 //!
 //! Used for `Apt`, `YumDnf`, `Pacman`, `Service`, `Template`, `LineInFile`,
-//! `User`, `Group` and `Hostname`. An Apply drops the answers as soon as
+//! `User`, `Group` and `Hostname`. The answers are dropped as soon as
 //! something may have changed the host. `AnswerPool: null` turns the pool off;
 //! its limits, per host:
 //!
@@ -229,12 +229,13 @@ impl AnswerPool {
     }
 }
 
-/// The pool of an Apply, where a remediation makes every answer doubtful.
+/// The pool of an Assess or an Apply, emptied when something may have changed
+/// the host: a remediation, a check running the user's command, a wait.
 ///
 /// Filling it again for all the attributes left, after each remediation, would
-/// make the first Apply of a host much slower. It is filled for the next one
+/// make the first Apply of a host much slower. It is then filled for the next one
 /// only, then for twice as many each time nothing changed.
-pub(crate) struct ApplyPool<'a> {
+pub(crate) struct RunPool<'a> {
     settings: Option<&'a AnswerPoolSettings>,
     attributes: Vec<PooledAttribute>,
     pool: Option<AnswerPool>,
@@ -248,7 +249,7 @@ pub(crate) struct PooledAttribute {
     pub(crate) may_change_the_host: bool,
 }
 
-impl<'a> ApplyPool<'a> {
+impl<'a> RunPool<'a> {
     pub(crate) fn new(
         settings: Option<&'a AnswerPoolSettings>,
         attributes: Vec<PooledAttribute>,
@@ -602,7 +603,7 @@ mod tests {
         );
     }
 
-    fn apply_pool(attributes: &[(&[&str], bool)]) -> ApplyPool<'static> {
+    fn run_pool(attributes: &[(&[&str], bool)]) -> RunPool<'static> {
         let attributes = attributes
             .iter()
             .map(|(commands, may_change_the_host)| PooledAttribute {
@@ -613,10 +614,10 @@ mod tests {
                 may_change_the_host: *may_change_the_host,
             })
             .collect();
-        ApplyPool::new(None, attributes)
+        RunPool::new(None, attributes)
     }
 
-    fn asked(pool: &mut ApplyPool, index: usize) -> String {
+    fn asked(pool: &mut RunPool, index: usize) -> String {
         pool.to_ask(index)
             .into_iter()
             .map(|command| command.command)
@@ -637,7 +638,7 @@ mod tests {
             &["h"],
             &["i"],
         ];
-        let mut pool = apply_pool(&commands.map(attribute));
+        let mut pool = run_pool(&commands.map(attribute));
         assert_eq!(asked(&mut pool, 0), "abcdefghi");
         pool.done(0, true, false);
         assert_eq!(asked(&mut pool, 1), "bc");
@@ -657,7 +658,7 @@ mod tests {
 
     #[test]
     fn an_apply_does_not_ask_beyond_what_may_change_the_host() {
-        let mut pool = apply_pool(&[
+        let mut pool = run_pool(&[
             (&["a"], false),
             (&[], true),
             (&["b"], true),
@@ -679,7 +680,7 @@ mod tests {
             (0, false, true, false),
             (1, false, false, false),
         ] {
-            let mut pool = apply_pool(&[(&["a"], false), (&["b"], true)]);
+            let mut pool = run_pool(&[(&["a"], false), (&["b"], true)]);
             pool.pool = Some(AnswerPool::default());
             pool.done(index, remediated, outdated);
             assert_eq!(pool.pool.is_some(), kept, "{index} {remediated} {outdated}");

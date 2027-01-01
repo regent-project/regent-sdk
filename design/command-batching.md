@@ -1,8 +1,7 @@
 # regent-sdk: grouping the commands of an assessment
 
 2026-12-31 · **approved by the user, 2027-01-01** (decisions: section 9) ·
-step 1 of section 8 is implemented, not released. Read against regent-sdk
-0.37.1.
+implemented in regent-sdk 0.38.0 (section 10). Written against 0.37.1.
 
 An assessment sends its commands to the host one at a time and waits for
 each answer. On a distant host, most of the time is spent waiting. This
@@ -248,10 +247,10 @@ host lock is taken before the script and held to the end, as today.
 **Retries** (`Retries` / `Delay`). Only the first attempt uses the pool;
 the next ones go to the host.
 
-**Age of the answers.** All answers are read at the start. In an Assess this
-is a photograph of the host, taken in less time than today. Behind a long
-`CommandCheck`, though, the later attributes are judged on answers as old as
-that check is long.
+**Age of the answers.** All answers are read at the start: a photograph of the
+host, taken in less time than today. A `CommandCheck` may be long, and its
+command may write: the pool is emptied after it, and filled again for the
+attributes that follow.
 
 **Apply.** A remediation can change what later attributes read (a package
 creates files, a service, a user). So:
@@ -265,9 +264,7 @@ creates files, a service, a user). So:
 
 Filling it again for all the attributes left would make the first Apply of a
 host, where nearly everything is remediated, read the whole host dozens of
-times. Never a stale answer. The
-same applies to a `CommandCheck`, whose command may write: empty
-the pool after it in an Apply, not in an Assess.
+times. Never a stale answer.
 
 **What changes for the host's administrator:** sudo logs one `sh -s` line
 instead of one line per command. The commands stay in Regent's run log. The
@@ -312,7 +309,7 @@ The 10-drift series matters too: it must find the same 10 items.
    **Test for each adapted attribute, compliant and drifted: the assessment
    sends nothing to the host beyond its list, and gives the same verdict
    with and without the pool.**
-3. Benchmark, compared with today's figures.
+3. **Done** (section 10). Benchmark, compared with today's figures.
 4. **Done** (section 10). The other attributes of section 4.1, then Apply, and
    on by default.
 
@@ -336,7 +333,7 @@ compliant at 180 and 250 ms.
 | 1 | Which option | C, grouped scripts, filling an answer pool (sections 3, 4) |
 | 2 | Users' own commands (`CommandCheck`) in the group | no: they may be slow or write |
 | 3 | Apply | in the same release, after Assess is proven |
-| 4 | After a `CommandCheck` in an Apply | empty the pool |
+| 4 | After a `CommandCheck` | empty the pool, in an Apply and in an Assess (first decided for an Apply only, see "Further tests") |
 | 5 | Limits | set by the user; defaults 200 commands per script, 30 s without output |
 | 6 | Sudo logs one line per script | accepted, documented |
 | 7 | Default | on, with a switch |
@@ -408,12 +405,11 @@ governor left at `schedutil`: a first look, not step 3's figures):
 
 ### Step 4 (2027-01-01)
 
-- `YumDnf` and `Pacman` adapted, tested with stand-ins only (no Fedora nor Arch
-  host in the lab).
+- `YumDnf` and `Pacman` adapted.
 - On by default, `AnswerPool: null` turns it off. An absent key is not written
   back: older SDKs still read the hosts serialized by this one.
 - An Apply renders every attribute first, like an Assess.
-- `ApplyPool` decides what to ask and when. The answers are dropped:
+- `RunPool` decides what to ask and when. The answers are dropped:
   - before an attribute's remediations, so these and the re-check read the host;
   - after a check that runs the user's commands: `CommandCheck`, and
     `ProbeCheck` or `Liveness` with a `!Command`. Nothing is asked beyond it;
@@ -436,6 +432,45 @@ governor left at `schedutil`: a first look, not step 3's figures):
 
   On the bare host, package installations take 72 to 85 s and make the
   difference; the rest takes 7.7 to 7.9 s in all four runs.
+
+### Further tests (2027-01-01)
+
+Each time, the same run with and without the pool, each on a fresh host:
+
+- Random desired states (`tests/pooled_apply.rs`), with stand-ins whose
+  installations and starts change what other attributes read: same result, live
+  view and host. 30 in the suite, 740 once. Replay or extend them with
+  `REGENT_SEEDS=5000..5100 cargo test --test pooled_apply -- --ignored`.
+- Fedora 43, Arch and Ubuntu 26.04 (`sudo-rs`) in containers, over SSH and on
+  localhost: Assess, Apply (18 to 24 changes), Assess.
+- SSHOQ with `sshoq` 0.1.3, Assess: same results (187 attributes: 4.2 s, then
+  0.6 s), same error when a file is larger than what it can receive.
+- Cancelling an Apply while the pool is filled.
+- The consumers' own tests, built against this SDK: reg, regops, regshell, and
+  regency with its integration tests. regops on the benchmark's host: compliant,
+  the 10 drifts found, fixed by its Apply, compliant again.
+
+The containers showed one difference: in an Assess, when a `CommandCheck` wrote,
+the later attributes did not see it, and the Assess could fail. An Assess now uses
+`RunPool` too, like an Apply: one more script per such check that other pooled
+attributes follow. The random states cover it (216 more, no difference).
+Cost on the benchmark's desired state (two checks in a row, so the pool is
+filled once more; medians of 5): 0.65 → 0.74 s at 1 ms, 0.81 → 0.94 s at 10 ms,
+1.69 → 2.03 s at 50 ms.
+
+### Step 3: benchmark (2027-01-01)
+
+`benchmarks/results/2027-01-01-1101`, medians of 5 runs, CPU governor at
+`performance`, before an Assess emptied the pool after a `CommandCheck` (see
+"Further tests" for the time it adds):
+
+| | With | Without | Ansible + Mitogen |
+|---|---|---|---|
+| No drift, 1 ms network | 0.7 s | 2.0 s | 13.8 s |
+| 10 drifts, 1 ms network | 0.7 s | 2.0 s | 13.8 s |
+| No drift, 10 ms network | 0.8 s | 4.5 s | 13.5 s |
+| No drift, 50 ms network | 1.7 s | 15.7 s | 15.2 s |
+| CPU time on the host (1 ms) | 0.7 s | 1.9 s | 6.6 s |
 
 ### `sudo` with a password (2027-01-01)
 
