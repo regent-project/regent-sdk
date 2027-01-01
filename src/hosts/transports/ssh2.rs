@@ -27,8 +27,8 @@ use crate::hosts::privilege::LoginKeyRef;
 use crate::hosts::raw::{INTERRUPT, PtySize, RawEnd, RawExit, TERM};
 use crate::hosts::transports::Transport;
 use crate::hosts::transports::command_availability;
-use crate::hosts::transports::final_command;
 use crate::hosts::transports::localhost::WhichUser;
+use crate::hosts::transports::{HostCommand, Preamble, host_command};
 // use crate::secrets::SecretProvider;
 use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretReference;
@@ -385,13 +385,26 @@ impl Transport for Ssh2Transport {
                 match session_handle.channel_open_session().await {
                     Ok(mut channel) => {
                         let effective_user = which_user_for_auth_method(auth_method);
-                        let final_command = final_command(command, r#become, &effective_user);
+                        let HostCommand {
+                            line,
+                            input,
+                            marker,
+                        } = host_command(command, r#become, &effective_user);
 
-                        if let Err(details) = channel.exec(true, final_command).await {
+                        if let Err(details) = channel.exec(true, line).await {
                             return Err(RegentError::FailureToRunCommand(format!("{:?}", details)));
                         }
+                        if let Some(input) = input {
+                            let sent = async {
+                                channel.data_bytes(input.into_bytes()).await?;
+                                channel.eof().await
+                            };
+                            sent.await.map_err(|e| {
+                                RegentError::FailureToRunCommand(format!("sudo password: {e:?}"))
+                            })?;
+                        }
 
-                        command_outcome(&mut channel, on_output).await
+                        command_outcome(&mut channel, Preamble::new(marker), on_output).await
                     }
                     Err(e) => Err(RegentError::FailureToEstablishConnection(e.to_string())),
                 }
@@ -505,7 +518,7 @@ impl Transport for Ssh2Transport {
                             return Err(RegentError::FailureToRunCommand(format!("{:?}", details)));
                         }
 
-                        command_outcome(&mut channel, on_output).await
+                        command_outcome(&mut channel, Preamble::new(None), on_output).await
                     }
 
                     Err(e) => Err(RegentError::FailureToEstablishConnection(e.to_string())),
@@ -913,17 +926,19 @@ async fn fetch_next_chunk(channel: &mut Channel<russh::client::Msg>) -> Result<B
 /// never a return code.
 async fn command_outcome(
     channel: &mut Channel<russh::client::Msg>,
+    mut preamble: Preamble,
     on_output: &mut (dyn FnMut(OutputStream, &[u8]) + Send),
 ) -> Result<CommandResult, RegentError> {
     let mut return_code = None;
     let mut signal = None;
-    let mut command_output = String::new();
+    let mut command_output = Vec::new();
     // the exit status may come before the last output: read until the end
     while let Some(msg) = channel.wait().await {
         match msg {
             ChannelMsg::Data { ref data } => {
-                on_output(OutputStream::Stdout, data);
-                command_output.push_str(&String::from_utf8_lossy(data));
+                let data = preamble.push(data);
+                on_output(OutputStream::Stdout, &data);
+                command_output.extend(data);
             }
             // stderr (rare: Unix commands get `2>&1`), live view only
             ChannelMsg::ExtendedData { ref data, ext: 1 } => {
@@ -939,10 +954,13 @@ async fn command_outcome(
             _ => {}
         }
     }
+    let refusal = preamble.finish();
+    on_output(OutputStream::Stdout, &refusal);
+    command_output.extend(refusal);
     match (return_code, signal) {
         (Some(return_code), _) => Ok(CommandResult {
             return_code: return_code.into(),
-            stdout: command_output,
+            stdout: String::from_utf8_lossy(&command_output).to_string(),
             stderr: String::new(),
         }),
         (None, Some(signal)) => Err(RegentError::FailureToRunCommand(format!(

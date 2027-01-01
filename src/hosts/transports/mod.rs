@@ -644,6 +644,92 @@ pub fn final_command(cmd: &str, r#become: &Become, user: &WhichUser) -> String {
     }
 }
 
+/// A command line, with what it reads on its standard input.
+pub(crate) struct HostCommand {
+    pub line: String,
+    /// Sent whole, then the input is closed.
+    pub input: Option<String>,
+    /// Printed once `sudo` has started the command (see [`Preamble`]).
+    pub marker: Option<String>,
+}
+
+/// What `sudo` runs to give `cmd` an empty input: when it needs no password, the
+/// one sent is still there to be read.
+pub(crate) fn without_input(cmd: &str) -> String {
+    format!("exec </dev/null\n{cmd}")
+}
+
+fn sudo_binary(r#become: &Become) -> Option<&'static str> {
+    match r#become {
+        Become::None => None,
+        Become::Sudo => Some("sudo"),
+        Become::SudoRs => Some("sudo-rs"),
+    }
+}
+
+/// Like [`final_command`], with the password on the standard input: neither in
+/// a command line, which every user of the host can read, nor in a file.
+pub(crate) fn host_command(cmd: &str, r#become: &Become, user: &WhichUser) -> HostCommand {
+    match (user, sudo_binary(r#become)) {
+        (WhichUser::CurrentUserWithSudoPassword(password), Some(sudo)) => {
+            let marker = format!("regent-{}", crate::task::random_key());
+            let cmd = format!("echo {marker}\n{}", without_input(cmd));
+            HostCommand {
+                line: format!("{sudo} -S sh -c {} 2>&1", shell_quote(&cmd)),
+                input: Some(format!("{password}\n")),
+                marker: Some(marker),
+            }
+        }
+        _ => HostCommand {
+            line: final_command(cmd, r#become, user),
+            input: None,
+            marker: None,
+        },
+    }
+}
+
+/// Sets aside what `sudo` prints before the command starts (prompt, lecture,
+/// warnings). If it never starts, that text says why: it is the output.
+pub(crate) struct Preamble {
+    marker: Option<Vec<u8>>,
+    held: Vec<u8>,
+}
+
+impl Preamble {
+    pub(crate) fn new(marker: Option<String>) -> Self {
+        Self {
+            marker: marker.map(|marker| format!("{marker}\n").into_bytes()),
+            held: Vec::new(),
+        }
+    }
+
+    /// The part of `bytes` that is the command's output.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let Some(marker) = &self.marker else {
+            return bytes.to_vec();
+        };
+        self.held.extend_from_slice(bytes);
+        let Some(start) = self
+            .held
+            .windows(marker.len())
+            .position(|window| window == marker)
+        else {
+            return Vec::new();
+        };
+        let output = self.held.split_off(start + marker.len());
+        self.marker = None;
+        output
+    }
+
+    /// The output of a command that never started; empty otherwise.
+    pub(crate) fn finish(self) -> Vec<u8> {
+        match self.marker {
+            Some(_) => self.held,
+            None => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -677,5 +763,50 @@ mod tests {
         };
         assert!(details.contains("sudo: interactive authentication is required"));
         assert!(details.contains("systemctl"));
+    }
+
+    fn with_password() -> WhichUser {
+        WhichUser::CurrentUserWithSudoPassword("s3cret".to_string())
+    }
+
+    #[test]
+    fn a_sudo_password_is_never_in_the_command_line() {
+        for r#become in [Become::Sudo, Become::SudoRs] {
+            let command = host_command("id", &r#become, &with_password());
+            assert!(!command.line.contains("s3cret"));
+            assert_eq!(command.input.as_deref(), Some("s3cret\n"));
+        }
+    }
+
+    #[test]
+    fn without_a_password_the_command_is_unchanged() {
+        for (r#become, user) in [
+            (Become::None, WhichUser::CurrentUser),
+            (Become::None, with_password()),
+            (Become::Sudo, WhichUser::CurrentUser),
+        ] {
+            let command = host_command("id", &r#become, &user);
+            assert_eq!(command.line, final_command("id", &r#become, &user));
+            assert!(command.input.is_none() && command.marker.is_none());
+        }
+    }
+
+    #[test]
+    fn the_preamble_is_set_aside() {
+        let output = b"lecture\nMARK\nout\xffput\n";
+        for cut in 0..output.len() {
+            let mut preamble = Preamble::new(Some("MARK".to_string()));
+            let mut kept = preamble.push(&output[..cut]);
+            kept.extend(preamble.push(&output[cut..]));
+            kept.extend(preamble.finish());
+            assert_eq!(kept, b"out\xffput\n", "{cut}");
+        }
+        let mut refused = Preamble::new(Some("MARK".to_string()));
+        assert!(
+            refused
+                .push(b"sudo: 1 incorrect password attempt\n")
+                .is_empty()
+        );
+        assert_eq!(refused.finish(), b"sudo: 1 incorrect password attempt\n");
     }
 }

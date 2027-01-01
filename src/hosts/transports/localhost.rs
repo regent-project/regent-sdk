@@ -14,6 +14,7 @@ use crate::hosts::privilege::Credentials;
 use crate::hosts::raw::{PtySize, RawEnd};
 use crate::hosts::transports::Transport;
 use crate::hosts::transports::command_availability;
+use crate::hosts::transports::without_input;
 use crate::secrets::SecretProvider;
 use std::process::Stdio;
 #[cfg(unix)]
@@ -378,7 +379,7 @@ async fn run_with_sudo(
         .arg("-S") // Read password from stdin
         .arg("sh")
         .arg("-c")
-        .arg(command)
+        .arg(without_input(command))
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
