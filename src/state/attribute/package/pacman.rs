@@ -52,6 +52,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -159,6 +160,26 @@ impl Check for PacmanDesiredState {
                 incompatible_os_kind
             ))),
         }
+    }
+}
+
+/// `SystemUpgrade` has nothing to read.
+impl PoolCommands for PacmanDesiredState {
+    fn pool_commands(&self, host_facts: &Option<HostFacts>, _become: &Become) -> Vec<PoolCommand> {
+        if let Some(facts) = host_facts
+            && self.check_host_compatibility(facts).is_err()
+        {
+            return Vec::new();
+        }
+        let mut commands = vec![PoolCommand::available("pacman", &Become::None)];
+        match self {
+            Self::SystemUpgrade => {}
+            Self::PackageState { package, state: _ } => commands.push(PoolCommand::new(
+                installed_check_command(package),
+                &Become::None,
+            )),
+        }
+        commands
     }
 }
 
@@ -339,16 +360,15 @@ impl PacmanOperation {
     }
 }
 
+fn installed_check_command(package: &str) -> String {
+    format!("LC_ALL=en_US.UTF-8 pacman -Q -i {package}")
+}
+
 async fn is_package_installed<Handler: Transport>(
     transport: &mut Handler,
     package: &str,
 ) -> Result<bool, RegentError> {
-    let test = query(
-        transport,
-        &format!("LC_ALL=en_US.UTF-8 pacman -Q -i {}", package),
-        &Become::None,
-    )
-    .await?;
+    let test = query(transport, &installed_check_command(package), &Become::None).await?;
     Ok(test.return_code == 0)
 }
 

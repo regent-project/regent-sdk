@@ -122,6 +122,11 @@ impl russh::server::Handler for Shell {
     }
 }
 
+#[allow(dead_code)] // not used by every test file
+pub async fn ssh() -> (Ssh2Transport, Shell) {
+    ssh_with_path(None).await
+}
+
 pub async fn ssh_with_path(path: Option<String>) -> (Ssh2Transport, Shell) {
     let mut config = russh::server::Config::default();
     config.keys.push(PrivateKey::from(

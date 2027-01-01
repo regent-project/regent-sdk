@@ -24,6 +24,9 @@ use crate::hosts::live::{
     AttributeVerdict, LiveContext, LiveEvent, LiveHandler, LiveMode, LiveSink,
 };
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
+use crate::hosts::pool::{
+    AnswerPool, AnswerPoolSettings, ApplyPool, PooledAttribute, PooledTransport,
+};
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
@@ -137,6 +140,22 @@ pub struct ManagedHostBuilder {
     /// settings when absent; `null` disables locking.
     #[serde(default = "default_host_lock")]
     host_lock: Option<HostLockSettings>,
+    /// Answer pool settings (see [`crate::hosts::pool`]): read-only commands
+    /// run together instead of one by one. Enabled with default settings when
+    /// absent; `null` disables it.
+    #[serde(
+        default = "default_answer_pool",
+        skip_serializing_if = "is_default_answer_pool"
+    )]
+    answer_pool: Option<AnswerPoolSettings>,
+}
+
+fn default_answer_pool() -> Option<AnswerPoolSettings> {
+    Some(AnswerPoolSettings::default())
+}
+
+fn is_default_answer_pool(answer_pool: &Option<AnswerPoolSettings>) -> bool {
+    *answer_pool == default_answer_pool()
 }
 
 fn default_host_lock() -> Option<HostLockSettings> {
@@ -166,6 +185,7 @@ impl ManagedHostBuilder {
             host_facts: None,
             host_vars: None,
             host_lock: default_host_lock(),
+            answer_pool: default_answer_pool(),
         }
     }
 
@@ -183,6 +203,16 @@ impl ManagedHostBuilder {
     /// The host lock settings (`None`: locking disabled).
     pub fn host_lock(&self) -> Option<&HostLockSettings> {
         self.host_lock.as_ref()
+    }
+
+    /// Set the answer pool settings; `None` turns it off.
+    pub fn set_answer_pool(&mut self, answer_pool: Option<AnswerPoolSettings>) {
+        self.answer_pool = answer_pool;
+    }
+
+    /// The answer pool settings (`None`: off).
+    pub fn answer_pool(&self) -> Option<&AnswerPoolSettings> {
+        self.answer_pool.as_ref()
     }
 
     /// Set the connection for this host.
@@ -266,8 +296,10 @@ impl ManagedHostBuilder {
         optional_secret_provider: Option<SecretProvidersPool>,
     ) -> Result<ManagedHost, RegentError> {
         let host_lock = self.host_lock.clone();
+        let answer_pool = self.answer_pool.clone();
         let mut managed_host = self.build_without_lock(optional_secret_provider).await?;
         managed_host.set_host_lock(host_lock);
+        managed_host.set_answer_pool(answer_pool);
         Ok(managed_host)
     }
 
@@ -588,6 +620,8 @@ pub struct ManagedHost {
     connection_state: ConnectionState,
     /// Host lock settings; `None` disables locking.
     host_lock: Option<HostLockSettings>,
+    /// Answer pool settings; `None`: every command runs on its own.
+    answer_pool: Option<AnswerPoolSettings>,
     /// Live mode (see [`crate::hosts::live`]); `None` (default): off.
     live: Option<LiveMode>,
     /// Host variables (also in `context`), for runbooks' environment.
@@ -613,6 +647,7 @@ impl Clone for ManagedHost {
             secret_providers: self.secret_providers.clone(),
             connection_state: self.connection_state.clone(),
             host_lock: self.host_lock.clone(),
+            answer_pool: self.answer_pool.clone(),
             live: self.live.clone(),
             vars: self.vars.clone(),
             runbooks: self.runbooks.clone(),
@@ -655,6 +690,7 @@ impl ManagedHost {
             secret_providers: secret_providers.clone(),
             connection_state: ConnectionState::Disconnected,
             host_lock: default_host_lock(),
+            answer_pool: default_answer_pool(),
             live: None,
             vars,
             runbooks: Vec::new(),
@@ -698,6 +734,7 @@ impl ManagedHost {
             secret_providers: secret_providers.clone(),
             connection_state: ConnectionState::Disconnected,
             host_lock: default_host_lock(),
+            answer_pool: default_answer_pool(),
             live: None,
             vars: final_vars.unwrap_or_default().into_iter().collect(),
             runbooks: Vec::new(),
@@ -717,6 +754,16 @@ impl ManagedHost {
     /// The host lock settings (`None`: locking disabled).
     pub fn host_lock(&self) -> Option<&HostLockSettings> {
         self.host_lock.as_ref()
+    }
+
+    /// Set the answer pool settings; `None` turns it off.
+    pub fn set_answer_pool(&mut self, answer_pool: Option<AnswerPoolSettings>) {
+        self.answer_pool = answer_pool;
+    }
+
+    /// The answer pool settings (`None`: off).
+    pub fn answer_pool(&self) -> Option<&AnswerPoolSettings> {
+        self.answer_pool.as_ref()
     }
 
     /// Turn the live mode on (see [`crate::hosts::live`]): runs report what they do
@@ -1270,6 +1317,22 @@ impl ManagedHost {
         result
     }
 
+    async fn fill_answer_pool(
+        &mut self,
+        attributes: &[Result<Attribute, RegentError>],
+    ) -> Option<AnswerPool> {
+        let settings = self.answer_pool.as_ref()?;
+        let commands: Vec<_> = attributes
+            .iter()
+            .flatten()
+            .flat_map(|attribute| attribute.pool_commands(&self.host_facts))
+            .collect();
+        let listed = commands.len();
+        let pool = AnswerPool::fill(&mut self.handler, commands, settings).await;
+        debug!(target: "run", listed, answered = pool.len(), "Answer pool filled");
+        Some(pool)
+    }
+
     pub(crate) async fn assess_compliance_locked(
         &mut self,
         desired_state: &DesiredState,
@@ -1293,7 +1356,24 @@ impl ManagedHost {
 
         let mut would_change: Vec<String> = Vec::new();
 
-        for (index, attribute) in desired_state.attributes.iter().enumerate() {
+        let rendered: Vec<Result<Attribute, RegentError>> = desired_state
+            .attributes
+            .iter()
+            .map(|attribute| attribute.consider_context(&self.context))
+            .collect();
+        let pool = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                info!(target: "run", "Assessment cancelled");
+                emit(LiveEvent::Cancelled);
+                return Ok(ManagedHostStatus::cancelled(Vec::new()));
+            }
+            pool = self.fill_answer_pool(&rendered) => pool,
+        };
+
+        for (index, (attribute, rendered)) in
+            desired_state.attributes.iter().zip(rendered).enumerate()
+        {
             let attribute_span = span!(Level::INFO, "attribute", attr_name = attribute.name());
             if let Some((remediation, by)) = attribute.triggered(&would_change) {
                 info!(target: "run", attr_name = attribute.name(), triggered_by = ?by, remediation = remediation.display(), "Would run at an Apply, after these changes");
@@ -1305,9 +1385,9 @@ impl ManagedHost {
                     index,
                     name: attribute.name(),
                 });
-                let mut handler = LiveHandler::new(&mut self.handler, live);
-                // Taking context into account before working on the Attribute
-                match attribute.consider_context(&self.context) {
+                let mut pooled = PooledTransport::new(&mut self.handler, pool.as_ref());
+                let mut handler = LiveHandler::new(&mut pooled, live);
+                match rendered {
                     Ok(context_aware_attribute) => {
                         let assessment = assess_retrying(
                             &context_aware_attribute,
@@ -1540,7 +1620,31 @@ impl ManagedHost {
         self.check_runbooks(desired_state)?;
         let mut history = self.remediation_history.clone();
 
-        for (index, attribute) in desired_state.attributes.iter().enumerate() {
+        let rendered: Vec<Result<Attribute, RegentError>> = desired_state
+            .attributes
+            .iter()
+            .map(|attribute| attribute.consider_context(&self.context))
+            .collect();
+        let mut apply_pool = ApplyPool::new(
+            self.answer_pool.as_ref(),
+            rendered
+                .iter()
+                .map(|attribute| match attribute {
+                    Ok(attribute) => PooledAttribute {
+                        commands: attribute.pool_commands(&self.host_facts),
+                        may_change_the_host: attribute.assessment_may_change_the_host(),
+                    },
+                    Err(_) => PooledAttribute {
+                        commands: Vec::new(),
+                        may_change_the_host: false,
+                    },
+                })
+                .collect(),
+        );
+
+        for (index, (attribute, rendered)) in
+            desired_state.attributes.iter().zip(rendered).enumerate()
+        {
             if cancel.is_cancelled() {
                 cancelled = true;
                 break;
@@ -1548,6 +1652,15 @@ impl ManagedHost {
             let changed = &changed_names;
             let history_now = &history;
             let history_key = attribute.history_key(index);
+            let pool = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    cancelled = true;
+                    break;
+                }
+                pool = apply_pool.at(index, &mut self.handler) => pool,
+            };
+            let mut pooled = PooledTransport::new(&mut self.handler, pool);
 
             let attribute_span = span!(Level::INFO, "attribute", attr_name = attribute.name());
 
@@ -1557,8 +1670,8 @@ impl ManagedHost {
                     index,
                     name: attribute.name(),
                 });
-                let mut handler = LiveHandler::new(&mut self.handler, live);
-                match attribute.consider_context(&self.context) {
+                let mut handler = LiveHandler::new(&mut pooled, live);
+                match rendered {
                     Ok(context_aware_attribute) => {
                         let timeout_duration = context_aware_attribute.timeout();
 
@@ -1624,6 +1737,7 @@ impl ManagedHost {
                                         let mut local_actions = Vec::new();
                                         let mut local_runbook = None;
 
+                                        handler.forget_answers();
                                         for remediation in remediations.iter() {
                                             // Cooperative cancellation: between actions only
                                             if cancel.is_cancelled() {
@@ -1852,6 +1966,19 @@ impl ManagedHost {
             }
             .instrument(attribute_span) // <-- Seamlessly maintains 'attribute' tracing span across everything
             .await;
+
+            let outdated = pooled.is_forgotten();
+            let remediated_now = matches!(
+                iteration_result,
+                Ok(LoopControl::Remediated {
+                    failed: _,
+                    actions: _,
+                    recheck: _,
+                    runbook: _,
+                    check_output: _,
+                })
+            );
+            apply_pool.done(index, remediated_now, outdated);
 
             // Process loop control and state changes outside of the tracing block context
             match iteration_result {
@@ -2210,6 +2337,7 @@ async fn assess_retrying<H: Transport>(
             return Some(result);
         }
         left -= 1;
+        transport.forget_answers();
         debug!(target: "run", retries_left = left, "Not compliant yet, assessing again");
         tokio::select! {
             biased;

@@ -41,6 +41,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -50,6 +51,8 @@ use crate::state::attribute::Transport;
 use crate::state::compliance::AttributeComplianceAssessment;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
+
+const HOSTNAME_COMMAND: &str = "cat /etc/hostname";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -139,6 +142,17 @@ impl Check for HostnameDesiredState {
     }
 }
 
+impl PoolCommands for HostnameDesiredState {
+    fn pool_commands(&self, host_facts: &Option<HostFacts>, _become: &Become) -> Vec<PoolCommand> {
+        if let Some(facts) = host_facts
+            && !matches!(facts.os_kind(), OsKind::Linux(_))
+        {
+            return Vec::new();
+        }
+        vec![PoolCommand::new(HOSTNAME_COMMAND, &Become::None)]
+    }
+}
+
 impl<Handler: Transport> AssessCompliance<Handler> for HostnameDesiredState {
     async fn assess_compliance(
         &self,
@@ -186,10 +200,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for HostnameDesiredState {
                 }
             },
             OsKind::Linux(_) | OsKind::MacOs(_) | OsKind::FreeBsd(_) => {
-                match transport
-                    .run_command("cat /etc/hostname", &Become::None)
-                    .await
-                {
+                match transport.run_command(HOSTNAME_COMMAND, &Become::None).await {
                     Ok(result) => {
                         if result.return_code != 0 {
                             return Err(RegentError::FailedDryRunEvaluation(

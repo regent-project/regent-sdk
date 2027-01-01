@@ -54,6 +54,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -253,6 +254,30 @@ impl Check for UserDesiredState {
                 incompatible_os_kind
             ))),
         }
+    }
+}
+
+impl PoolCommands for UserDesiredState {
+    fn pool_commands(&self, host_facts: &Option<HostFacts>, _become: &Become) -> Vec<PoolCommand> {
+        if let Some(facts) = host_facts
+            && !matches!(facts.os_kind(), OsKind::Linux(_))
+        {
+            return Vec::new();
+        }
+        let mut commands = vec![exists_command(&self.name)];
+        if let UserState::Present { details } = &self.state {
+            commands.push(passwd_entry_command(&self.name));
+            if details.group.is_some() || details.groups.is_some() {
+                commands.push(primary_group_command(&self.name));
+            }
+            if details.groups.is_some() {
+                commands.push(all_groups_command(&self.name));
+            }
+        }
+        commands
+            .into_iter()
+            .map(|command| PoolCommand::new(command, &Become::None))
+            .collect()
     }
 }
 
@@ -793,12 +818,28 @@ struct PasswdEntry {
     shell: String,
 }
 
+fn exists_command(username: &str) -> String {
+    format!("id {username}")
+}
+
+fn passwd_entry_command(username: &str) -> String {
+    format!("getent passwd {username}")
+}
+
+fn primary_group_command(username: &str) -> String {
+    format!("id -gn {username}")
+}
+
+fn all_groups_command(username: &str) -> String {
+    format!("id -Gn {username}")
+}
+
 async fn user_exists<Handler: Transport>(
     transport: &mut Handler,
     username: &str,
 ) -> Result<bool, String> {
     match transport
-        .run_command(&format!("id {}", username), &Become::None)
+        .run_command(&exists_command(username), &Become::None)
         .await
     {
         Ok(result) => Ok(result.return_code == 0),
@@ -839,7 +880,7 @@ async fn get_passwd_entry<Handler: Transport>(
     username: &str,
 ) -> Result<PasswdEntry, String> {
     match transport
-        .run_command(&format!("getent passwd {}", username), &Become::None)
+        .run_command(&passwd_entry_command(username), &Become::None)
         .await
     {
         Ok(result) => {
@@ -876,7 +917,7 @@ async fn get_primary_group<Handler: Transport>(
     username: &str,
 ) -> Result<String, String> {
     match transport
-        .run_command(&format!("id -gn {}", username), &Become::None)
+        .run_command(&primary_group_command(username), &Become::None)
         .await
     {
         Ok(result) => {
@@ -899,7 +940,7 @@ async fn get_supplementary_groups<Handler: Transport>(
     let primary_group = get_primary_group(transport, username).await?;
 
     match transport
-        .run_command(&format!("id -Gn {}", username), &Become::None)
+        .run_command(&all_groups_command(username), &Become::None)
         .await
     {
         Ok(result) => {

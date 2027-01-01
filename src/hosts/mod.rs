@@ -4,6 +4,7 @@ pub mod inventory;
 pub mod live;
 pub mod lock;
 pub mod managed_host;
+pub mod pool;
 pub mod privilege;
 pub mod raw;
 pub mod transports;

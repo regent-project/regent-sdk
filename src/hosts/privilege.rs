@@ -32,7 +32,7 @@ use crate::secrets::SecretReference;
 /// // Execute with sudo-rs
 /// let privilege = Become::SudoRs;
 /// ```
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Become {
     /// Run command as the current authenticated user (no privilege escalation).

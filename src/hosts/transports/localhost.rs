@@ -8,25 +8,26 @@ use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
 use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
+use crate::hosts::pool::ScriptEnd;
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 #[cfg(unix)]
 use crate::hosts::raw::{PtySize, RawEnd};
 use crate::hosts::transports::Transport;
+use crate::hosts::transports::availability_command;
 use crate::hosts::transports::command_availability;
-use crate::hosts::transports::without_input;
+use crate::hosts::transports::{HostScript, LoginState, host_script, without_input};
 use crate::secrets::SecretProvider;
 use std::process::Stdio;
-#[cfg(unix)]
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 #[cfg(unix)]
 use tokio_util::sync::CancellationToken;
 
-use crate::hosts::transports::shell_quote;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tokio::process::{Child, Command};
+use tokio::time::timeout;
 // use std::process::Command;
 
 /// Handler for executing operations on the local machine.
@@ -101,7 +102,7 @@ impl Transport for LocalTransport {
         command: &str,
         r#become: &Become,
     ) -> Result<bool, RegentError> {
-        let check_cmd_content = format!("command -v {}", shell_quote(command));
+        let check_cmd_content = availability_command(command);
 
         let check_cmd_result = self
             .run_command(check_cmd_content.as_str(), &Become::None)
@@ -196,6 +197,89 @@ impl Transport for LocalTransport {
             .await
             .map(RawEnd::with_terminal)
             .map_err(|e| RegentError::FailureToRunCommand(format!("raw command: {e}")))
+    }
+
+    async fn run_script(
+        &mut self,
+        script: &str,
+        r#become: &Become,
+        silence_timeout: Duration,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<ScriptEnd, RegentError> {
+        // As `run_command` does: without `Become`, always the current user
+        let user = match (r#become, &self.user) {
+            (Become::None, _) => WhichUser::CurrentUser,
+            (_, WhichUser::UsernamePassword(credentials)) => {
+                WhichUser::CurrentUserWithSudoPassword(credentials.password().to_string())
+            }
+            (_, user) => user.clone(),
+        };
+        let Some(HostScript {
+            line,
+            script,
+            login,
+        }) = host_script(script, r#become, &user)
+        else {
+            return Ok(ScriptEnd::Unsupported);
+        };
+        let failed = |e: std::io::Error| RegentError::FailureToRunCommand(e.to_string());
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(line)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(failed)?;
+        let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else {
+            return Err(RegentError::InternalLogicError(
+                "the script's pipes are missing".to_string(),
+            ));
+        };
+
+        let mut buffer = vec![0u8; 8192];
+        if let Some(mut login) = login {
+            // A `sudo` that already ended says why in its exit code
+            let _ = input.write_all(login.password.as_bytes()).await;
+            loop {
+                let Ok(read) = timeout(silence_timeout, output.read(&mut buffer)).await else {
+                    return Ok(ScriptEnd::Silent);
+                };
+                match read.map_err(failed)? {
+                    0 => break,
+                    n => match login.push(&buffer[..n]) {
+                        LoginState::Waiting => {}
+                        LoginState::Started => break,
+                        LoginState::Refused => return Ok(ScriptEnd::Refused),
+                    },
+                }
+            }
+        }
+
+        // Written while the output is read: each side could wait for the other
+        let send = input.write_all(script.as_bytes());
+        tokio::pin!(send);
+        let mut sent = false;
+        loop {
+            tokio::select! {
+                // A shell that did not start (sudo refused) says so in its output
+                _ = &mut send, if !sent => sent = true,
+                read = timeout(silence_timeout, output.read(&mut buffer)) => match read {
+                    Err(_elapsed) => return Ok(ScriptEnd::Silent),
+                    Ok(read) => match read.map_err(failed)? {
+                        0 => break,
+                        n => on_output(&buffer[..n]),
+                    },
+                },
+            }
+        }
+        match child.wait().await.map_err(failed)?.code() {
+            Some(code) => Ok(ScriptEnd::Exited(code.into())),
+            None => Err(RegentError::FailureToRunCommand(
+                "the script was killed by a signal".to_string(),
+            )),
+        }
     }
 
     #[cfg(feature = "windows")]

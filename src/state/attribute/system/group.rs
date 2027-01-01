@@ -41,6 +41,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -159,6 +160,20 @@ fn is_windows(host_facts: &Option<HostFacts>) -> bool {
     }
     let _ = host_facts;
     false
+}
+
+impl PoolCommands for GroupDesiredState {
+    fn pool_commands(&self, host_facts: &Option<HostFacts>, _become: &Become) -> Vec<PoolCommand> {
+        if let Some(facts) = host_facts
+            && !matches!(facts.os_kind(), OsKind::Linux(_))
+        {
+            return Vec::new();
+        }
+        vec![PoolCommand::new(
+            group_entry_command(&self.name),
+            &Become::None,
+        )]
+    }
 }
 
 impl<Handler: Transport> AssessCompliance<Handler> for GroupDesiredState {
@@ -478,12 +493,16 @@ struct Group {
     members: Vec<String>,
 }
 
+fn group_entry_command(groupname: &str) -> String {
+    format!("getent group {groupname}")
+}
+
 async fn get_group_info<Handler: Transport>(
     transport: &mut Handler,
     groupname: &str,
 ) -> Result<Option<Group>, String> {
     match transport
-        .run_command(&format!("getent group {}", groupname), &Become::None)
+        .run_command(&group_entry_command(groupname), &Become::None)
         .await
     {
         Ok(result) => {

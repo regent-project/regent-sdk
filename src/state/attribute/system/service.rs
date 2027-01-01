@@ -115,6 +115,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, InitSystem, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -463,6 +464,32 @@ impl Check for ServiceDesiredState {
                 incompatible_os_kind
             ))),
         }
+    }
+}
+
+/// `Liveness` probes the service as it is when its turn comes: not pooled.
+impl PoolCommands for ServiceDesiredState {
+    fn pool_commands(&self, host_facts: &Option<HostFacts>, r#become: &Become) -> Vec<PoolCommand> {
+        if let Some(facts) = host_facts
+            && (self.check_host_compatibility(facts).is_err()
+                || !matches!(facts.os_kind(), OsKind::Linux(_)))
+        {
+            return Vec::new();
+        }
+        let ServiceDesiredState::State {
+            name,
+            state,
+            enabled: _,
+            restart_on: _,
+            reload_on: _,
+            liveness: _,
+        } = self;
+        let mut commands = vec![PoolCommand::available("systemctl", r#become)];
+        if state.is_some() {
+            commands.push(PoolCommand::new(is_active_command(name), &Become::None));
+        }
+        commands.push(PoolCommand::new(is_enabled_command(name), &Become::None));
+        commands
     }
 }
 
@@ -941,12 +968,20 @@ fn enabling_operation(
     Some(ServiceOperation::from(operation, r#become.clone()))
 }
 
+fn is_active_command(name: &str) -> String {
+    format!("systemctl is-active {name}")
+}
+
+fn is_enabled_command(name: &str) -> String {
+    format!("systemctl is-enabled {name}")
+}
+
 async fn service_is_active<Handler: Transport>(
     transport: &mut Handler,
     name: &str,
 ) -> Result<ServiceActivityStatus, String> {
     match transport
-        .run_command(&format!("systemctl is-active {}", name), &Become::None)
+        .run_command(&is_active_command(name), &Become::None)
         .await
     {
         Ok(r) => match r.return_code {
@@ -964,7 +999,7 @@ async fn service_is_enabled<Handler: Transport>(
     name: &str,
 ) -> Result<ServiceEnablingStatus, String> {
     match transport
-        .run_command(&format!("systemctl is-enabled {}", name), &Become::None)
+        .run_command(&is_enabled_command(name), &Become::None)
         .await
     {
         Ok(r) => match r.return_code {

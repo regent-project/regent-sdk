@@ -18,6 +18,7 @@ use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
 use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
+use crate::hosts::pool::ScriptEnd;
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::raw::{PtySize, RawEnd};
@@ -214,6 +215,10 @@ pub trait Transport: Sized {
     /// What the live view shows for the next command, instead of its text.
     fn describe_next_command(&mut self, _description: String) {}
 
+    /// From now on, run every command on the host, even one the answer pool
+    /// (see [`crate::hosts::pool`]) has an answer to.
+    fn forget_answers(&mut self) {}
+
     /// Run `line` as typed, in a pseudo-terminal of size `pty` (see
     /// [`crate::hosts::raw`]), giving its output bytes to `on_output` as they
     /// come. When `interrupt` is cancelled, Ctrl+C is written to the terminal;
@@ -229,6 +234,19 @@ pub trait Transport: Sized {
         Err(RegentError::FailureToRunCommand(
             "raw commands are not supported by this transport".to_string(),
         ))
+    }
+
+    /// Run a POSIX shell `script`, sent on the shell's standard input, giving
+    /// its output (stderr included) to `on_output` as it comes. The script must
+    /// end with `exit`. It is abandoned after `silence_timeout` without output.
+    async fn run_script(
+        &mut self,
+        _script: &str,
+        _become: &Become,
+        _silence_timeout: Duration,
+        _on_output: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<ScriptEnd, RegentError> {
+        Ok(ScriptEnd::Unsupported)
     }
 
     /// Execute a Windows command on the host.
@@ -461,6 +479,32 @@ impl Transport for Handler {
         }
     }
 
+    async fn run_script(
+        &mut self,
+        script: &str,
+        r#become: &Become,
+        silence_timeout: Duration,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<ScriptEnd, RegentError> {
+        match self {
+            Handler::LocalHost(handler) => {
+                handler
+                    .run_script(script, r#become, silence_timeout, on_output)
+                    .await
+            }
+            Handler::Ssh2(handler) => {
+                handler
+                    .run_script(script, r#become, silence_timeout, on_output)
+                    .await
+            }
+            Handler::Sshoq(handler) => {
+                handler
+                    .run_script(script, r#become, silence_timeout, on_output)
+                    .await
+            }
+        }
+    }
+
     #[cfg(feature = "windows")]
     async fn run_windows_command(&mut self, command: &str) -> Result<CommandResult, RegentError> {
         match self {
@@ -582,7 +626,11 @@ unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR && \
     format!("sh -c {} 2>&1", shell_quote(&inner))
 }
 
-/// Reads the result of `command -v <command>`: missing when it fails silently;
+pub(crate) fn availability_command(command: &str) -> String {
+    format!("command -v {}", shell_quote(command))
+}
+
+/// Reads the result of [`availability_command`]: missing when it fails silently;
 /// any message means the check itself could not run (e.g. sudo refused), which
 /// must not be reported as a missing command.
 pub(crate) fn command_availability(
@@ -688,6 +736,80 @@ pub(crate) fn host_command(cmd: &str, r#become: &Become, user: &WhichUser) -> Ho
     }
 }
 
+/// A command line reading a script on its standard input.
+pub(crate) struct HostScript {
+    pub line: String,
+    pub script: String,
+    /// To go through before sending the script.
+    pub login: Option<SudoLogin>,
+}
+
+/// The wait between the password and the script: `sudo-rs` reads its input in
+/// blocks, so a script sent right behind the password would be lost with it.
+pub(crate) struct SudoLogin {
+    /// Sent first; the input stays open.
+    pub password: String,
+    marker: String,
+    prompt: String,
+    output: Vec<u8>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum LoginState {
+    Waiting,
+    Started,
+    /// Asked again: `sudo` would wait for another password.
+    Refused,
+}
+
+impl SudoLogin {
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> LoginState {
+        self.output.extend_from_slice(bytes);
+        let output = String::from_utf8_lossy(&self.output);
+        if output.contains(&format!("{}\n", self.marker)) {
+            LoginState::Started
+        } else if output.matches(&self.prompt).count() > 1 {
+            LoginState::Refused
+        } else {
+            LoginState::Waiting
+        }
+    }
+}
+
+/// `None` when the standard input is taken by a password (`su`).
+pub(crate) fn host_script(script: &str, r#become: &Become, user: &WhichUser) -> Option<HostScript> {
+    match (user, sudo_binary(r#become)) {
+        (WhichUser::UsernamePassword(_), _) => None,
+        (WhichUser::CurrentUserWithSudoPassword(password), Some(sudo)) => {
+            let marker = format!("regent-{}", crate::task::random_key());
+            let prompt = format!("{marker}?");
+            // The password is still there when `sudo` needed none: skipped, not run
+            let start = format!(
+                "m={marker}; echo $m; while IFS= read -r l; do [ \"$l\" = $m ] && exec sh -s; done; exit 1"
+            );
+            Some(HostScript {
+                line: format!(
+                    "{sudo} -S -p {} sh -c {} 2>&1",
+                    shell_quote(&prompt),
+                    shell_quote(&start)
+                ),
+                script: format!("{marker}\n{script}"),
+                login: Some(SudoLogin {
+                    password: format!("{password}\n"),
+                    marker,
+                    prompt,
+                    output: Vec::new(),
+                }),
+            })
+        }
+        _ => Some(HostScript {
+            line: final_command("sh -s", r#become, user),
+            script: script.to_string(),
+            login: None,
+        }),
+    }
+}
+
 /// Sets aside what `sudo` prints before the command starts (prompt, lecture,
 /// warnings). If it never starts, that text says why: it is the output.
 pub(crate) struct Preamble {
@@ -775,6 +897,9 @@ mod tests {
             let command = host_command("id", &r#become, &with_password());
             assert!(!command.line.contains("s3cret"));
             assert_eq!(command.input.as_deref(), Some("s3cret\n"));
+            let script = host_script("exit 0\n", &r#become, &with_password()).unwrap();
+            assert!(!script.line.contains("s3cret") && !script.script.contains("s3cret"));
+            assert_eq!(script.login.unwrap().password, "s3cret\n");
         }
     }
 
@@ -808,5 +933,28 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(refused.finish(), b"sudo: 1 incorrect password attempt\n");
+    }
+
+    #[test]
+    fn a_script_waits_for_sudo() {
+        let login = || {
+            host_script("exit 0\n", &Become::Sudo, &with_password())
+                .unwrap()
+                .login
+                .unwrap()
+        };
+        let mut accepted = login();
+        let (prompt, marker) = (accepted.prompt.clone(), format!("{}\n", accepted.marker));
+        assert_eq!(accepted.push(b"lecture\n"), LoginState::Waiting);
+        assert_eq!(accepted.push(prompt.as_bytes()), LoginState::Waiting);
+        let (first, last) = marker.split_at(9);
+        assert_eq!(accepted.push(first.as_bytes()), LoginState::Waiting);
+        assert_eq!(accepted.push(last.as_bytes()), LoginState::Started);
+
+        let mut refused = login();
+        let prompt = refused.prompt.clone();
+        assert_eq!(refused.push(prompt.as_bytes()), LoginState::Waiting);
+        assert_eq!(refused.push(b"Sorry, try again.\n"), LoginState::Waiting);
+        assert_eq!(refused.push(prompt.as_bytes()), LoginState::Refused);
     }
 }

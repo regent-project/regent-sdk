@@ -143,6 +143,10 @@ impl Liveness {
         }
     }
 
+    pub(crate) fn runs_commands(&self) -> bool {
+        self.as_group().runs_commands()
+    }
+
     pub fn check(&self) -> Result<(), RegentError> {
         self.as_group().check_as(LIVENESS)
     }

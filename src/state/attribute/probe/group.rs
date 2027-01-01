@@ -134,6 +134,14 @@ impl ProbeGroup {
             .try_for_each(|probe| probe.check_host_compatibility(host_facts))
     }
 
+    /// Whether it runs commands of the user, which may change the host.
+    pub(crate) fn runs_commands(&self) -> bool {
+        [&self.any_of, &self.all_of, &self.of]
+            .into_iter()
+            .flatten()
+            .any(|probe| matches!(probe, Probe::Command(_)))
+    }
+
     /// The longest a probing may take, for the attribute's own timeout.
     pub fn longest_wait(&self) -> Duration {
         match self.group("") {

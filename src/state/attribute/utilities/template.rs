@@ -75,6 +75,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -194,6 +195,31 @@ impl Check for TemplateDesiredState {
     }
 }
 
+fn exists_command(destination: &str) -> String {
+    format!("test -f {destination}")
+}
+
+/// In the answer pool, it runs whether the file exists or not: without the test,
+/// reading a device would never end.
+fn read_command(destination: &str) -> String {
+    format!("test -f {destination} && cat {destination}")
+}
+
+impl PoolCommands for TemplateDesiredState {
+    fn pool_commands(&self, host_facts: &Option<HostFacts>, r#become: &Become) -> Vec<PoolCommand> {
+        if let Some(facts) = host_facts
+            && !matches!(facts.os_kind(), OsKind::Linux(_))
+        {
+            return Vec::new();
+        }
+        let destination = self.destination.to_string_lossy();
+        vec![
+            PoolCommand::new(exists_command(&destination), r#become),
+            PoolCommand::new(read_command(&destination), r#become),
+        ]
+    }
+}
+
 impl<Handler: Transport> AssessCompliance<Handler> for TemplateDesiredState {
     async fn assess_compliance(
         &self,
@@ -244,7 +270,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for TemplateDesiredState {
 
         // Check whether the destination file already exists on the host.
         let file_exists = transport
-            .run_command(&format!("test -f {}", destination), r#become)
+            .run_command(&exists_command(&destination), r#become)
             .await
             .map_err(|details| {
                 RegentError::FailedDryRunEvaluation(format!(
@@ -268,7 +294,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for TemplateDesiredState {
         }
 
         let current_content = transport
-            .run_command(&format!("cat {}", destination), r#become)
+            .run_command(&read_command(&destination), r#become)
             .await
             .map_err(|details| {
                 RegentError::FailedDryRunEvaluation(format!(

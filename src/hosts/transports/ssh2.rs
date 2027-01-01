@@ -11,6 +11,7 @@ use serde::Serialize;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
 use tokio::time::{Duration, timeout};
 use tokio_util::sync::CancellationToken;
 #[allow(unused)]
@@ -20,17 +21,20 @@ use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
 use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{self, HostLock, HostLockMode, HostLockSettings, RemoteLockProgress};
+use crate::hosts::pool::ScriptEnd;
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
 use crate::hosts::raw::{INTERRUPT, PtySize, RawEnd, RawExit, TERM};
 use crate::hosts::transports::Transport;
+use crate::hosts::transports::availability_command;
 use crate::hosts::transports::command_availability;
 use crate::hosts::transports::localhost::WhichUser;
-use crate::hosts::transports::{HostCommand, Preamble, host_command};
+use crate::hosts::transports::{
+    HostCommand, HostScript, LoginState, Preamble, host_command, host_script,
+};
 // use crate::secrets::SecretProvider;
-use crate::hosts::transports::shell_quote;
 use crate::secrets::SecretReference;
 
 // #[derive(Clone)]
@@ -353,7 +357,7 @@ impl Transport for Ssh2Transport {
         command: &str,
         r#become: &Become,
     ) -> Result<bool, RegentError> {
-        let check_cmd_content = format!("command -v {}", shell_quote(command));
+        let check_cmd_content = availability_command(command);
         let check_cmd_result = self.run_command(check_cmd_content.as_str(), r#become).await;
 
         match check_cmd_result {
@@ -491,6 +495,93 @@ impl Transport for Ssh2Transport {
             exit,
             terminal_refused,
         })
+    }
+
+    async fn run_script(
+        &mut self,
+        script: &str,
+        r#become: &Become,
+        silence_timeout: Duration,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<ScriptEnd, RegentError> {
+        let Ssh2Transport::Connected(auth_method, _, session_handle) = self else {
+            return Err(RegentError::NotConnectedToHost);
+        };
+        let user = which_user_for_auth_method(auth_method);
+        let Some(HostScript {
+            line,
+            script,
+            login,
+        }) = host_script(script, r#become, &user)
+        else {
+            return Ok(ScriptEnd::Unsupported);
+        };
+        let mut channel = session_handle
+            .channel_open_session()
+            .await
+            .map_err(|e| RegentError::FailureToEstablishConnection(e.to_string()))?;
+        channel
+            .exec(true, line)
+            .await
+            .map_err(|e| RegentError::FailureToRunCommand(format!("{e:?}")))?;
+
+        let lost = || {
+            RegentError::ProblemWithHostConnection(
+                "the connection ended before the script exited".to_string(),
+            )
+        };
+        if let Some(mut login) = login {
+            channel
+                .data_bytes(login.password.clone().into_bytes())
+                .await
+                .map_err(|e| RegentError::FailureToRunCommand(format!("sudo password: {e:?}")))?;
+            loop {
+                let end = match timeout(silence_timeout, channel.wait()).await {
+                    Err(_elapsed) => ScriptEnd::Silent,
+                    Ok(None) => return Err(lost()),
+                    Ok(Some(ChannelMsg::ExitStatus { exit_status })) => {
+                        ScriptEnd::Exited(exit_status.into())
+                    }
+                    Ok(Some(ChannelMsg::Data { data })) => match login.push(&data) {
+                        LoginState::Waiting => continue,
+                        LoginState::Started => break,
+                        LoginState::Refused => ScriptEnd::Refused,
+                    },
+                    Ok(Some(_)) => continue,
+                };
+                let _ = channel.close().await;
+                return Ok(end);
+            }
+        }
+
+        // Written while the output is read: each side could wait for the other
+        let mut input = channel.make_writer();
+        let send = input.write_all(script.as_bytes());
+        tokio::pin!(send);
+        let mut sent = false;
+        let mut exit_code = None;
+        loop {
+            tokio::select! {
+                // A shell that did not start (sudo refused) says so in its output
+                _ = &mut send, if !sent => sent = true,
+                msg = timeout(silence_timeout, channel.wait()) => match msg {
+                    Err(_elapsed) => {
+                        let _ = channel.close().await;
+                        return Ok(ScriptEnd::Silent);
+                    }
+                    Ok(None) => break,
+                    Ok(Some(ChannelMsg::Data { data })) => on_output(&data),
+                    Ok(Some(ChannelMsg::ExitStatus { exit_status })) => {
+                        exit_code = Some(exit_status)
+                    }
+                    Ok(Some(_)) => {}
+                },
+            }
+        }
+        match exit_code {
+            Some(code) => Ok(ScriptEnd::Exited(code.into())),
+            None => Err(lost()),
+        }
     }
 
     #[cfg(feature = "windows")]

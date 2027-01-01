@@ -29,16 +29,19 @@ use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
 use crate::hosts::live::OutputStream;
 use crate::hosts::lock::{self, HostLock, HostLockMode, HostLockSettings, RemoteLockProgress};
+use crate::hosts::pool::ScriptEnd;
 use crate::hosts::privilege::Become;
 use crate::hosts::privilege::Credentials;
 use crate::hosts::privilege::LoginKey;
 use crate::hosts::privilege::LoginKeyRef;
 use crate::hosts::raw::{INTERRUPT, PtySize, RawEnd, RawExit, TERM};
 use crate::hosts::transports::Transport;
+use crate::hosts::transports::availability_command;
 use crate::hosts::transports::command_availability;
 use crate::hosts::transports::final_command;
 use crate::hosts::transports::localhost::WhichUser;
 use crate::hosts::transports::shell_quote;
+use crate::hosts::transports::{HostScript, LoginState, host_script};
 use crate::secrets::SecretReference;
 
 /// Default SSHOQ server port (QUIC/HTTP3 over TLS).
@@ -430,7 +433,7 @@ impl Transport for SshoqTransport {
         command: &str,
         r#become: &Become,
     ) -> Result<bool, RegentError> {
-        let check_cmd_content = format!("command -v {}", shell_quote(command));
+        let check_cmd_content = availability_command(command);
         let check_cmd_result = self.run_command(check_cmd_content.as_str(), r#become).await;
 
         match check_cmd_result {
@@ -536,6 +539,92 @@ impl Transport for SshoqTransport {
         }
         // SSH3 servers do not answer the pty request: a refusal is unknown
         Ok(RawEnd::with_terminal(exit))
+    }
+
+    async fn run_script(
+        &mut self,
+        script: &str,
+        r#become: &Become,
+        silence_timeout: Duration,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<ScriptEnd, RegentError> {
+        let SshoqTransport::Connected(params, client) = self else {
+            return Err(RegentError::NotConnectedToHost);
+        };
+        let user = which_user_for_auth_method(&params.auth_method);
+        let Some(HostScript {
+            line,
+            script,
+            login,
+        }) = host_script(script, r#become, &user)
+        else {
+            return Ok(ScriptEnd::Unsupported);
+        };
+        let failed = |e| RegentError::FailureToRunCommand(format!("SSHOQ script failed: {e:?}"));
+        let session = client.open_session().await.map_err(failed)?;
+        session.exec(&line).await.map_err(failed)?;
+        let lost = || {
+            RegentError::ProblemWithHostConnection(
+                "the session ended before the script exited".to_string(),
+            )
+        };
+
+        if let Some(mut login) = login {
+            session
+                .write_stdin(login.password.as_bytes())
+                .await
+                .map_err(failed)?;
+            loop {
+                let Ok(event) = timeout(silence_timeout, session.next_event()).await else {
+                    return Ok(ScriptEnd::Silent);
+                };
+                match event.map_err(failed)? {
+                    Some(SessionEvent::Data(data) | SessionEvent::Stderr(data)) => {
+                        match login.push(&data) {
+                            LoginState::Waiting => {}
+                            LoginState::Started => break,
+                            LoginState::Refused => return Ok(ScriptEnd::Refused),
+                        }
+                    }
+                    Some(SessionEvent::ExitStatus(status)) => {
+                        return Ok(ScriptEnd::Exited(status.status_code as i64));
+                    }
+                    Some(SessionEvent::Request(_)) => {}
+                    Some(SessionEvent::ExitSignal(_)) | None => return Err(lost()),
+                }
+            }
+        }
+
+        let read = async {
+            loop {
+                let Ok(event) = timeout(silence_timeout, session.next_event()).await else {
+                    // Dropped, not closed: closing a session ends the whole connection
+                    return Ok(ScriptEnd::Silent);
+                };
+                match event.map_err(failed)? {
+                    Some(SessionEvent::Data(data) | SessionEvent::Stderr(data)) => on_output(&data),
+                    Some(SessionEvent::ExitStatus(status)) => {
+                        return Ok(ScriptEnd::Exited(status.status_code as i64));
+                    }
+                    Some(SessionEvent::Request(_)) => {}
+                    Some(SessionEvent::ExitSignal(_)) | None => {
+                        return Err(lost());
+                    }
+                }
+            }
+        };
+        // Written while the output is read: each side could wait for the other.
+        // `read` is one future to the end: `next_event` loses data when dropped
+        let send = session.write_stdin(script.as_bytes());
+        tokio::pin!(read, send);
+        let mut sent = false;
+        loop {
+            tokio::select! {
+                end = &mut read => return end,
+                // A shell that did not start (sudo refused) says so in its output
+                _ = &mut send, if !sent => sent = true,
+            }
+        }
     }
 
     #[cfg(feature = "windows")]

@@ -53,6 +53,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::HostFacts;
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::hosts::transports::shell_quote;
 use crate::secrets::{SecretProvidersPool, SecretReference};
 use crate::state::Check;
@@ -126,6 +127,18 @@ pub enum LinePosition {
     InsertAfter(String),
     /// Insert the line before the last line matching this regex, or before "BOF". Mutually exclusive with InsertAfter.
     InsertBefore(String),
+}
+
+impl LinePosition {
+    /// The regex to look for in the file; `None`: its top or its bottom.
+    fn pattern(&self) -> Option<&str> {
+        match self {
+            LinePosition::InsertAfter(pattern) => {
+                Some(pattern.as_str()).filter(|p| !["BOF", "EOF", ""].contains(p))
+            }
+            LinePosition::InsertBefore(pattern) => Some(pattern.as_str()).filter(|p| *p != "BOF"),
+        }
+    }
 }
 
 fn default_line_position() -> LinePosition {
@@ -314,6 +327,62 @@ impl Timeout for LineInFileDesiredState {
 
 impl RetryDelay for LineInFileDesiredState {}
 
+impl PoolCommands for LineInFileDesiredState {
+    fn pool_commands(&self, host_facts: &Option<HostFacts>, r#become: &Become) -> Vec<PoolCommand> {
+        if is_windows(host_facts) {
+            return Vec::new();
+        }
+        let path = &self.file_path;
+        let mut commands = vec![
+            PoolCommand::available("sed", r#become),
+            PoolCommand::new(exists_command(path), r#become),
+        ];
+        let search = match (&self.line, &self.state) {
+            (Line::Raw(Parameter::Clear(line)), _) => Some(grep_exact_command(line, path)),
+            (Line::Raw(Parameter::Secret(_)), _) => None,
+            (Line::Regexp(regexp), _)
+            | (
+                Line::RegexpWithBackrefs {
+                    regexp,
+                    content_to_insert: _,
+                },
+                _,
+            ) => Some(grep_command(regexp, path, false)),
+            (
+                Line::SearchString(line),
+                LineState::Present {
+                    position: _,
+                    firstmatch: _,
+                    create: _,
+                },
+            ) => Some(grep_exact_command(line, path)),
+            (
+                Line::SearchString(pattern),
+                LineState::Absent {
+                    file_must_exist_anyway: _,
+                },
+            ) => Some(grep_command(pattern, path, false)),
+        };
+        let position = match &self.state {
+            LineState::Present {
+                position,
+                firstmatch: _,
+                create: _,
+            } => position.pattern().map(|p| grep_command(p, path, false)),
+            LineState::Absent {
+                file_must_exist_anyway: _,
+            } => None,
+        };
+        commands.extend(
+            search
+                .into_iter()
+                .chain(position)
+                .map(|command| PoolCommand::new(command, r#become)),
+        );
+        commands
+    }
+}
+
 impl<Handler: Transport> AssessCompliance<Handler> for LineInFileDesiredState {
     async fn assess_compliance(
         &self,
@@ -337,7 +406,7 @@ impl<Handler: Transport> AssessCompliance<Handler> for LineInFileDesiredState {
                 ));
             }
             let exists = transport
-                .run_command(&format!("test -f {}", self.file_path), r#become)
+                .run_command(&exists_command(&self.file_path), r#become)
                 .await
                 .unwrap()
                 .return_code
@@ -746,6 +815,19 @@ fn matching_lines(lines: &[String], pattern: &str, fixed: bool) -> Vec<u64> {
         .collect()
 }
 
+fn exists_command(file_path: &str) -> String {
+    format!("test -f {file_path}")
+}
+
+fn grep_command(pattern: &str, file_path: &str, fixed: bool) -> String {
+    let flag = if fixed { "-nF" } else { "-n" };
+    format!("grep {flag} -e {} -- {file_path}", shell_quote(pattern))
+}
+
+fn grep_exact_command(line: &str, file_path: &str) -> String {
+    format!("grep -nxF -e {} -- {file_path}", shell_quote(line))
+}
+
 async fn grep_lines<Handler: Transport>(
     transport: &mut Handler,
     pattern: &str,
@@ -757,12 +839,8 @@ async fn grep_lines<Handler: Transport>(
     if let Access::Lines(lines) = access {
         return matching_lines(lines, pattern, fixed);
     }
-    let flag = if fixed { "-nF" } else { "-n" };
     let result = transport
-        .run_command(
-            &format!("grep {} -e {} -- {}", flag, shell_quote(pattern), file_path),
-            r#become,
-        )
+        .run_command(&grep_command(pattern, file_path, fixed), r#become)
         .await
         .unwrap();
     if result.return_code != 0 {
@@ -791,10 +869,7 @@ async fn grep_exact_line<Handler: Transport>(
             .collect();
     }
     let result = transport
-        .run_command(
-            &format!("grep -nxF -e {} -- {}", shell_quote(line), file_path),
-            r#become,
-        )
+        .run_command(&grep_exact_command(line, file_path), r#become)
         .await
         .unwrap();
     if result.return_code != 0 {
@@ -1733,6 +1808,17 @@ mod tests {
             "Port 22\nPasswordAuthentication no\nClientAliveInterval 30\nMaxStartups 100:30:200\n"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_secret_line_is_not_for_the_pool() {
+        let secret = SecretReference::from("token", None);
+        let block = LineInFileDesiredState::present_at_bottom(
+            "/f",
+            LineInFileDesiredState::raw_line_from_secret(secret),
+            None,
+        );
+        assert_eq!(block.pool_commands(&None, &Become::None).len(), 2);
     }
 
     #[test]

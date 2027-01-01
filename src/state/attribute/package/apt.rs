@@ -52,6 +52,7 @@ use crate::error::RegentError;
 use crate::hosts::facts::{HostFacts, LinuxFlavor, LinuxSpecifics, OsKind};
 use crate::hosts::managed_host::InternalOperationOutcome;
 use crate::hosts::managed_host::{ApplyDesiredState, AssessCompliance, RetryDelay, Timeout};
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::secrets::SecretProvidersPool;
 use crate::state::Check;
 use crate::state::attribute::Become;
@@ -160,6 +161,30 @@ impl Check for AptDesiredState {
                 incompatible_os_kind
             ))),
         }
+    }
+}
+
+/// The assessment of `SystemUpToDate` refreshes the package lists: it changes
+/// the host and may last, it is not for the pool.
+impl PoolCommands for AptDesiredState {
+    fn pool_commands(&self, host_facts: &Option<HostFacts>, _become: &Become) -> Vec<PoolCommand> {
+        if let Some(facts) = host_facts
+            && self.check_host_compatibility(facts).is_err()
+        {
+            return Vec::new();
+        }
+        let mut commands = vec![
+            PoolCommand::available("apt-get", &Become::None),
+            PoolCommand::available("dpkg", &Become::None),
+        ];
+        match self {
+            Self::SystemUpToDate => {}
+            Self::PackageState { package, state } => commands.push(PoolCommand::new(
+                installed_check_command(package, state),
+                &Become::None,
+            )),
+        }
+        commands
     }
 }
 

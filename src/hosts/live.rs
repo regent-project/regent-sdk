@@ -93,6 +93,7 @@ use chrono::{DateTime, Utc};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
@@ -101,6 +102,7 @@ use crate::error::RegentError;
 use crate::hosts::command::CommandResult;
 use crate::hosts::lock::{HostLock, HostLockMode, HostLockSettings};
 use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::pool::ScriptEnd;
 use crate::hosts::privilege::Become;
 use crate::hosts::transports::Transport;
 use crate::runbook::{LimitReached, RunFrom};
@@ -1027,6 +1029,10 @@ impl<H: Transport> Transport for LiveHandler<'_, H> {
         self.description = Some(description);
     }
 
+    fn forget_answers(&mut self) {
+        self.inner.forget_answers();
+    }
+
     async fn connect(&mut self, endpoint: &str) -> Result<(), RegentError> {
         self.inner.connect(endpoint).await
     }
@@ -1070,6 +1076,18 @@ impl<H: Transport> Transport for LiveHandler<'_, H> {
         lines.finish();
         live.command_finished(exec_id, &result);
         result
+    }
+
+    async fn run_script(
+        &mut self,
+        script: &str,
+        r#become: &Become,
+        silence_timeout: Duration,
+        on_output: &mut (dyn FnMut(&[u8]) + Send),
+    ) -> Result<ScriptEnd, RegentError> {
+        self.inner
+            .run_script(script, r#become, silence_timeout, on_output)
+            .await
     }
 
     #[cfg(feature = "windows")]

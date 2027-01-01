@@ -46,6 +46,7 @@ impl Default for AttributeTimeout {
 }
 use crate::hosts::facts::HostFacts;
 use crate::hosts::managed_host::InternalOperationOutcome;
+use crate::hosts::pool::{PoolCommand, PoolCommands};
 use crate::hosts::privilege::Become;
 use crate::runbook::{RunbookCall, RunbookOperation};
 use crate::secrets::SecretProvidersPool;
@@ -85,7 +86,7 @@ use crate::state::attribute::package::dnf_repo::DnfRepoOperation;
 use crate::state::attribute::package::yumdnf::YumDnfDesiredState;
 use crate::state::attribute::package::yumdnf::YumDnfOperation;
 use crate::state::attribute::probe::group::ProbeGroup;
-use crate::state::attribute::probe::liveness::OnFailure;
+use crate::state::attribute::probe::liveness::{Liveness, OnFailure};
 use crate::state::attribute::probe::{CommandProbe, HttpProbe, TcpProbe};
 use crate::state::attribute::shell::command::CommandOperation;
 use crate::state::attribute::system::cron::CronDesiredState;
@@ -228,14 +229,27 @@ impl Attribute {
         if let Some(call) = self.runbook() {
             return vec![call];
         }
-        let liveness = match &self.detail {
+        match self.liveness().map(|liveness| liveness.on_failure()) {
+            Some(OnFailure::Runbook(call)) => vec![call],
+            _ => Vec::new(),
+        }
+    }
+
+    fn liveness(&self) -> Option<&Liveness> {
+        match &self.detail {
             AttributeDetail::Service(service) => service.liveness(),
             AttributeDetail::IisAppPool(pool) => pool.liveness.as_ref(),
             _ => None,
-        };
-        match liveness.map(|liveness| liveness.on_failure()) {
-            Some(OnFailure::Runbook(call)) => vec![call],
-            _ => Vec::new(),
+        }
+    }
+
+    /// Whether assessing it runs commands of the user, which may change the
+    /// host.
+    pub(crate) fn assessment_may_change_the_host(&self) -> bool {
+        match &self.detail {
+            AttributeDetail::CommandCheck(_) => true,
+            AttributeDetail::ProbeCheck(group) => group.runs_commands(),
+            _ => self.liveness().is_some_and(Liveness::runs_commands),
         }
     }
 
@@ -486,6 +500,10 @@ impl Attribute {
                 self.timeout(),
             )
             .await
+    }
+
+    pub(crate) fn pool_commands(&self, host_facts: &Option<HostFacts>) -> Vec<PoolCommand> {
+        self.detail.pool_commands(host_facts, &self.r#become)
     }
 
     pub fn check(&self) -> Result<(), RegentError> {
@@ -924,6 +942,26 @@ impl AttributeDetail {
                     timeout_duration.as_millis()
                 )));
             }
+        }
+    }
+
+    /// Commands for the answer pool; none for the attributes that do not use it.
+    pub(crate) fn pool_commands(
+        &self,
+        host_facts: &Option<HostFacts>,
+        r#become: &Become,
+    ) -> Vec<PoolCommand> {
+        match self {
+            AttributeDetail::Apt(details) => details.pool_commands(host_facts, r#become),
+            AttributeDetail::YumDnf(details) => details.pool_commands(host_facts, r#become),
+            AttributeDetail::Pacman(details) => details.pool_commands(host_facts, r#become),
+            AttributeDetail::Service(details) => details.pool_commands(host_facts, r#become),
+            AttributeDetail::Template(details) => details.pool_commands(host_facts, r#become),
+            AttributeDetail::LineInFile(details) => details.pool_commands(host_facts, r#become),
+            AttributeDetail::User(details) => details.pool_commands(host_facts, r#become),
+            AttributeDetail::Group(details) => details.pool_commands(host_facts, r#become),
+            AttributeDetail::Hostname(details) => details.pool_commands(host_facts, r#become),
+            _ => Vec::new(),
         }
     }
 
